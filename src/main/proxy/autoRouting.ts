@@ -342,10 +342,12 @@ export function applyPoolStrategiesWithTrace(
  * 手动把被策略筛掉的模型放回路由池，或把不该出现的模型移出去。
  *
  * - `excludeModels` 永远赢：手改坏的配置也不能把已手动移除的模型重新引入；
- * - `includeModels` 只能从 `allCandidates`（策略筛选**之前**、经过供应商/账号/
- *   额度前置剔除的候选）里取回模型，所以它不会凭空复活一个没在服务的模型，也
- *   不会绕过请求期硬过滤（图片→视觉、上下文长度）与契约过滤 —— 那些在排序阶段
- *   还会再判一次；
+ * - `includeModels` 只能从 `allCandidates`（调用方给出的可取回基底）里取回模型，
+ *   所以它不会凭空复活一个没在服务的模型，也不会绕过请求期硬过滤（图片→视觉、
+ *   上下文长度）与契约过滤 —— 那些在排序阶段还会再判一次。基底由调用方决定：
+ *   选路与预览传的是**名字钉定与能力下限之前的整份候选池**，因此逐模型的显式加回
+ *   与 `pinModels` 并列（二者并集才是这条路的名字域），既能取回钉名名单外的模型，
+ *   也能压过 `minTier`；只有 `excludeModels` 赢它；
  * - 返回结果保持 `pool` 的原序，取回的模型按 `allCandidates` 的原序追加；
  * - 找不到的 include（模型已停用/供应商已关闭）通过 `unresolved` 报出去，让调用
  *   方能解释「为什么加了却没生效」，而不是静默忽略。
@@ -360,7 +362,8 @@ export function applyPoolStrategiesWithTrace(
  * 因为「同一条引用在 include 里认、在 pin 里不认」会让人觉得配置被静默忽略。
  *
  * 顺序是固定的：pin 收基底 → 池策略在里面筛 → `excludeModels` 再剔、`includeModels`
- * **只能从钉定的基底里**取回（取不回池外的模型，否则 pin 会被绕开）。
+ * 从**整份候选池**取回（加回也是一次点名，与 pin 并列，所以能取回名单外的模型；
+ * 见 `applyManualModelSelection`）。能力下限不在这一层的约束里：显式加回同样压过它。
  */
 export function applyModelNamePin<T extends RankCandidate>(
   candidates: readonly T[],

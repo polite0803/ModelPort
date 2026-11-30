@@ -5,6 +5,7 @@ import {
   collectRelayImages,
   relayMarkerText,
   relayReaderChainOf,
+  relayReaderChainWithFallback,
   replaceRelayImages,
   routeDecisionNeedsVisionRelay,
 } from '../../src/main/proxy/visionRelay.ts'
@@ -186,6 +187,27 @@ test('设置页下拉：includePaid 列出全部视觉候选，免费标记仍�
   )
   // 非视觉模型无论哪个口径都不能进下拉
   assert.equal(all.some(reader => reader.displayName === 'zai_api/glm-4.7-flash'), false)
+})
+
+test('自动读图链：可用项在前，瞬时限流的免费项兜底；付费与非视觉仍不进', () => {
+  const available = candidate({ providerId: 'zai_api', displayName: 'zai_api/glm-4.6v-flash', actualModelId: 'glm-4.6v-flash' })
+  const cooling = candidate({ providerId: 'zenmux', displayName: 'zenmux/deepseek/deepseek-v4-flash-free', actualModelId: 'deepseek/deepseek-v4-flash-free' })
+  const paid = candidate({ providerId: 'zai_api', displayName: 'zai_api/glm-4.6v', actualModelId: 'glm-4.6v', costBucket: 'above-base', costClass: 'priced' })
+  const noVision = candidate({ providerId: 'zai_api', displayName: 'zai_api/glm-4.7-flash', actualModelId: 'glm-4.7-flash', thirdPartyHint: { modalities: ['text'] } })
+
+  const chain = relayReaderChainWithFallback(
+    [available, paid, noVision],
+    [paid, noVision, cooling, available],
+  )
+  assert.deepEqual(chain.map(reader => reader.displayName), [
+    'zai_api/glm-4.6v-flash',
+    'zenmux/deepseek/deepseek-v4-flash-free',
+  ])
+  // 可用链整个空掉时也不能直接放弃两段式
+  assert.deepEqual(
+    relayReaderChainWithFallback([], [cooling, paid, noVision]).map(reader => reader.displayName),
+    ['zenmux/deepseek/deepseek-v4-flash-free'],
+  )
 })
 
 test('显式读图器：点名优先、必须是 vision=yes、失败不换家', () => {

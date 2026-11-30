@@ -119,17 +119,37 @@ function statusNote(
   }
 }
 
+/** 手动例外的三个动作（与路由编辑器同一套写入）。 */
+type ManualAction = 'exclude' | 'include' | 'restore'
+
 /**
  * 这一行的手动例外按钮该做什么（与路由编辑器的三个按钮同语义）。
  *
  * - 在池里 → `exclude`（把它排除出去）；
  * - 被手动排除 → `restore`（恢复自动，交回池策略）；
- * - 其它不在池里的原因（被策略筛掉 / 低于下限 / 画像不支持）→ `include`（手动加回）。
+ * - 其它不在池里的原因 → `include`（手动加回）。
+ *
+ * 按钮**永远可点**，三种「不在池里」的原因都能加回。主进程从**整份候选池**
+ * （名字钉定与能力下限之前）取回模型（`autoRouter.select` 的 `includeBase`）：
+ * 加回与钉名同为逐模型点名，二者并集才是名字域，所以 `not-pinned` 与
+ * `below-tier` 的行都直接生效。加不回来的只有「候选基底里根本没有它」——
+ * 停用的模型、没有活跃账号的供应商，那时表头会把它列进 unresolved。
  */
-function manualActionOf(model: RouteMenuModel): 'exclude' | 'include' | 'restore' {
+function manualActionOf(model: RouteMenuModel): ManualAction {
   if (model.excluded === true || model.status === 'excluded') return 'restore'
   if (model.status === undefined || model.status === 'kept' || model.status === 'included') return 'exclude'
   return 'include'
+}
+
+/** 手动例外按钮的 tooltip：三种动作各自的说明。 */
+function manualButtonTitle(
+  model: RouteMenuModel,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  const action = manualActionOf(model)
+  if (action === 'exclude') return t('routes.excludeHint')
+  if (action === 'restore') return t('routes.restoreHint')
+  return t('routes.includeHint')
 }
 
 /**
@@ -460,11 +480,32 @@ export function Routes() {
    */
   const runExclude = async (
     model: RouteMenuModel,
-    action: 'exclude' | 'include' | 'restore',
+    action: ManualAction,
   ): Promise<void> => {
     if (api?.excludeModel === undefined || detail === null) return
     setBusy(true)
     try {
+      // 池引用（`basedOnRoute`）的池配置不在本条路由上：写进来的 include 不会生效，
+      // 后台读的是被引用那条路由的名单。不动配置，直接指路。
+      if (action === 'include' && api.list !== undefined) {
+        const listed = await api.list()
+        if (!listed.ok) {
+          toast({
+            title: t('routes.actionFailed'),
+            description: listed.error.message,
+            variant: 'destructive',
+          })
+          return
+        }
+        const target = listed.routes.find(candidate => candidate.name === detail.route)
+        if (target?.basedOnRoute !== undefined) {
+          toast({
+            title: t('routes.includeBlocked', { model: model.displayName }),
+            description: t('routes.includeBlockedHint', { route: target.basedOnRoute }),
+          })
+          return
+        }
+      }
       const result = await api.excludeModel({
         route: detail.route,
         providerId: model.providerId,
@@ -550,6 +591,15 @@ export function Routes() {
       && (model.quota === undefined || model.quota.band === 'undocumented')).length ?? 0,
     [detail],
   )
+
+  /**
+   * 配置里写了、这一轮却取不回来的手动引用（`preview.manual.unresolved`）。
+   *
+   * 必须说出来：写进了手动增删名单而列表毫无变化，用户只能
+   * 看着一个原地不动的行猜原因。常见成因是能力下限、名字钉定、模型停用或供应商
+   * 无可用账号 —— 它们把模型挡在候选基底之外，手动名单够不着。
+   */
+  const unresolvedModels = detail?.unresolved ?? []
 
   // 「上轮服务」是已经发生的事实，「已固定」是下一轮的选择。两者不同时把下一轮
   // 明写出来 —— 否则固定之后列表上仍挂着上一个模型，读起来像「固定了但没生效」。
@@ -732,6 +782,15 @@ export function Routes() {
                   })}
                 </p>
               )}
+              {/* 写了却没生效的手动引用必须点名：否则它只表现为「按钮点了没反应」。 */}
+              {unresolvedModels.length > 0 && (
+                <p className="text-xs text-[var(--warning)]" title={t('routes.unresolvedHint')}>
+                  {t('routes.unresolved', {
+                    n: unresolvedModels.length,
+                    names: unresolvedModels.map(ref => ref.displayName).join(' / '),
+                  })}
+                </p>
+              )}
             </CardHeader>
             <CardContent className="space-y-1 pt-0">
               {detailLoading && detail === null && (
@@ -897,16 +956,13 @@ export function Routes() {
                       （两者是路由配置里同一份手动名单，与编辑器共用）。
                       - 在池里 → 「排除」；
                       - 被手动排除 → 「恢复自动」（交回池策略）；
-                      - 被策略筛掉 / 低于下限 / 画像不支持 → 「加回」（手动 include）。 */}
+                      - 其它 → 「加回」。永远可点：低于下限的模型加回会直接生效（显式加回
+                        压过下限）；不在钉名名单的会先并进名单；池引用的路由则指路。 */}
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={busy || detail === null}
-                    title={manualActionOf(model) === 'exclude'
-                      ? t('routes.excludeHint')
-                      : manualActionOf(model) === 'restore'
-                        ? t('routes.restoreHint')
-                        : t('routes.includeHint')}
+                    title={manualButtonTitle(model, t)}
                     onClick={() => void runExclude(model, manualActionOf(model))}
                   >
                     <Ban className="mr-1.5 h-4 w-4" />

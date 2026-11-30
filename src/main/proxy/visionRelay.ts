@@ -260,6 +260,33 @@ export function relayReaderChainOf(
     .map(entry => toReader(entry.candidate))
 }
 
+/**
+ * 自动读图链：当前可派的免费读图器在前，**正在限流的免费读图器附在末尾兜底**。
+ *
+ * `relayCandidatePool()` 默认会扣掉模型级限流 / 当日上限 / 冷却。那对选路是对的，
+ * 但对读图 hop 是致命的：2026-11-30 20:54–20:59 的 `auto` 请求跑满 60 s 后拿到
+ * 503 `vision required`，转述日志里只有 OVH 429 与 Raccoon 登录过期 —— 当时唯一
+ * 能读图的 WorkBuddy 免费模型正在限流，被采集层静默剔掉，一次都没被试过。
+ *
+ * 这里不改成本门槛（兜底项仍由 `relayReaderChainOf` 的免费判据筛），也不把限流项
+ * 抬到前面：只在可用链之后追加，只有前面的都失败才会付那笔往返。显式点名的 reader
+ * 本来就按目录找（`ignoreTransientAvailability`），不走这条兜底。
+ */
+export function relayReaderChainWithFallback(
+  availablePool: readonly PoolStrategyCandidate[],
+  fullPool: readonly PoolStrategyCandidate[],
+): RelayReader[] {
+  const chain = relayReaderChainOf(availablePool)
+  const seen = new Set(chain.map(reader => `${reader.providerId}\u0000${reader.displayName}`))
+  for (const reader of relayReaderChainOf(fullPool)) {
+    const key = `${reader.providerId}\u0000${reader.displayName}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    chain.push(reader)
+  }
+  return chain
+}
+
 /** base64 data URL 的字节数（解码后）；估算误差只在 padding，上限判断足够。 */
 function dataUrlBytes(url: string): number | undefined {
   if (!url.startsWith('data:')) return undefined
@@ -473,10 +500,17 @@ export async function applyVisionRelay(
   // 显式点名时按「目录里有没有这个读图器」找，而不是按「它此刻是否限流」找：
   // 用户已经承担了点名的代价，限流失败会落 probe 日志，但静默跳过只会让
   // 客户端拿到一句 `vision required`，永远不知道两段式为什没跑。
-  const chain = relayReaderChainOf(
-    autoRouter.relayCandidatePool(settings.reader === undefined ? {} : { ignoreTransientAvailability: true }),
-    settings.reader,
-  )
+  // 自动链则在可用读图器之后追加「目录里有、此刻限流」的免费读图器：全被剔掉时
+  // 不是直接放弃两段式，而是把它们作为最后手段试一次（仍绝不静默用付费模型）。
+  const chain = settings.reader === undefined
+    ? relayReaderChainWithFallback(
+        autoRouter.relayCandidatePool(),
+        autoRouter.relayCandidatePool({ ignoreTransientAvailability: true }),
+      )
+    : relayReaderChainOf(
+        autoRouter.relayCandidatePool({ ignoreTransientAvailability: true }),
+        settings.reader,
+      )
   if (chain.length === 0) return null
 
   const deadline = Date.now() + RELAY_WALL_CLOCK_MS

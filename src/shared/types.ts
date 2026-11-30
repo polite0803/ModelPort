@@ -567,9 +567,13 @@ export interface ModelRoute {
    *
    * Empty means no pin (the pool stays the whole catalogue), which is what the 17
    * capability/cost/tier/channel strategies cannot express - none of them selects by
-   * model name. Ordering is fixed: pin restricts the base pool, then `poolStrategies`
-   * filter inside it, then `excludeModels` removes and `includeModels` may only
-   * recover candidates that survived the pin. Same ref shape as those two fields, so
+   * model name. It is **not** the only name-level instruction: `includeModels` is the
+   * other half, and the two together are this route's name domain. Ordering is fixed:
+   * pin restricts the base pool, then `poolStrategies` filter inside it, then
+   * `excludeModels` removes and `includeModels` recovers from the **whole** candidate
+   * pool - across both the pin and `minTier` (2026-11-25: a manual add must take
+   * effect; hiding it behind a second list is what made the console report
+   * "written but ignored"). Same ref shape as those two fields, so
    * normalization, write-side validation and the preview's `unresolved` report all
    * reuse one vocabulary instead of a second name-matching dialect.
    *
@@ -597,9 +601,14 @@ export interface ModelRoute {
    * Models force-added to this route's pool **after** `poolStrategies` ran.
    *
    * The manual correction for a wrong/missing mark: if a filter dropped a model
-   * that can actually serve, adding it here puts it back. It never bypasses the
-   * request-time hard filters (image → vision, context size) or the contract
-   * filter, because those protect correctness rather than convenience.
+   * that can actually serve, adding it here puts it back. This is a **name-level
+   * instruction on equal footing with `pinModels`**: it recovers from the whole
+   * candidate pool, so it works even when the route pins other models, and it also
+   * overrides `minTier`. Only `excludeModels` wins over it. It still never
+   * resurrects a model the store cannot serve (no active account, stopped model,
+   * provider disabled) and never bypasses the request-time hard filters
+   * (image → vision, context size) or the contract filter — those protect
+   * correctness rather than convenience.
    */
   includeModels: RouteModelRef[]
   /**
@@ -642,9 +651,10 @@ export interface ModelRoute {
    * 模式比直连笨很多」—— 这不是打分权重能解决的问题，是池子里根本没有够档的模型。
    * 缺省（不落键）= 不设下限，与既有行为完全一致。
    *
-   * 应用位置：名字钉定之后、池策略之前，所以 `includeModels` 也拿不回低于下限的
-   * 模型（下限是路线级的声明，不是一次手动补救的对象）。档位未知不给默认值：
-   * `resolveCapability` 对未标注模型按名字启发式给档，因此这里总有一个确定值。
+   * 应用位置：名字钉定之后、池策略之前。**逐模型的显式加回可以压过下限**（
+   * `includeModels` 从整份候选池取回，钉名与下限都在它之前）。档位未知不给
+   * 默认值：`resolveCapability` 对未标注模型按名字启发式给档，因此这里总有一个
+   * 确定值。
    */
   minTier?: AutoModelTier
   /**
@@ -655,9 +665,9 @@ export interface ModelRoute {
    * 但「这条请求会不会落盘」是**结构事实**（工具名就是那几个），而写坏的代价远大于
    * 慢一点。所以判据取结构，不取长度或关键词。
    *
-   * 应用位置紧接 `minTier`：`includeModels` 也拿不回被托底筛掉的低档模型。抬档把
-   * 整组筛空时**回落并记降级**（`degraded: 'write_tool_tier'`），绝不因为「这轮是
-   * 写入」把一条本来可用的路由打成 503 —— 与 `response_format` 的降级同一口径。
+   * 应用位置紧接 `minTier`，但它是**这一轮请求**的安全网：显式加回也不越过它。
+   * 抬档把整组筛空时**回落并记降级**（`degraded: 'write_tool_tier'`），绝不因为
+   * 「这轮是写入」把一条本来可用的路由打成 503 —— 与 `response_format` 的降级同一口径。
    */
   writeToolTier?: WriteToolTier
   /**
@@ -833,6 +843,15 @@ export interface RouteMenuEntry {
   models: RouteMenuModel[]
   /** 池内模型总数；`models` 只列前面几个。 */
   totalModels: number
+  /**
+   * 配置里有、但当前候选基底里取不回来的手动增删引用（`preview.manual.unresolved`）。
+   *
+   * 只在控制台请求了 `includeDropped` 时下发：那一页能就地「加回」，就必须能说清
+   * 「写进去了、但这一层拿不回它」—— 否则用户面对的是一个点了不动的按钮。成因只剩
+   * 候选基底里根本没有这颗模型：模型已停用、供应商已停用、供应商没有活跃账号，或
+   * 渠道 worker 此刻不服务它。（名字钉与 `minTier` 都不算：显式加回压过两者。）
+   */
+  unresolved?: RouteModelRef[]
 }
 
 export interface RouteMenuResult {

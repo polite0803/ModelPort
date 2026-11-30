@@ -1053,14 +1053,18 @@ class AutoRouter {
     // 名字钉定先收基底：广告下界与选路折的是同一个基底，两处不许分叉。
     // 能力下限与选路同一个位置（名字钉定之后、池策略之前）：广告出去的窗口必须
     // 是这条路由**真的会用**的那几个模型的窗口。
-    const base = applyMinTier(applyModelNamePin(pool, route?.pinModels), route?.minTier)
+    const pinnedBase = applyModelNamePin(pool, route?.pinModels)
+    const base = applyMinTier(pinnedBase, route?.minTier)
     const strategies: readonly AutoPoolStrategy[] = route?.poolStrategies
       ?? storeManager.getConfig().autoRouting?.poolStrategies
       ?? []
     const afterStrategies = applyPoolStrategiesWithTrace(base, strategies).kept
+    // 手动加回从**整份候选池**（名字钉定与能力下限之前）取回模型：`includeModels`
+    // 与 `pinModels` 一样是逐模型的点名指令，二者的并集就是这条路由的名字域，所以
+    // 加回能取回钉名名单之外的模型，也压过 `minTier` 这条启发式。`excludeModels` 仍然最优先。
     return applyManualModelSelection(
       afterStrategies,
-      base,
+      pool,
       route?.includeModels ?? [],
       route?.excludeModels ?? []
     ).kept
@@ -1550,28 +1554,31 @@ class AutoRouter {
     // 候选池与未配置策略时完全一致。过滤后为空则走下方契约/排序兜底（空池
     // 时 explainMissing 自然返回空，不误报缺能力）。
     const poolStrategies = route?.poolStrategies ?? autoConfig?.poolStrategies ?? []
-    // 名字钉定：基底先收到被点名的模型，`includeModels` 也只能在这个基底里取回 ——
-    // 否则一条钉死的路由会被一次手动增删绕开。能力下限紧跟着收一遍（见 `applyMinTier`）：
-    // 它是路线级的声明，手动增删也拿不回低于下限的模型。
+    // 名字钉定：基底先收到被点名的模型。`includeModels` 与它并列（都是逐模型点名，
+    // 见下面的 `includeBase`），二者的并集才是一条路由的名字域。能力下限紧跟着收一遍
+    // （见 `applyMinTier`）：它是路线级的启发式，逐模型的显式加回可以压过它。
     const pinnedRankInputs = applyModelNamePin(rankPool, route?.pinModels)
     const tierInputs = applyMinTier(pinnedRankInputs, route?.minTier)
-    // 写入型请求的档位托底：紧接 `minTier`，所以 `includeModels` 也拿不回被托底
-    // 筛掉的低档模型。抬空了就回落并记降级（`write_tool_tier`），不因为「这轮是
-    // 写入」把路由打成 503。广告窗口（`keptOfPool`）**有意**不跟着抬：那是这条路由
-    // 通常能用什么，不是这一轮用了什么。
-    const writeTier = applyRequestTierFloor(
-      tierInputs,
-      requestWriteToolFloor(route?.writeToolTier, request)
-    )
+    // 写入型请求的档位托底：紧接 `minTier`。这是**这一轮请求**的安全网，显式加回
+    // 也不越过它；抬空了就回落并记降级（`write_tool_tier`），不因为「这轮是写入」
+    // 把路由打成 503。广告窗口（`keptOfPool`）**有意**不跟着抬：那是这条路由通常
+    // 能用什么，不是这一轮用了什么。
+    const writeFloor = requestWriteToolFloor(route?.writeToolTier, request)
+    const writeTier = applyRequestTierFloor(tierInputs, writeFloor)
     const strategyInputs = writeTier.inputs
     const strategyOutcome = applyPoolStrategiesWithTrace(strategyInputs, poolStrategies)
+    // 手动加回的可取回基底：**整份候选池**（名字钉定与能力下限之前），再套上这一轮的
+    // 写入托底。加回与 `pinModels` 同为逐模型点名，二者并集才是名字域，所以名单外的
+    // 模型也能取回；它同样压过 `minTier`。压不过的只有这一轮的写入托底（不把低档
+    // 模型塞进写入型请求）与 `preferredModel`（`rankPool` 已被它收窄到一颗）。
+    const includeBase = applyRequestTierFloor(rankPool, writeFloor).inputs
 
-    // 手动增删：策略之后、契约过滤之前。exclude 赢过 include，include 只能从
-    // 策略前就有资格的候选里取回模型 —— 不会复活停用的模型，也不会绕过下面
-    // 的契约过滤与排序阶段的硬过滤。
+    // 手动增删：策略之后、契约过滤之前。exclude 赢过 include；include 可以从
+    // `includeBase` 取回被下限/策略筛掉的模型 —— 但仍不会复活停用的模型，也不会
+    // 绕过下面的契约过滤与排序阶段的硬过滤。
     const manual = applyManualModelSelection(
       strategyOutcome.kept,
-      strategyInputs,
+      includeBase,
       route?.includeModels ?? [],
       route?.excludeModels ?? []
     )
@@ -2045,13 +2052,14 @@ class AutoRouter {
     )
     // 名字钉定与选路、广告下界同一份规则：预览折的必须是实际会用的那个基底。
     const pinned = applyModelNamePin(rankInputs, pool.pinModels)
-    // 能力下限与选路同一位置：低于下限的模型在这里就出局，后面的策略/手动增删
-    // 都看不到它们（预览也要说清「是哪一步让它出局的」）。
+    // 能力下限与选路同一位置：低于下限的模型在这里出局，池策略看不到它们；
+    // 但逐模型的显式加回可以从**整份候选池**取回 —— 名字钉定与能力下限都压过
+    // （与 `select` 的 `includeBase` 同口径）。
     const tierKept = applyMinTier(pinned, pool.minTier)
     const strategyOutcome = applyPoolStrategiesWithTrace(tierKept, pool.poolStrategies)
     const manual = applyManualModelSelection(
       strategyOutcome.kept,
-      tierKept,
+      rankInputs,
       pool.includeModels,
       pool.excludeModels
     )
@@ -2069,7 +2077,8 @@ class AutoRouter {
     const configStrategy = applyPoolStrategiesWithTrace(configTier, pool.poolStrategies)
     const configManual = applyManualModelSelection(
       configStrategy.kept,
-      configTier,
+      // 与上面同一条可取回基底：显式加回压过能力下限，也能取回钉名名单之外的模型。
+      configBase,
       pool.includeModels,
       pool.excludeModels
     )
@@ -2077,7 +2086,13 @@ class AutoRouter {
     const tierKeys = new Set(configTier.map(modelKeyOf))
     const keptKeys = new Set(configManual.kept.map(modelKeyOf))
     const includedKeys = new Set(configManual.included.map(modelKeyOf))
-    const excludedKeys = new Set(configManual.excluded.map(modelKeyOf))
+    // 手动移除是**配置事实**，与这颗模型是否还在候选基底里无关：低于下限、被名字钉
+    // 挡在外面的模型也要报 `excluded`。若沿用 `configManual.excluded`（只含策略池里
+    // 被剔的那些），这类行会被说成 `below-tier` / `not-pinned`，页面据此给出一个
+    // 「加回」按钮 —— 而 include 拿不回它，点了等于没点（见 `configStatusOf`）。
+    const excludedKeys = new Set(
+      (pool.excludeModels ?? []).map(ref => modelRowKey(ref.providerId, ref.displayName))
+    )
     // 此刻**派得出去**的模型键：同一模型有一把账号能派就算。`blocked` 只说「这一轮
     // 派不出去」，所以只要这里命中，那颗模型就不该被标成被跳过。
     const dispatchableKeys = new Set(rankInputs.map(modelKeyOf))
@@ -2085,8 +2100,11 @@ class AutoRouter {
     /**
      * 一个候选在**配置层**的身份（与 `blocked` 正交）。
      *
-     * 判据顺序就是选路管线的顺序：名字钉 → 能力下限 → 手动移除 → 能力/契约 →
-     * 手动加回 → 策略。顺带把「能派但不合适」与「配置不要它」分开。
+     * 判据顺序：手动移除 → 手动加回 → 名字钉 → 能力下限 → 能力/契约 → 策略。
+     * 「手动移除」提到最前是有意的：它是用户直接下的指令，也是唯一能被「恢复自动」
+     * 拿回来的状态。手动加回紧随其后：它和钉名一样是逐模型点名，**能压过下限，
+     * 也能取回钉名名单之外的模型**（基底是整份候选池）；只有 `excludeModels` 赢它。
+     * 与派发同口径：**真正钉住**的模型豁免 context（裁剪会收敛）；手动加回不豁免。
      */
     const configStatusOf = (candidate: PoolStrategyCandidate): {
       status: RoutePreviewStatus
@@ -2095,6 +2113,18 @@ class AutoRouter {
     } => {
       const key = modelKeyOf(candidate)
       const failure = hardFilterFailure(profile, capabilityOfCandidate(candidate))
+      const isPinnedModel = pool.preferredModel !== undefined
+        && candidate.providerId === pool.preferredModel.providerId
+        && candidate.displayName === pool.preferredModel.displayName
+      const effectiveFailure = failure === 'context' && isPinnedModel ? undefined : failure
+      if (excludedKeys.has(key)) return { status: 'excluded' }
+      if (includedKeys.has(key)) {
+        // 显式加回已经把它从整份候选池取回（压过钉名与下限）；画像不支持仍然如实
+        // 报不可用。这一步必须在「未钉定」之前：加回本身就是一次点名。
+        return effectiveFailure === undefined
+          ? { status: 'included' }
+          : { status: 'unavailable', failure: effectiveFailure }
+      }
       if (!pinnedKeys.has(key)) {
         // 钉了名字又不在名单里：这条与「被池策略筛掉」是两种缺席，分开说才不会让人
         // 去动池策略找原因。
@@ -2104,14 +2134,7 @@ class AutoRouter {
         // 低于路由的能力下限：这是路由自己的设置，不是策略也不是画像问题。
         return { status: 'below-tier' }
       }
-      if (excludedKeys.has(key)) return { status: 'excluded' }
-      // 与派发同口径：**真正钉住**的模型豁免 context（裁剪会收敛）；手动加回不豁免。
-      const isPinnedModel = pool.preferredModel !== undefined
-        && candidate.providerId === pool.preferredModel.providerId
-        && candidate.displayName === pool.preferredModel.displayName
-      const effectiveFailure = failure === 'context' && isPinnedModel ? undefined : failure
       if (effectiveFailure !== undefined) return { status: 'unavailable', failure: effectiveFailure }
-      if (includedKeys.has(key)) return { status: 'included' }
       if (keptKeys.has(key)) return { status: 'kept' }
       return { status: 'filtered', filteredBy: configStrategy.droppedBy.get(candidate) }
     }
@@ -2198,7 +2221,11 @@ class AutoRouter {
       manual: {
         included: new Set(manual.included.map(modelKeyOf)).size,
         excluded: new Set(manual.excluded.map(modelKeyOf)).size,
-        unresolved: manual.unresolved,
+        // 必须取**配置层**那一份：`unresolved` 说的是「配置里写了、候选基底里没有
+        // 这颗模型」，与「这一轮被额度/日限挡住」是两件事（后者行上已经有 `blocked`，
+        // 过一会儿自己就回来）。用 `manual` 那一份会把「今天免费额度用完了」误报成
+        // 「手动加回没生效」—— 2026-11-25 的 11 条就是这么来的。
+        unresolved: configManual.unresolved,
       },
       missing,
       skipped: [...skipped],
@@ -2462,6 +2489,11 @@ class AutoRouter {
     current?: RouteMenuCurrent
     pin?: ModelPin
     preferred?: RouteModelRef
+    /**
+     * 配置里有、但当前候选基底里取不回来的手动增删引用（`preview.manual.unresolved`）。
+     * 控制台要把它说出来：否则「加回」写进配置、行却原地不动，用户只能反复点。
+     */
+    unresolved: RouteModelRef[]
   } {
     const preview = this.preview(route)
     const isExcluded = (model: RoutePreviewModel): boolean => model.status === 'excluded'
@@ -2503,6 +2535,7 @@ class AutoRouter {
       ...(current === undefined ? {} : { current }),
       ...(pin === undefined ? {} : { pin }),
       ...(preferred === undefined ? {} : { preferred }),
+      unresolved: [...preview.manual.unresolved],
     }
   }
 
@@ -2534,7 +2567,7 @@ class AutoRouter {
     includeCapability = false,
   ): RouteMenuEntry {
     this.sweepCircuits(now)
-    const { models, current, pin, preferred } = this.selectableModels(route, now, includeDropped)
+    const { models, current, pin, preferred, unresolved } = this.selectableModels(route, now, includeDropped)
     const routeName = route.name
     const pinnedName = pin?.displayName ?? preferred?.displayName
     // 钉子指向的模型不在可派池里：菜单照常显示这颗钉子（配置事实），但标成失效。
@@ -2637,6 +2670,9 @@ class AutoRouter {
       // 池内总数（含这一轮被挡下的那些）：它回答「这条路由有多大」，而不是「现在
       // 有几个能派」。菜单行里带 `blocked` 的行仍然算在池里 —— 用户可以固定它。
       totalModels: models.length,
+      // 只有控制台（`includeDropped`）要：托盘没有「加回」这个动作，带着它只会
+      // 让每次快捷切换都把一份用户看不懂的失效引用名单塞进载荷。
+      ...(includeDropped ? { unresolved } : {}),
     }
   }
 

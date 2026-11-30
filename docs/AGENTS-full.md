@@ -1,5 +1,8 @@
 # AGENTS.md
 
+> 本文件是 Obsidian 知识库中的完整规则参考。仓库根 `AGENTS.md` 只保留执行摘要，项目文档唯一入口是
+> `[[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]`。后续新增细则写在这里，不再向仓库 `docs/` 落盘。
+
 > 适用版本：v1.7.3 ｜ 最后核对：2026-11-04 ｜ 状态：现行
 
 This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
@@ -1553,10 +1556,22 @@ request side.
 `applyManualModelSelection()` **after** `poolStrategies` and **before** the contract filter:
 
 - `excludeModels` always wins, so a hand-broken config can never reintroduce a model the user removed;
-- `includeModels` can only resurrect a model from the pre-strategy candidate pool, and never bypasses
-  the request-time hard filters or the contract filter - those protect correctness, not convenience;
+- `includeModels` can only resurrect a model from the caller-supplied base, and never bypasses
+  the request-time hard filters or the contract filter - those protect correctness, not convenience.
+  That base is the **whole candidate pool** (before `applyModelNamePin` and before `applyMinTier`).
+  An include and a pin are both per-model name instructions; the route's name domain is their
+  **union**, so an include works outside the pin list and overrides the capability floor - a manual
+  add must take effect (2026-11-25, after the console showed "written but ignored" for models the
+  user had added). Only `preferredModel` (the hard exclusive pin) and the request-time write floor
+  (`writeToolTier`) still stop it, because those are request-time safety nets;
+- a `basedOnRoute` route owns no pool of its own, so its include button explains which route to edit
+  instead of writing a ref that can never be read;
 - an include that no longer matches a served model is reported as `unresolved`, never silently
-  ignored (the route editor lists it with a remove button).
+  ignored (the route editor lists it with a remove button; `routes:menu` with `includeDropped` carries
+  the same list as `RouteMenuEntry.unresolved`, and the routes page shows it in the header). The only
+  real causes are a candidate the base never collects: a stopped model, a disabled provider, a
+  provider with no active account, or a channel not serving it now - neither the pin nor the floor
+  is one of them any more.
 
 Matching is trim + case-insensitive on both fields, the same normalisation `store/modelRoutes.ts`
 uses for dedupe, so a ref typed with different casing is not treated as unresolved. Write-side
@@ -1565,7 +1580,7 @@ that route return 400.
 
 `routes:preview` (`autoRouter.preview`) runs the same collection/strategy/manual pipeline as a real
 request and returns one row per model with `status` (`kept` / `included` / `excluded` / `filtered` /
-`unavailable`), the first strategy that dropped it, the hard-filter reason, the resolved capability
+`unavailable` / `below-tier` / `not-pinned`), the first strategy that dropped it, the hard-filter reason, the resolved capability
 (with sources) and cost bucket. It does **not** apply cooldown or the contract filter, because those
 are request-time properties rather than route configuration. The renderer's route editor renders
 exactly this result, so "which model gets routed, and by which step was it dropped" needs no log
@@ -1814,22 +1829,27 @@ happen between turns) and only holds the client's socket.
 
 **`minTier` is a floor, not an equality.** `ModelRoute.minTier` (`fast` / `balanced` / `strong`,
 `AUTO_MODEL_TIERS`) drops every candidate below that tier via `applyMinTier`. It runs after
-`applyModelNamePin` and before `applyPoolStrategiesWithTrace`, so neither a pool strategy nor
-`includeModels` can bring a below-floor model back - that is the difference from the `strong-tier` /
-`balanced-tier` strategies, which ask for *exactly* that tier. It exists because a pool made of free /
+`applyModelNamePin` and before `applyPoolStrategiesWithTrace`, so a pool strategy cannot bring a
+below-floor model back - that is the difference from the `strong-tier` / `balanced-tier` strategies,
+which ask for *exactly* that tier. A **per-model** `includeModels` entry can, because its
+resurrection base is the whole candidate pool (before both the pin and the floor): the include is
+a direct name instruction about one model - on equal footing with `pinModels` - while the floor
+and the pin are route-level scoping. It exists because a pool made of free /
 small models made route mode behave dumber than a direct pick. The tier is never unknown
 (`resolveCapabilityDetail` falls back to a name heuristic), so there is no third "unknown" path. An empty
 result reports `missing: ['min_tier']` (not `pool_strategy`), the preview marks those rows `below-tier`,
-the advertised context floor (`keptOfPool`) applies the same filter, and the write path rejects an
-unknown value instead of silently storing "no floor".
+the advertised context floor (`keptOfPool`) applies the same filter to the base and the same
+whole-pool include base to `includeModels`, and the write path rejects an unknown value instead of
+silently storing "no floor".
 
 **Write requests get a higher floor than reads.** `ModelRoute.writeToolTier` (`off` / `balanced` /
 `strong`, default `balanced`) raises the floor by one more tier when the request itself carries a
 write tool (`apply_patch`, `Write`, `Edit`, `str_replace_editor`, ... - `WRITE_TOOL_NAMES` in
 `proxy/writeToolFloor.ts`). The signal is the tool name only: the gateway cannot judge whether a task
 is hard, but "this request will land on disk" is a structural fact, and a broken edit costs more than
-a slow answer. `applyRequestTierFloor` runs immediately after `applyMinTier`, so `includeModels`
-cannot bring a below-floor model back. If the raised floor would empty the pool the route **falls
+a slow answer. `applyRequestTierFloor` runs immediately after `applyMinTier`, and the include
+resurrection base is filtered through it too, so `includeModels` cannot bring a model below *this*
+floor back while it is in force. If the raised floor would empty the pool the route **falls
 back** to the pre-floor pool and reports a degraded token in `X-ModelPort-Auto-Degraded` - a write
 request must never turn a usable route into a 503. The token distinguishes the two causes:
 `write_tool_tier` means the pool itself has no model at that tier, `write_tool_tier_pin` means the
@@ -3070,7 +3090,7 @@ Ruling (2026-11-19, 用户拍板): 当这一轮**真正服务的模型**不能�
   60s，客户端断开即中止；主响应带 `X-ModelPort-Vision-Relay`。
 - **配置**：`appConfig.visionRelay {enabled, reader?, maxImageBytes}`（缺省 8MB；超限不静默
   压缩）。设置页在上下文管理区；读图器下拉来自只读 IPC `visionRelay:readers`。
-  功能手册见 [`features/vision-relay.md`](features/vision-relay.md)。
+  功能手册见 `[[02 项目/Codex工作区/ModelPort-cb344be0/docs/features/vision-relay]]`。
 
 ## Client attribution
 

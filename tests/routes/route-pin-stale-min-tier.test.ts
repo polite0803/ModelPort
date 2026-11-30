@@ -351,17 +351,21 @@ test('minTier 是下限不是等号：至少 balanced 时 balanced 与 strong �
     'single 作用域按打分取队首：prefer fast 下 balanced 比 strong 更接近目标')
 })
 
-test('minTier 把池筛空：报 min_tier，不报成池策略写错了', () => {
+test('minTier 与逐模型显式加回：加回压过下限，只把那一颗取回', () => {
+  // 2026-11-25 裁定：`minTier` 是路线级启发式，`includeModels` 是逐模型的显式指令 ——
+  // 前者可以被后者压过（名字钉定仍然不越过）。旧行为把加回吞掉，按钮就成了摆设。
   const route = makeRoute({
     modelScope: 'pool',
     minTier: 'strong',
-    // 手动加回也绕不过去：它是路基声明，不是策略
     includeModels: [{ providerId: 'pfast', displayName: 'Quick-Mini' }],
   })
   const decision = select(route)
 
-  assert.deepEqual(decision.candidates.map(candidate => candidate.displayName), ['Heavy-Pro'],
-    'strong 下限下只有 strong 模型；include 捞不回 fast')
+  assert.deepEqual(
+    decision.candidates.map(candidate => candidate.displayName).sort(),
+    ['Heavy-Pro', 'Quick-Mini'],
+    'strong 下限只留下 strong 模型，再加回被显式点名的那一颗 fast 模型',
+  )
 })
 
 test('minTier 筛空 + 没有任何模型达到档位：missing 明确写 min_tier', () => {
@@ -575,4 +579,124 @@ test('钉的一个账号当日打满、另一个健康：派健康的，不整�
 
   sm.updateAccount('pbal-acct1', { todayUsedDay: '2000-01-01' })
   sm.deleteAccount('pbal-acct2')
+})
+// ---------------- 8. 手动例外的可见性：排除是配置事实，显式加回压过下限（2026-11-25） ----------------
+
+test('preview：手动移除排在钉定/下限之前 —— 既被排除又低于下限也报 excluded', () => {
+  // 旧顺序（钉定 → 下限 → 移除）会把这一行报成 below-tier，页面据此给出「加回」，
+  // 而用户真正的意图是「恢复自动」。手动移除是用户直接指令，排在最前。
+  const route = makeRoute({
+    modelScope: 'pool',
+    minTier: 'strong',
+    excludeModels: [{ providerId: 'pfast', displayName: 'Quick-Mini' }],
+  })
+
+  const preview = autoRouter.preview(route)
+  const row = preview.models.find(model => model.displayName === 'Quick-Mini')
+  assert.ok(row !== undefined, '被排除的模型仍在表里：用户要能随时恢复自动')
+  assert.equal(row.status, 'excluded', '手动移除是用户直接指令，必须先于能力下限判定')
+})
+
+test('preview：低于下限的 include 真生效 —— 状态是 included，不是 unresolved', () => {
+  const ref = { providerId: 'pfast', displayName: 'Quick-Mini' }
+  const route = makeRoute({
+    modelScope: 'pool',
+    minTier: 'strong',
+    includeModels: [ref],
+  })
+
+  const preview = autoRouter.preview(route)
+  assert.deepEqual(preview.manual.unresolved, [],
+    '加回压过能力下限：它从下限之前的基底取回，不该再报「取不回来」')
+  assert.equal(
+    preview.models.find(model => model.displayName === 'Quick-Mini')?.status,
+    'included',
+    '行状态要与派发一致：它真的会参与这条路由的选路',
+  )
+})
+
+test('preview：名字钉定不挡住显式加回 —— 名单外的 include 也真生效（2026-11-25 修）', () => {
+  // 旧口径要求 include 必须落在 pinModels 里，于是「加了却没生效」；现在两者
+  // 并列：并集才是名字域，加回从整份候选池取回。
+  const ref = { providerId: 'pbal', displayName: 'Core-Mid' }
+  const route = makeRoute({
+    modelScope: 'pool',
+    pinModels: [{ providerId: 'pstr', displayName: 'Heavy-Pro' }],
+    includeModels: [ref],
+  })
+
+  const preview = autoRouter.preview(route)
+  assert.deepEqual(preview.manual.unresolved, [],
+    '钉名名单外的加回也是一次点名，不该再报「取不回来」')
+  assert.equal(
+    preview.models.find(model => model.displayName === 'Core-Mid')?.status,
+    'included',
+  )
+  // 名单内、没被加回的模型仍然照旧
+  assert.equal(
+    preview.models.find(model => model.displayName === 'Heavy-Pro')?.status,
+    'kept',
+  )
+})
+
+test('select：钉名名单外的 include 真的进候选池 —— 不是只在预览里好看', () => {
+  const route = makeRoute({
+    modelScope: 'pool',
+    pinModels: [{ providerId: 'pstr', displayName: 'Heavy-Pro' }],
+    includeModels: [{ providerId: 'pbal', displayName: 'Core-Mid' }],
+  })
+
+  const decision = select(route)
+  assert.deepEqual(
+    [...new Set(decision.candidates.map(candidate => candidate.displayName))].sort(),
+    ['Core-Mid', 'Heavy-Pro'],
+    '加回与钉名的并集就是这一轮的候选基底',
+  )
+})
+
+test('preview：这一轮被日限挡下的 include 不算「没生效」—— 配置取回得了就行', () => {
+  // 2026-11-25 的 11 条免费模型就是这种形态：当天额度用完了，候选被挪进
+  // `blockedCandidates`，于是「这一轮派不出去」。那不是配置失败，报成 unresolved
+  // 会让人反复点「加回」。行上有 `blocked` 说这一轮，`unresolved` 只说配置。
+  sm.updateAccount('pfast-acct1', {
+    dailyLimit: 1,
+    todayUsed: 1,
+    todayUsedDay: localDayKey(Date.now()),
+  })
+  const ref = { providerId: 'pfast', displayName: 'Quick-Mini' }
+  const route = makeRoute({ modelScope: 'pool', includeModels: [ref] })
+
+  const preview = autoRouter.preview(route)
+  assert.deepEqual(preview.manual.unresolved, [],
+    '额度挡下是这一轮的临时状态，不是「加回没生效」')
+  const row = preview.models.find(model => model.displayName === 'Quick-Mini')
+  assert.ok(row !== undefined)
+  assert.ok(
+    row.status === 'kept' || row.status === 'included',
+    `配置层身份仍然是「在池里」，实际是 ${row.status}`,
+  )
+  assert.equal(row.blocked?.reason, 'daily_limit', '这一轮的挡下原因挂在行上')
+
+  sm.updateAccount('pfast-acct1', { todayUsedDay: '2000-01-01' })
+})
+
+test('routeMenu(includeDropped)：把配置里取不回来的人工加回原样透出', () => {
+  // 幽灵引用：写侧只校验形状，所以它能落盘，但候选基底里永远没有它 —— 正是
+  // 「写进去了却没生效」那种需要在表头点名的条目。
+  const ref = { providerId: 'pzz', displayName: 'Ghost-Not-Served' }
+  const route = makeRoute({ modelScope: 'pool', includeModels: [ref] })
+
+  const menu = autoRouter.routeMenu(route, 200, Date.now(), undefined, true)
+  assert.deepEqual(menu.unresolved, [ref],
+    '控制台能就地「加回」，就必须能说清哪些写进去了却拿不回来')
+})
+
+test('routeMenu 托盘档不带 unresolved：托盘没有「加回」动作，不塞这份名单', () => {
+  const route = makeRoute({
+    modelScope: 'pool',
+    includeModels: [{ providerId: 'pzz', displayName: 'Ghost-Not-Served' }],
+  })
+
+  const tray = autoRouter.routeMenu(route)
+  assert.equal('unresolved' in tray, false, '托盘载荷不该多一份它不画的失效引用')
 })

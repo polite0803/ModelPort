@@ -87,7 +87,9 @@ export function RoutePoolEditor({ idPrefix, values, onChange }: RoutePoolEditorP
   const [markTarget, setMarkTarget] = useState<RoutePreviewModel | null>(null)
 
   // 预览只看候选归属：打分策略/偏好/次数不影响结果，所以签名里不含它们，
-  // 避免改这些字段时白跑一次 500 模型的采集。
+  // 避免改这些字段时白跑一次 500 模型的采集。`minTier` 与 `basedOnRoute` 必须算进来：
+  // 前者决定每行的池层结论（`below-tier`），后者决定池成员取自哪条路由 ——
+  // 漏了它们，编辑器预览与「路由与模型」页就会各说各话。
   const routeSignature = useMemo(
     () =>
       JSON.stringify({
@@ -95,8 +97,17 @@ export function RoutePoolEditor({ idPrefix, values, onChange }: RoutePoolEditorP
         includeModels: values.includeModels,
         excludeModels: values.excludeModels,
         pinModels: values.pinModels,
+        minTier: values.minTier,
+        basedOnRoute: values.basedOnRoute,
       }),
-    [values.poolStrategies, values.includeModels, values.excludeModels, values.pinModels]
+    [
+      values.poolStrategies,
+      values.includeModels,
+      values.excludeModels,
+      values.pinModels,
+      values.minTier,
+      values.basedOnRoute,
+    ]
   )
 
   useEffect(() => {
@@ -117,6 +128,11 @@ export function RoutePoolEditor({ idPrefix, values, onChange }: RoutePoolEditorP
       includeModels: values.includeModels,
       excludeModels: values.excludeModels,
       pinModels: values.pinModels,
+      // 与生产路由同尺：`minTier` 参与候选基底裁剪，`basedOnRoute` 改变池成员来源。
+      // 不传这两项时预览会把「低于下限、加回无效」的模型报成正常，用户照它保存，
+      // 回到「路由与模型」页才发现行没变。
+      ...(values.minTier === undefined ? {} : { minTier: values.minTier }),
+      ...(values.basedOnRoute === undefined ? {} : { basedOnRoute: values.basedOnRoute }),
     }
     const tokens = Number(estimatedTokens)
     setIsLoading(true)
@@ -157,6 +173,8 @@ export function RoutePoolEditor({ idPrefix, values, onChange }: RoutePoolEditorP
     values.includeModels,
     values.excludeModels,
     values.pinModels,
+    values.minTier,
+    values.basedOnRoute,
   ])
 
   const loadMarks = useCallback(async () => {
@@ -229,8 +247,8 @@ export function RoutePoolEditor({ idPrefix, values, onChange }: RoutePoolEditorP
   /**
    * 钉进 / 移出这条路由的名字名单。
    *
-   * 钉定与 `include` 语义不同，所以不共用一个动作：`include` 是「策略误筛了，把它捞回来」，
-   * 只在没钉定的路由上有意义；一旦钉了，池外模型捞不回来（`applyModelNamePin` 先收基底）。
+   * 钉定与 `include` 不共用一个动作：`include` 是「把它点名回池」（压过策略与能力下限，
+   * 名单外的也能取回），`pinModels` 是「这套名字域只留这些」——一个加一颗，一个换整域。
    */
   const togglePin = (model: RoutePreviewModel) => {
     const ref: RouteModelRef = { providerId: model.providerId, displayName: model.displayName }

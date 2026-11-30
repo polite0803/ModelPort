@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { collectIndexIssues } from '../../scripts/check-doc-index.mjs'
 
 /**
@@ -122,16 +122,29 @@ test('the Docker image is built from the staged tree and verified like every oth
   )
 })
 
-test('the doc index covers every markdown file and is declared in AGENTS.md', () => {
-  assert.ok(existsSync('docs/features/wsl-daemon.md'), 'the WSL/headless behaviour must be documented')
+test('the repo doc index points at Obsidian and covers every markdown still in the tree', () => {
+  // Design/plan/audit/feature docs moved into the Obsidian knowledge base; the repo's docs/
+  // now holds only receipts, snapshots and screenshots plus this short index. What must stay
+  // true after the move: both entry points name the knowledge base, no dead repo link is left
+  // behind, no migrated section is recreated, and no residual doc becomes an orphan.
+  const agents = readFileSync('AGENTS.md', 'utf8')
+  assert.match(agents, /\[\[02 项目\/Codex工作区\/ModelPort-cb344be0\/01 Docs\]\]/,
+    'AGENTS.md must declare the knowledge base doc index as the single entry')
+  assert.match(agents, /\[\[02 项目\/Codex工作区\/ModelPort-cb344be0\/docs\/AGENTS-full\]\]/,
+    'AGENTS.md must declare the full reference note')
   const index = readFileSync('docs/README.md', 'utf8')
-  assert.match(index, /\[`features\/wsl-daemon\.md`\]\(features\/wsl-daemon\.md\)/,
-    'a doc the index does not list is an orphan, and the index claims there are none')
-  assert.match(index, /PLAN-wsl-headless-daemon-and-shell\.md/)
-  assert.match(index, /PLAN-shell-three-modes\.md/, 'the three-mode decision record must be indexed')
+  assert.match(index, /\[\[02 项目\/Codex工作区\/ModelPort-cb344be0\/01 Docs\]\]/,
+    'the residual index must point at the knowledge base, not pretend the old tree is complete')
+  for (const migrated of ['design', 'plan', 'audit', 'features']) {
+    const dir = `docs/${migrated}`
+    if (existsSync(dir)) {
+      assert.deepEqual(readdirSync(dir), [],
+        `${migrated}/ must stay in Obsidian; a second copy in the repo would drift`)
+    }
+  }
   assert.deepEqual(
     collectIndexIssues(process.cwd()),
     [],
-    'docs/README.md claims no orphan files; let check-doc-index verify that for the whole tree',
+    'docs/README.md claims no orphan files or dead links; let check-doc-index verify the tree',
   )
 })
