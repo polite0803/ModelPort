@@ -14,8 +14,8 @@
 
 ModelPort：OpenAI 兼容代理网关的桌面控制台（本地 / WSL / 远程）。本文件是短规则手册：只写「会改变你做法」的硬约束与指针，
 **必须保持在 200 行以内**——测量数据、证据、测试名、逐特性叙事一律写进 Obsidian 知识库。项目文档的唯一入口是
-`[[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]`，完整参考是
-`[[02 项目/Codex工作区/ModelPort-cb344be0/docs/AGENTS-full]]`；设计 / 计划 / 审计 / 手册也只能写在知识库中。
+`[[02 项目/项目工作区/ModelPort-cb344be0/01 Docs]]`，完整参考是
+`[[02 项目/项目工作区/ModelPort-cb344be0/docs/AGENTS-full]]`；设计 / 计划 / 审计 / 手册也只能写在知识库中。
 两者冲突以代码为准，并在同一次改动里修正知识库。
 
 `electron-vite build` 只转译不做类型检查，两个 tsc 程序必须 0 错误；绝不在两个 tsconfig 之间加 `references` / `composite`（真
@@ -196,17 +196,19 @@ Qoder 本地（`Z:\ModelPort`）：经 `ssh ... wsl "cd /home/polit/projects/Mod
 返回新对象，绝不就地修改；只在校验边界信任外部数据；暴露的密钥要轮换；UI 给人话错误、服务端记细节；绝不吞异常。macOS ARM64 保
 留 `app.commandLine.appendSwitch('js-flags', '--jitless --no-opt')`。
 
-上面引用的每个 § 名都在 `[[02 项目/Codex工作区/ModelPort-cb344be0/docs/AGENTS-full]]` 里对应一个章节；该文件另有 §Auto
+上面引用的每个 § 名都在 `[[02 项目/项目工作区/ModelPort-cb344be0/docs/AGENTS-full]]` 里对应一个章节；该文件另有 §Auto
 Routing、§Pool failover、§Aggregate Free-Quota Layer、§Account Channels、§HTTPS Listener and Certificate Trust 与推荐队列。
-设计 / 计划 / 审计 / 手册见 `[[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]`。
+设计 / 计划 / 审计 / 手册见 `[[02 项目/项目工作区/ModelPort-cb344be0/01 Docs]]`。
 
-<!-- codex-obsidian-kb:start -->
+<!-- obsidian-kb:start -->
 ## Obsidian 知识库引用
 
-在本仓库工作时，如 Obsidian connector 可用，请读取以下笔记作为补充项目约定：
+本仓库的项目文档镜像在 Obsidian vault 里，通过 **Obsidian MCP 连接器**（`seekstone`，
+配置名 `obsidian`）访问，不需要 Obsidian 应用在运行。若当前会话没有加载该连接器，
+下面的路径只在 vault 内部有意义 —— 按本文件其余条款工作即可。
 
-- [[02 项目/Codex工作区/ModelPort-cb344be0/00 AGENTS]]
-- [[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]
-- [[00 索引/Codex 项目工作区]]
+- [[02 项目/项目工作区/ModelPort-cb344be0/00 AGENTS]]
+- [[02 项目/项目工作区/ModelPort-cb344be0/01 Docs]]
+- [[00 索引/项目工作区]]
 
-<!-- codex-obsidian-kb:end -->
+<!-- obsidian-kb:end -->
