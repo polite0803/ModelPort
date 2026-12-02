@@ -132,6 +132,71 @@ test('a catalogue with no free model is an empty pool, not a success', () => {
   assert.equal(result.reason, 'empty')
 })
 
+// OpenCode Go 的 /models 把 chat 与 decision / embedding 混在一张 OpenAI 形状的清单里：
+// 网关只服务 chat completions，非 chat id 一进目录就是「每个真实请求都失败」的行。
+test('openai-chat-list drops entries whose type is present and not chat', () => {
+  const result = readModelList({
+    data: [
+      { id: 'kimi-k3', name: 'Kimi K3', type: 'chat' },
+      { id: 'jev-1.14', name: 'JEV 1.14', type: 'decision' },
+      { id: 'text-embedding-3-small', name: 'Text Embedding 3 Small', type: 'embedding' },
+      { id: 'reranker', name: 'Reranker', type: 'rerank' },
+    ],
+  }, 'openai-chat-list')
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.models, [
+    { displayName: 'Kimi K3', actualModelId: 'kimi-k3' },
+  ])
+})
+
+// 没有 type 字段的条目不能因为「字段缺席」而被丢掉 —— 缺席必须留在清单里，
+// 而不是变成一个错误的「这家只有这些模型」的答案。
+test('openai-chat-list keeps entries without a type field', () => {
+  const result = readModelList({
+    data: [
+      { id: 'legacy-id', object: 'model' },
+      { id: 'typed', name: 'Typed', type: 'chat' },
+      { id: 'lost', name: 'Lost', type: 'decision' },
+    ],
+  }, 'openai-chat-list')
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.models, [
+    { displayName: 'legacy-id', actualModelId: 'legacy-id' },
+    { displayName: 'Typed', actualModelId: 'typed' },
+  ])
+})
+
+test('an all-non-chat catalogue is an empty pool, not a success', () => {
+  const result = readModelList({
+    data: [
+      { id: 'e1', name: 'E1', type: 'embedding' },
+      { id: 'd1', name: 'D1', type: 'decision' },
+    ],
+  }, 'openai-chat-list')
+
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, 'empty')
+})
+
+test('auto does not adopt the chat filter: a plain list with a type field still reads whole', () => {
+  // auto 逐个试读取器，openai-list 先命中 —— 混合清单只有在目录显式声明
+  // modelsReader 时才被过滤，别的上游形状不能被波及。
+  const result = readModelList({
+    data: [
+      { id: 'chat-a', type: 'chat' },
+      { id: 'embed-b', type: 'embedding' },
+    ],
+  })
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.models, [
+    { displayName: 'chat-a', actualModelId: 'chat-a' },
+    { displayName: 'embed-b', actualModelId: 'embed-b' },
+  ])
+})
+
 test('qwen-cn envelope does not leak through the generic list reader', () => {
   const result = readModelList(
     { code: 0, success: true, data: [{ displayModelName: 'A', modelCode: 'a-code', show: true }] },

@@ -16,6 +16,7 @@ import type {
 } from './aggregateQuotaExhaustion.ts'
 import type { PromptCacheCapability } from './promptCache.ts'
 import type { DeclaredQuotaLimit } from './declaredQuota.ts'
+import type { ModelsFetchReader } from './types.ts'
 
 export type AggregateCategory = 'apikey' | 'free-tier' | 'local'
 
@@ -144,6 +145,13 @@ export interface AggregateEntry {
   models: AggregateModelEntry[]
   /** Endpoint that lists models; absent means discovery is unavailable */
   modelsUrl?: string
+  /**
+   * /models 载荷的读取器。'auto'（缺省）逐个尝试已知读取器；上游把 chat 与
+   * embedding/decision 等辅助类型混在一张清单里时，声明 'openai-chat-list' 只留
+   * chat 条目（无 type 字段的条目保留），否则非 chat id 会以「每个请求都失败」
+   * 的行落到模型页。
+   */
+  modelsReader?: ModelsFetchReader
   /**
    * 火山方舟开放接口 ListArkAgentPlanModel 的套餐版本。声明后，当 /models 读不到
    * 且环境提供了 Access Key 时，同步改走该在线接口（厂商自己的清单，authoritative）。

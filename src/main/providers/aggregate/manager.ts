@@ -20,10 +20,11 @@ import { readModelList } from '../modelListReaders'
 import { MODELS_DEV_URL, listModelsDevModels, planSyncModelIds } from '../../../shared/modelsDev'
 import { fetchArkAgentPlanModels, volcengineAccessKeyFromEnv } from './volcenginePlanCatalog'
 import { aggregateCostOf } from '../../../shared/aggregateCost.ts'
+import { opencodeAffinityHeaders } from '../../proxy/utils/opencodeAffinity'
 import AccountManager from '../../store/accounts'
 import { storeManager } from '../../store/store'
 import type { Account, Provider } from '../../store/types'
-import type { FetchedModel } from '../../../shared/types'
+import type { FetchedModel, ModelsFetchReader } from '../../../shared/types'
 import type {
   AggregateDetail,
   AggregateEntry,
@@ -869,7 +870,7 @@ class AggregateProviderManager {
       }
       const url = `${trimmed(endpoint.url)}${aggregateChatPath(entry)}`
       try {
-        const headers = this.buildChatHeaders(entry, provider, account)
+        const headers = this.buildChatHeaders(entry, provider, account, url)
         // GATEWAY-TEXT: liveness-ping — 目录存活探测，不进任何用户对话（`ddc566a` 2026-10-30）。
         const body = entry.wire === 'anthropic-messages'
           ? { model: raw, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
@@ -1120,11 +1121,26 @@ class AggregateProviderManager {
     return headers
   }
 
-  /** 聊天请求头：探测头 + JSON 内容类型，Keyed 条目带上指定账号的 Key。 */
-  private buildChatHeaders(entry: AggregateEntry, provider: Provider, account?: Account): Record<string, string> {
+  /** 聊天请求头：探测头 + JSON 内容类型，Keyed 条目带上指定账号的 Key。
+   *
+   * OpenCode 上游在鉴权之前先查会话亲和头（缺了直接 400 MissingSessionID，Key 都轮
+   * 不到检查），所以测试路径必须与转发路径（forwarder.ts::buildHeaders）发同一组四同
+   * 值头。测试没有客户端会话上下文，按账号派生稳定值 —— 与亲和性「同一会话钉同一后
+   * 端」的语义一致：同一账号永远得到同一个值。非 OpenCode 上游一个头都不加。
+   */
+  private buildChatHeaders(
+    entry: AggregateEntry,
+    provider: Provider,
+    account?: Account,
+    requestUrl?: string,
+  ): Record<string, string> {
     return {
       'Content-Type': 'application/json',
       ...this.buildProbeHeaders(entry, provider, account?.credentials.apiKey),
+      ...opencodeAffinityHeaders({
+        baseUrl: requestUrl ?? provider.apiEndpoint,
+        accountId: account?.id,
+      }),
     }
   }
 
@@ -1230,7 +1246,7 @@ class AggregateProviderManager {
     }
     const candidates: (Account | undefined)[] = entry.authKind === 'apiKey' ? keyedAccounts : [undefined]
 
-    const reader = entry.id === 'kilo' ? 'openai-free-list' : 'auto'
+    const reader: ModelsFetchReader = entry.modelsReader ?? (entry.id === 'kilo' ? 'openai-free-list' : 'auto')
     let lastFailure: AggregateOperationResult | null = null
 
     for (const account of candidates) {

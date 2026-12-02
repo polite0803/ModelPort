@@ -58,9 +58,26 @@ function readOpenAiFreeList(payload: Payload): FetchedModel[] | null {
   return models.length > 0 ? models : null
 }
 
+/**
+ * `data: [{ id, name?, type? }]` - an OpenAI-shaped list that mixes chat models with
+ * auxiliary task types. Entries carrying a `type` other than `chat` (embedding,
+ * rerank, decision, …) are dropped: this gateway only serves chat completions, so a
+ * non-chat id would ship as a row that every real request fails on. Entries with no
+ * `type` at all stay in — absence of the field must not turn into a wrong answer.
+ */
+function readOpenAiChatList(payload: Payload): FetchedModel[] | null {
+  const entries = asEntries(payload.data).filter(entry => {
+    const type = entry.type
+    return type === undefined || type === 'chat'
+  })
+  const models = toModels(entries, ['name', 'displayName'])
+  return models.length > 0 ? models : null
+}
+
 const READERS: Record<Exclude<ModelsFetchReader, 'auto'>, (payload: Payload) => FetchedModel[] | null> = {
   'openai-list': readOpenAiList,
   'openai-free-list': readOpenAiFreeList,
+  'openai-chat-list': readOpenAiChatList,
 }
 
 /**

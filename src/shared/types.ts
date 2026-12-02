@@ -2374,6 +2374,8 @@ export type ModelsFetchReader =
   | 'openai-list'
   /** OpenAI-shaped `data[]` where only entries with `isFree: true` are kept (Kilo pool) */
   | 'openai-free-list'
+  /** OpenAI-shaped `data[]` where entries whose `type` is present and not `'chat'` are dropped */
+  | 'openai-chat-list'
   | 'auto'
 
 /** Where one credential field goes when calling a provider's model list */

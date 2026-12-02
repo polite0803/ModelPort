@@ -102,7 +102,8 @@ import type { AggregateEntry } from '../../../shared/aggregate'
  * without a key; the baseline carries 15 ids from that live list, the rest
  * arrive through `modelsUrl` after the user saves a key.
  *
- * The array now carries 94 entries / 641 models.
+ * The array now carries 103 entries / 642 models (2026-11-12 header said 94 / 641:
+ * that line predates the 2026-11-10..12 batches; 2026-12-02 refreshed opencode_go).
  */
 export const AGGREGATE_REGISTRY: AggregateEntry[] = [
   {
@@ -1274,119 +1275,37 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "authKind": "apiKey",
     "baseUrl": "https://opencode.ai/zen/go/v1",
     "wire": "openai-chat",
+    "modelsReader": "openai-chat-list",
     "models": [
-      {
-        "id": "deepseek-flash",
-        "name": "DeepSeek V4.1 Flash"
-      },
-      {
-        "id": "glm-5.3-flash",
-        "name": "GLM 5.3 Flash (Vision)"
-      },
-      {
-        "id": "glm-5.3",
-        "name": "GLM 5.3"
-      },
-      {
-        "id": "glm-5.2",
-        "name": "GLM 5.2"
-      },
-      {
-        "id": "glm-5.1",
-        "name": "GLM 5.1"
-      },
-      {
-        "id": "kimi-k2.7-code",
-        "name": "Kimi K2.7 Code"
-      },
-      {
-        "id": "kimi-k2.6",
-        "name": "Kimi K2.6"
-      },
-      {
-        "id": "kimi-k3",
-        "name": "Kimi K3"
-      },
-      {
-        "id": "deepseek-v4-pro",
-        "name": "DeepSeek V4 Pro"
-      },
-      {
-        "id": "deepseek-v4-flash",
-        "name": "DeepSeek V4 Flash"
-      },
-      {
-        "id": "deepseek-v4-flash-vision-exp",
-        "name": "DeepSeek V4 Flash Vision (Exp)"
-      },
-      {
-        "id": "longcat-2.0",
-        "name": "LongCat 2.0"
-      },
-      {
-        "id": "mimo-v2.5",
-        "name": "MiMo V2.5"
-      },
-      {
-        "id": "mimo-v2.5-pro",
-        "name": "MiMo V2.5 Pro"
-      },
-      {
-        "id": "minimax-m3",
-        "name": "MiniMax M3"
-      },
-      {
-        "id": "minimax-m2.7",
-        "name": "MiniMax M2.7"
-      },
-      {
-        "id": "minimax-m2.5",
-        "name": "MiniMax M2.5"
-      },
-      {
-        "id": "qwen3.8-max",
-        "name": "Qwen 3.8 Max"
-      },
-      {
-        "id": "qwen3.8-flash",
-        "name": "Qwen 3.8 Flash"
-      },
-      {
-        "id": "qwen3.7-max",
-        "name": "Qwen 3.7 Max"
-      },
-      {
-        "id": "qwen3.7-plus",
-        "name": "Qwen 3.7 Plus"
-      },
-      {
-        "id": "qwen3.6-plus",
-        "name": "Qwen 3.6 Plus"
-      },
-      {
-        "id": "hy4-preview",
-        "name": "Hy4 Preview"
-      },
-      {
-        "id": "hy3",
-        "name": "Hy3"
-      },
-      {
-        "id": "grok-4.6",
-        "name": "Grok 4.6"
-      },
-      {
-        "id": "gpt-5.6-luna",
-        "name": "GPT 5.6 Luna"
-      },
-      {
-        "id": "muse-spark-1.2-contributor",
-        "name": "Muse Spark 1.2 Contributor"
-      },
-      {
-        "id": "muse-spark-1.3-contributor",
-        "name": "Muse Spark 1.3 Contributor"
-      }
+      { "id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash 1017" },
+      { "id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro" },
+      { "id": "glm-5.3", "name": "GLM-5.3" },
+      { "id": "glm-5.3-flash", "name": "GLM-5.3-Flash" },
+      { "id": "grok-4.7", "name": "Grok 4.7" },
+      { "id": "gpt-5.6-luna", "name": "GPT-5.6 Luna" },
+      { "id": "gpt-6-luna", "name": "GPT-6 Luna" },
+      { "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5" },
+      { "id": "hy3", "name": "Hy3" },
+      { "id": "hy4", "name": "Hy4" },
+      { "id": "hy4-preview", "name": "Hy4 preview" },
+      { "id": "hy4-flash", "name": "Hy4 flash" },
+      { "id": "kimi-k3", "name": "Kimi K3" },
+      { "id": "kimi-k3.1-pro", "name": "Kimi K3.1 Pro" },
+      { "id": "mimo-v2.6-flash", "name": "MiMo-V2.6-Flash" },
+      { "id": "mimo-v2.6-pro", "name": "MiMo-V2.6-Pro" },
+      { "id": "minimax-m3", "name": "MiniMax-M3" },
+      { "id": "minimax-m3.1-flash", "name": "MiniMax M3.1 Flash" },
+      { "id": "qwen3.8-max", "name": "Qwen3.8 Max" },
+      { "id": "qwen3.8-flash", "name": "Qwen3.8 Flash" },
+      { "id": "qwen3.7-plus", "name": "Qwen3.7 Plus" },
+      { "id": "qwen4-max", "name": "Qwen4 Max" },
+      { "id": "longcat-2.5", "name": "LongCat-2.5" },
+      { "id": "step-5", "name": "Step 5" },
+      { "id": "gemini-4-argon", "name": "Gemini 4 Argon" },
+      { "id": "iceman-contributor-free", "name": "Iceman Contributor Free" },
+      { "id": "beam-contributor", "name": "Beam Contributor" },
+      { "id": "muse-spark-1.3-contributor", "name": "Muse Spark 1.3 Contributor" },
+      { "id": "muse-spark-1.2-contributor", "name": "Muse Spark 1.2 Contributor" }
     ],
     "authUrl": "https://opencode.ai/auth",
     "envVar": "OPENCODE_API_KEY",
