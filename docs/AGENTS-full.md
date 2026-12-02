@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > 本文件是 Obsidian 知识库中的完整规则参考。仓库根 `AGENTS.md` 只保留执行摘要，项目文档唯一入口是
-> `[[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]`。后续新增细则写在这里，不再向仓库 `docs/` 落盘。
+> `[[02 项目/项目工作区/ModelPort-cb344be0/01 Docs]]`。后续新增细则写在这里，不再向仓库 `docs/` 落盘。
 
 > 适用版本：v1.7.3 ｜ 最后核对：2026-11-04 ｜ 状态：现行
 
@@ -1476,6 +1476,23 @@ gate is cleared and what remains is an account entitlement we cannot and do not 
 false positives, the four headers carrying one value, the identity headers asserted **absent**, value
 stability and precedence, and a source pin that both `buildHeaders` call sites pass `request`).
 
+**The aggregate model-test lane sends the same headers.** The console's per-model "test" button goes
+through `aggregateProviderManager.testModel` → `buildChatHeaders`, not the forwarder - and until
+2026-12-02 that lane sent no affinity headers at all, so every `opencode_go` model failed its test
+with the same 400 `MissingSessionID` before the key was even examined (35/35 on the live list).
+`buildChatHeaders` now appends `opencodeAffinityHeaders({ baseUrl: <the expanded request URL>,
+accountId })` - the account-level branch of the same derivation, since a test has no client
+conversation in scope, and the expanded URL (not the catalogue's `baseUrl`) decides host matching,
+so a user-overridden base stays honest. Pinned by `tests/aggregate/opencode-test-affinity.test.ts`
+(headers present and same-value on an `opencode.ai`-hosted local stand-in via a `dns.lookup` patch,
+identity headers absent, value stable across calls, and **no** affinity headers on a non-opencode
+upstream). The catalogue side moved the same day: the `opencode_go` baseline was refreshed to the
+live `/zen/go/v1/models` list (35 ids on the wire) and the entry declares
+`modelsReader: 'openai-chat-list'`, which drops every entry whose `type` is present and not `chat`
+(3 `decision` + 3 `embedding` ids) while keeping untyped entries - so model discovery cannot re-add
+rows that every real request fails on. GET `/models` needs no session header (anonymous 200), so
+probe/sync lanes are unaffected.
+
 **An account the upstream says it will not serve is parked, not rotated - on every channel.**
 `vendor/channel-pack/src/account-stop.ts` holds the shared judgement (`ACCOUNT_STOP_MARKERS`:
 停止提供服务 / 封禁 / 违规 / account suspended / abuse detected …, and deliberately *not*
@@ -1495,7 +1512,7 @@ re-enabling the row (per account or per channel) drops the record - that switch 
 explicit "try again". `tests/channels/account-stop.test.ts` pins the judgement, the write, the
 failure-isolation, and a source scan that every adapter still calls it.
 
-**Tencent `11128` is content-level, `11140` is account-level - and they share the same `msg`.**
+**Tencent `11128` is a channel-verification rejection - `11140` is account-level - and they share the same `msg`.**
 Both answer `request illegal`, so wording cannot separate them; only the business code can
 (`buddy-adapter.ts::isChannelVerificationRejection`). `isContentRejection` therefore excludes 11128
 first: treating it as account-level rotated the pool and wrote a 30-minute cooldown per account for a
@@ -1505,16 +1522,54 @@ permanently disabled a healthy login on 2026-11-15 (`workbuddy-aad65f7f`, parked
 the pool answering 「没有其它可用账号可换」. The guidance phrases are gone from the marker table, the
 three buddy stop checks go through `isAccountStop` (content-level first), and 11128 gets its own
 `channelVerificationError` (`INVALID_REQUEST`, no cooldown, no rotation, no parking) on both the HTTP
-and the in-stream path. The trigger itself is now rewritten: `rewriteTencentSystemMessages`
-(`openai-gateway/tencent-fingerprint.ts`) runs in `buddy-adapter` right after the wire messages are
-built and **before** `prompt_cache_key` is derived - the only place that covers both ModelPort
-forwarding and DSH direct, since ModelPort never goes through the pack's own openai-gateway. It
-rewrites **only** `system` (the same sentence in `user` / `tool` is not intercepted, measured),
-case-insensitively, and returns the **same array reference** when nothing matches so the prefix cache
-stays byte-identical. Every rule needs both a captured rejection and a captured pass after rewriting.
-Pinned by `tests/channels/tencent-fingerprint.test.ts` (rewrite scope, reference identity, wiring
-order, and the 11128/11140 split) plus the real 11128 body as a negative control in
-`tests/channels/account-stop.test.ts`.
+and the in-stream path.
+
+**11128 has two independent triggers: request *shape* and request *content*.** The wording of the
+error must not assert either one exclusively. (2026-12-01 复核，本段此前把 11128 一概写成
+「内容级」，是错的：上游按**请求形态**拒收时同样回这个码，而形态问题的表现与内容问题
+完全一样 —— 同一条 400、同一句 `Illegal API invocation from an unapproved channel`。)
+
+- **形态级**：上游按「客户端形态」判渠道授权，请求形态对不上就整笔拒收。可触发的
+  差异有三类：**会话关联头缺失或头名大小写不对**（官方发首字母大写的
+  `X-Conversation-ID` 等四头；上游按原始报文比对，wire 上必须逐字一致）、**首条不是
+  system**（官方要求首条 system）、**客户端形态不符**（UA / `X-IDE-*` 头族与官方现役
+  客户端不一致）。2026-12-01 按官方 WorkBuddy 国内版 5.11.3.43806934 安装包逐项核对
+  后，本实现的出站形态已对齐官方 CLI 内核（`codebuddy-lite-wb.mjs`）：会话四头改回首
+  字母大写；`X-IDE-Type` 改为平台类型 `WorkBuddy`（它与 `X-IDE-Name` **不同义** ——
+  官方 `X-IDE-Name` 取的是 `platform`，不是 `productName`）；`X-Agent-Type` 取官方
+  `resolveModelCallAgentType()` 的取值域（`compaction`/`auxiliary`/`team`/`subagent`/
+  `main`，**不含** `craft` —— `craft` 是 `X-Agent-Intent` 的取值，两字段不同义），
+  主循环走 `main`；`X-Product` 恢复发出且取**部署类型** `SaaS`（官方
+  `ProductEndpointHttpInterceptor` 对每个 `restOperations.request` 无条件补它）；
+  撤掉官方模型请求**一个都不发**的头（`X-Requested-With` 只出现在 web fetch /
+  web search 两条路径，`X-Department-Info` 官方是有值才发、我们发的是空串，
+  `caller_method` 是 trpc 语义名不是 HTTP 头，`traceparent` 官方由 OTel span 生成
+  且同发 `b3`/`X-B3-*`/`X-Trace-ID` 一整套，`X-Product-Code` 官方内核零命中）。
+  UA 是官方**桌面端托管形态**的三段式
+  `WorkBuddy/<desktopVer> WorkBuddy/<desktopVer> CLI/<cliVer>`：官方
+  `UserAgentHttpInterceptor.buildUserAgent()` 的三个槽全部取自
+  `clientInfoProvider.get()`，而桌面端主进程向 CLI 子进程注入
+  `CLIENT_INFO_PLATFORM`/`PLATFORM_VERSION`/`PRODUCT_VERSION`/`USER_AGENT_EXTENSION`
+  （`client-info-env.js`），故真实流量就是三段。⚠️ **不要**改成「platform 在前的
+  两段式」—— 那是**独立 CLI** 形态，而官方 `product.json` 未定义
+  `platformVersion`/`productVersion`，按官方算法会渲染成
+  `CLI/unknown WorkBuddy/unknown`，不是真实客户端会发的东西。UA 末段的 CLI 版本走
+  `client-identity.ts::buddyCliVersion()` 的动态取值链（本机安装的
+  `cli/package.json` → 兜底常量），写死会随官方客户端升级而过期。
+  出站事实由 `tests/channels/buddy-outbound-shape.test.ts` 钉住：真起 HTTP 服务器抓
+  **wire 原始头名**（`Headers` 枚举一律小写化，看不出大小写），两侧都断言 —— 该发的
+  在、不该发的不在。
+- **内容级**：客户端注入的模板句会让上游整笔拒收。触发句由
+  `rewriteTencentSystemMessages`（`openai-gateway/tencent-fingerprint.ts`）改写，它在
+  `buddy-adapter` 里紧接 wire messages 构造之后、**before** `prompt_cache_key` 派生 ——
+  那是唯一同时覆盖 ModelPort 转发与 DSH 直连的位置（ModelPort 不经过 pack 自己的
+  openai-gateway）。它**只改 `system`**（同一句在 `user`/`tool` 里不拦，实测）、
+  大小写不敏感，无命中时返回**同一个数组引用**（前缀缓存逐字节不变）。每条规则都要
+  有「被拦 + 改写后放行」两条实发证据。
+
+两类触发由 `tests/channels/tencent-fingerprint.test.ts`（改写范围、引用同一性、接线顺序、
+11128/11140 分流）与 `tests/channels/buddy-outbound-shape.test.ts`（形态对齐）共同钉住，
+外加 `tests/channels/account-stop.test.ts` 里的真实 11128 报文作为反向对照。
 
 Rotation is bounded everywhere: `BUDDY_MAX_ROTATE` replaced workbuddy/buddy's `for (;;)` until the
 pool ran dry, and `QODER_MAX_ROTATE` bounds `switchAccountOnQuota`; the other channels already ran at
@@ -3090,7 +3145,7 @@ Ruling (2026-11-19, 用户拍板): 当这一轮**真正服务的模型**不能�
   60s，客户端断开即中止；主响应带 `X-ModelPort-Vision-Relay`。
 - **配置**：`appConfig.visionRelay {enabled, reader?, maxImageBytes}`（缺省 8MB；超限不静默
   压缩）。设置页在上下文管理区；读图器下拉来自只读 IPC `visionRelay:readers`。
-  功能手册见 `[[02 项目/Codex工作区/ModelPort-cb344be0/docs/features/vision-relay]]`。
+  功能手册见 `[[02 项目/项目工作区/ModelPort-cb344be0/docs/features/vision-relay]]`。
 
 ## Client attribution
 

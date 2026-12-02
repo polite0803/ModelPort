@@ -25,8 +25,8 @@ const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..')
 
 /** 相对链接解析后指向目录时，视作覆盖该目录下全部 Markdown。 */
 const LINK_RE = /\[[^\]]*\]\(([^)]+)\)/g
-const OBSIDIAN_INDEX_NOTE = '[[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]'
-const OBSIDIAN_FULL_NOTE = '[[02 项目/Codex工作区/ModelPort-cb344be0/docs/AGENTS-full]]'
+const OBSIDIAN_INDEX_NOTE = '[[02 项目/项目工作区/ModelPort-cb344be0/01 Docs]]'
+const OBSIDIAN_FULL_NOTE = '[[02 项目/项目工作区/ModelPort-cb344be0/docs/AGENTS-full]]'
 const MIGRATED_DIRS = ['design', 'plan', 'audit', 'features']
 
 function listMarkdown(dir) {

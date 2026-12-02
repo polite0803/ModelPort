@@ -2,7 +2,7 @@
 
 > 适用版本：v1.7.3 ｜ 最后核对：2026-11-21 ｜ 状态：现行
 
-供应商笔记已迁到 Obsidian 知识库 `[[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]`；本目录仅保留这份短索引，
+供应商笔记已迁到 Obsidian 知识库 `[[02 项目/项目工作区/ModelPort-cb344be0/01 Docs]]`；本目录仅保留这份短索引，
 下文相对链接指向知识库中的同名笔记（仓库内不再有对应文件）。更新模型或新增供应商能力时，
 优先同步知识库里的对应笔记。
 
@@ -10,7 +10,7 @@
 
 | 类别 | 数量 | 凭据 | 文档 / 数据源 |
 | --- | --- | --- | --- |
-| 聚合目录 | 103 条渠道 / 641 个模型 | API Key、免密，或标记为不支持（Google ADC） | 数据源为 `src/main/providers/aggregate/registry.ts`，无独立文档 |
+| 聚合目录 | 103 条渠道 / 642 个模型 | API Key、免密，或标记为不支持（Google ADC） | 数据源为 `src/main/providers/aggregate/registry.ts`，无独立文档 |
 | 账号渠道 | 15 个渠道 | 浏览器 / 设备码 / OAuth，`opencode` 为 API Key | [`opencode.md`](opencode.md)（单渠道说明）；整体机制见 [`../AGENTS-full.md`](../AGENTS-full.md) §Account Channels |
 | 自定义供应商 | 用户自建 | 自行配置 | 在应用内的供应商页面直接添加 |
 

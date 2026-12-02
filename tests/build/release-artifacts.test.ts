@@ -128,12 +128,12 @@ test('the repo doc index points at Obsidian and covers every markdown still in t
   // true after the move: both entry points name the knowledge base, no dead repo link is left
   // behind, no migrated section is recreated, and no residual doc becomes an orphan.
   const agents = readFileSync('AGENTS.md', 'utf8')
-  assert.match(agents, /\[\[02 项目\/Codex工作区\/ModelPort-cb344be0\/01 Docs\]\]/,
+  assert.match(agents, /\[\[02 项目\/项目工作区\/ModelPort-cb344be0\/01 Docs\]\]/,
     'AGENTS.md must declare the knowledge base doc index as the single entry')
-  assert.match(agents, /\[\[02 项目\/Codex工作区\/ModelPort-cb344be0\/docs\/AGENTS-full\]\]/,
+  assert.match(agents, /\[\[02 项目\/项目工作区\/ModelPort-cb344be0\/docs\/AGENTS-full\]\]/,
     'AGENTS.md must declare the full reference note')
   const index = readFileSync('docs/README.md', 'utf8')
-  assert.match(index, /\[\[02 项目\/Codex工作区\/ModelPort-cb344be0\/01 Docs\]\]/,
+  assert.match(index, /\[\[02 项目\/项目工作区\/ModelPort-cb344be0\/01 Docs\]\]/,
     'the residual index must point at the knowledge base, not pretend the old tree is complete')
   for (const migrated of ['design', 'plan', 'audit', 'features']) {
     const dir = `docs/${migrated}`

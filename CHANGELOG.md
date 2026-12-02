@@ -6,6 +6,16 @@
 条目按"为什么改、影响什么"描述；每条末尾括号里的短哈希指向产生该变更的提交，可在 `git show <哈希>` 中核对。
 版本边界与溯源说明见文末。
 
+## [Unreleased]
+
+### Fixed（修复）
+
+- **腾讯 11128 出站形态按官方内核逐字对齐（形态级那一类）**：11128 有**内容级**与**形态级**两类独立触发，报文一模一样（同一句 `Illegal API invocation from an unapproved channel`），此前只治了内容级（改写 `system` 里的客户端模板句），形态级仍在。本次按官方 WorkBuddy 国内版 5.11.3.43806934 安装包（`codebuddy-lite-wb.mjs`）逐项核对模型请求的头构造并修正：会话四头改回首字母大写（官方常量表 `CONVERSATION_ID_HEADER` 等，上游按原始报文比对）；`X-IDE-Type` 改为平台类型 `WorkBuddy`（与 `X-IDE-Name` 不同义，官方 `X-IDE-Name` 取的是 `platform`）；`X-Agent-Type` 取官方 `resolveModelCallAgentType()` 的取值域（`main`/`auxiliary`/`team`/`subagent`/`compaction`，**不含** `craft` —— `craft` 是 `X-Agent-Intent` 的取值）；`X-Product` 恢复发出且取**部署类型** `SaaS`（官方 `ProductEndpointHttpInterceptor` 对每个 `restOperations.request` 无条件补它，此前发的是产品名）；User-Agent 改为官方**桌面端托管形态**的三段式 `WorkBuddy/<ver> WorkBuddy/<ver> CLI/<cliVer>`（官方 `buildUserAgent()` 的三个槽全部取自 `clientInfoProvider`，而桌面端向 CLI 子进程注入 `CLIENT_INFO_*` 覆盖它们），并撤掉官方模型请求**一个都不发**的头（`X-Requested-With` 只出现在 web fetch / web search 路径，`X-Product-Code` 官方内核零命中，`X-Department-Info` 官方是有值才发而我们发的是空串，`caller_method` 是 trpc 语义名不是 HTTP 头，`traceparent` 官方由 OTel span 生成且同发 `b3`/`X-B3-*`/`X-Trace-ID` 一整套）。出站事实由新测试 `tests/channels/buddy-outbound-shape.test.ts` 钉住：真起 HTTP 服务器抓 **wire 原始头名**（`Headers` 枚举一律小写化，看不出大小写），两侧都断言——该发的在、不该发的不在。
+
+- **Obsidian 知识库目录改名后仓库里的引用全部跟上**：vault 的 `02 项目/Codex工作区/` 已更名为 `02 项目/项目工作区/`，仓库里 `docs/README.md`、`docs/providers/README.md`、`docs/AGENTS-full.md`、`scripts/check-doc-index.mjs` 与文档索引测试的断言仍写旧路径，文档索引门禁因此挂掉。现在统一改为新路径（只改引用，不改文档内容）。
+
+- **聚合模型测试补发 OpenCode 会话亲和头；opencode_go 目录基线刷新并过滤非 chat 类型**：聚合页「测试」按钮走 `aggregateProviderManager.testModel`，不走转发器，此前一条亲和头都不发 —— 而 OpenCode 上游在鉴权之前先查会话头，缺了直接 400 `MissingSessionID`，35 个模型全部死在同一处，Key 根本轮不到检查。现在 `buildChatHeaders` 按展开后的请求 URL 判主机名，对 OpenCode 上游补发与转发路径同一组四同值头（账号级派生值，测试没有客户端会话上下文），非 OpenCode 上游一个头不加。同日把 `opencode_go` 的模型基线刷成上游 `/zen/go/v1/models` 的实时清单，并新增 `modelsReader: 'openai-chat-list'` 读取器：`type` 存在且不是 `chat` 的条目（3 条 decision + 3 条 embedding）在模型发现阶段就被丢弃，无 `type` 字段的条目保留，目录里不再出现「每个真实请求都失败」的行。GET `/models` 匿名可读，探测与同步不受影响。测试由 `tests/aggregate/opencode-test-affinity.test.ts`（真主机名 + dns 补丁落本地替身）与 `tests/providers/model-list-readers.test.ts` 的新用例钉住。
+
 ## [1.8.40] - 2026-11-24
 
 版本边界：tag `v1.8.40`（相对 1.8.39）。主题是**把「重点模型」从能力标注里拆出来，让 token 用量目标能在模型管理页一处决定、所有路由生效**。

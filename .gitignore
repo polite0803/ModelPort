@@ -81,6 +81,7 @@ src/renderer/next-app/
 .tmp_img/
 # Scratch files from local probe runs (never part of the product)
 .tmp-*
+scripts/.probe-*
 # XGIMI TV debloat backup/rollback notes (another project, kept out of this repo)
 /tv-debloat/
 

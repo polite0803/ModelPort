@@ -3,8 +3,8 @@
 > 适用版本：v1.8.40 ｜ 最后核对：2026-11-30 ｜ 状态：现行（仅覆盖仓库残留文档）
 
 仓库 `docs/` 只保留生成型数据票据、上游快照、截图与这几份残留文档；设计、计划、审计与
-功能手册的唯一入口已迁到 Obsidian 知识库 `[[02 项目/Codex工作区/ModelPort-cb344be0/01 Docs]]`，
-完整参考是 `[[02 项目/Codex工作区/ModelPort-cb344be0/docs/AGENTS-full]]`。新增或移动项目文档
+功能手册的唯一入口已迁到 Obsidian 知识库 `[[02 项目/项目工作区/ModelPort-cb344be0/01 Docs]]`，
+完整参考是 `[[02 项目/项目工作区/ModelPort-cb344be0/docs/AGENTS-full]]`。新增或移动项目文档
 请写进知识库并更新 `01 Docs`，不要向仓库 `docs/` 落盘；仓库里残留的文件仍需同步更新本索引，并运行
 `node scripts/check-doc-index.mjs` 核对（已接入 `npm run gate`）。
 
