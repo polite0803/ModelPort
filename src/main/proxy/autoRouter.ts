@@ -555,6 +555,21 @@ function promoteSticky<
 }
 
 /**
+ * 钉的名字匹配谓词：与 `applyModelNamePin` / `applyManualModelSelection` 同一口径
+ * （两侧 trim、大小写不敏感）。
+ *
+ * ⚠️ 历史缺陷（用户报障 2026-12-02）：这里曾是 `===` 精确比较 —— 同一条钉引用在
+ * `pinModels` / `includeModels` 里认（大小写不敏感），在钉的池收窄里却不认，
+ * `pinScopeFilter` 收出空池后钉按「拒绝并保留」处置，就一直 503 而钉永远不被清。
+ * `includeModels` 里留存的旧大小写变体（如 `Loomy (讯飞) / qwen 3.8 flash`）会让
+ * 控制台菜单按它落钉，从此这一格每次都失配。
+ */
+function pinNameMatches(candidate: { displayName: string; providerId?: string }, target: { displayName: string; providerId?: string }): boolean {
+  return candidate.displayName.trim().toLowerCase() === target.displayName.trim().toLowerCase()
+    && (target.providerId === undefined || candidate.providerId === target.providerId)
+}
+
+/**
  * 钉提升：把被钉住的模型提到队首（同模型不限账号，具体账号仍由打分决定）。
  *
  * 与 `promoteSticky` 的差别只在意图来源：粘性是「上一轮成功过」，钉是
@@ -563,10 +578,7 @@ function promoteSticky<
 function promotePinned<
   T extends { providerId: string; displayName: string },
 >(ranked: readonly T[], target: { providerId?: string; displayName: string }): { list: T[]; hit: boolean } {
-  const matches = ranked.filter(candidate =>
-    candidate.displayName === target.displayName
-    && (target.providerId === undefined || candidate.providerId === target.providerId)
-  )
+  const matches = ranked.filter(candidate => pinNameMatches(candidate, target))
   if (matches.length === 0) return { list: [...ranked], hit: false }
   return { list: [...matches, ...ranked.filter(candidate => !matches.includes(candidate))], hit: true }
 }
@@ -1095,10 +1107,7 @@ class AutoRouter {
         ? undefined
         : { providerId: current.providerId, displayName: current.displayName })
     if (target !== undefined) {
-      const matches = kept.filter(candidate =>
-        candidate.displayName === target.displayName
-        && candidate.providerId === target.providerId
-      )
+      const matches = kept.filter(candidate => pinNameMatches(candidate, target))
       if (matches.length > 0) {
         const windows = matches.map(candidate => advertisedContextTokens(capabilityOfCandidate(candidate)))
         // 这个模型没有可广告读数：给兜底值，不拿池里别人的数糊上去。
@@ -1533,9 +1542,7 @@ class AutoRouter {
     const pinScopeFilter = <T extends { displayName: string; providerId?: string }>(inputs: T[]): T[] =>
       earlyPinRef === undefined
         ? inputs
-        : inputs.filter(input =>
-            input.displayName === earlyPinRef.displayName
-            && (earlyPinRef.providerId === undefined || input.providerId === earlyPinRef.providerId))
+        : inputs.filter(input => pinNameMatches(input, earlyPinRef))
 
     const { rankInputs: collectedInputs, candidatesByKey, skipped, transientSkips } = this.collectCandidates(request, now)
     // 预检排除集：只摘这一轮的候选，不进 `skipped`（预检已经把原因写进调用方那份
@@ -1707,10 +1714,7 @@ class AutoRouter {
       ? modelScope === 'single' && ranked.length > 0
         ? ranked.filter(input => input.displayName === ranked[0]!.displayName)
         : ranked
-      : ranked.filter(input =>
-          input.displayName === pinRef.displayName
-          && (pinRef.providerId === undefined || input.providerId === pinRef.providerId)
-        )
+      : ranked.filter(input => pinNameMatches(input, pinRef))
     const latencyGateMs = poolLatencyGateMs(gatePool.length > 0 ? gatePool : ranked)
     const stickyGated = route?.stickyHardPin !== false
       && stickyLatencyExceeded(ranked, sticky, latencyGateMs)
@@ -1732,9 +1736,7 @@ class AutoRouter {
     // `pinMiss`，直接取收窄池里被钉的候选 —— 冷却/瞬时/能力缺口都从它身上读。
     const pinMatches = pinRef === undefined
       ? []
-      : rankPool.filter(input =>
-          input.displayName === pinRef.displayName
-          && (pinRef.providerId === undefined || input.providerId === pinRef.providerId))
+      : rankPool.filter(input => pinNameMatches(input, pinRef))
     // 裁定 2026-11-15：钉是硬闸，不分软/持久 —— 会话级钉与路由级 `preferredModel`
     // 同一套处置。「这一轮用不了」分四种，全部**拒答保钉**，绝不回落普通顺序：
     // 全在退避 → 429 可重试（`pinCooling`）；全被瞬时状态挡下 → 429 可重试
@@ -1763,8 +1765,7 @@ class AutoRouter {
       // 剔除记录（不是整池的），算它自己的最早解禁时刻。
       const summary = summarizeTransientSkips(
         transientSkips.filter(skip =>
-          skip.displayName === pinMiss
-          && (pinRef?.providerId === undefined || skip.providerId === pinRef.providerId)),
+          pinNameMatches(skip, { displayName: pinMiss, ...(pinRef?.providerId === undefined ? {} : { providerId: pinRef.providerId }) })),
         now,
       )
       if (summary === undefined) return undefined
@@ -1843,9 +1844,7 @@ class AutoRouter {
         return []
       }
       if (pinRef !== undefined && effectivePinMiss === undefined) {
-        return circuitOrdered.filter(input =>
-          input.displayName === pinRef.displayName
-          && (pinRef.providerId === undefined || input.providerId === pinRef.providerId))
+        return circuitOrdered.filter(input => pinNameMatches(input, pinRef))
       }
       if (modelScope === 'pool' || circuitOrdered.length === 0) return circuitOrdered
       const head = circuitOrdered[0]!.displayName
@@ -2114,8 +2113,7 @@ class AutoRouter {
       const key = modelKeyOf(candidate)
       const failure = hardFilterFailure(profile, capabilityOfCandidate(candidate))
       const isPinnedModel = pool.preferredModel !== undefined
-        && candidate.providerId === pool.preferredModel.providerId
-        && candidate.displayName === pool.preferredModel.displayName
+        && pinNameMatches(candidate, pool.preferredModel)
       const effectiveFailure = failure === 'context' && isPinnedModel ? undefined : failure
       if (excludedKeys.has(key)) return { status: 'excluded' }
       if (includedKeys.has(key)) {
@@ -2573,7 +2571,7 @@ class AutoRouter {
     // 钉子指向的模型不在可派池里：菜单照常显示这颗钉子（配置事实），但标成失效。
     // 不标的话，托盘与路由页都会显示「已固定 X」，而每一轮实际服务的是别人。
     const pinStale = pinnedName !== undefined
-      && !models.some(model => model.displayName === pinnedName)
+      && !models.some(model => pinNameMatches(model, { displayName: pinnedName }))
     const pinMeta = (displayName: string, scope: ModelPinScope, until: number, source: ModelPinSource) => ({
       displayName,
       scope,
@@ -2657,7 +2655,7 @@ class AutoRouter {
             actualModelId: model.actualModelId,
           }),
           current: current !== undefined && current.displayName === model.displayName,
-          pinned: pinnedName !== undefined && pinnedName === model.displayName,
+          pinned: pinnedName !== undefined && pinNameMatches(model, { displayName: pinnedName }),
           // 三态投影：路由页据此显示「策略保留 / 手动加回 / 手动排除 / 被策略筛掉」，
           // 与路由编辑器读同一份 preview 结论（同一个 `status` 字段，不另算）。
           status: model.status,
@@ -2712,7 +2710,7 @@ class AutoRouter {
       target = models[(index + 1) % models.length]!.displayName
     }
     const hit = models.find(model =>
-      model.displayName === target
+      pinNameMatches(model, { displayName: target })
       && (request.providerId === undefined || model.providerId === request.providerId)
     )
     if (hit === undefined) {

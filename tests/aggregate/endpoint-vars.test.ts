@@ -17,6 +17,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 import { bootstrapStore, loadModule } from '../routes/harness.mjs'
+import axios from 'axios'
 import {
   aggregatePathVarNames,
   expandAggregatePathVars,
@@ -192,22 +193,38 @@ test('a second key carries its own account id; a keyless variable is refused', a
 // Cloudflare 的 OpenAI 兼容面只有 chat/completions：`GET .../ai/v1/models` 回 405
 // code 7001。这条不是"端点拒绝了请求"（那是 4xx/5xx 的通用说法），而是这家没有清单。
 test('a model list endpoint that refuses GET is "no list", a wrong path stays an HTTP failure', async () => {
-  // kimchi 在 models.dev 里没有切片（回退取不到），失败原因因此原样上抛。
-  const kimchi = getAggregateEntry('kimchi')!
-  aggregateProviderManager.save({
-    id: 'kimchi',
-    baseUrl: baseAt('/v1'),
-    apiKeys: ['sk-test-kimchi'],
-    models: [kimchi.models[0].id],
+  // 探测失败后 `syncModels` 会退到 models.dev 兜底（真出网）。这条测试断言的是
+  // probe 对 405/404 的分类，不能取决于第三方目录此刻有没有收录这家 —— 曾经
+  // 依赖"kimchi 不在 models.dev 里"，后来它被收录、回退拿到清单返回成功，
+  // 断言随之失效（外部数据漂移）。所以把这一条出网边界 stub 掉：models.dev
+  // 请求一律失败（与"目录读不到"同形），其余请求原样放行。
+  const interceptorId = axios.interceptors.request.use(config => {
+    if (String(config.url ?? '').startsWith('https://models.dev/')) {
+      return Promise.reject(new axios.CanceledError('stubbed in test: models.dev unreachable'))
+    }
+    return config
   })
 
-  getStatus = 405
-  const noList = await aggregateProviderManager.syncModels('kimchi')
-  assert.equal(noList.reason, 'no_model_list', '405 = 这条 URI 不接 GET，不是它拒绝了请求')
+  try {
+    // kimchi：authKind apiKey、无 pathVars，且测试服务器替身回 '{"result":[]}'
+    // 形状 —— 读不出模型清单，正好让失败原因原样上抛。
+    const kimchi = getAggregateEntry('kimchi')!
+    aggregateProviderManager.save({
+      id: 'kimchi',
+      baseUrl: baseAt('/v1'),
+      apiKeys: ['sk-test-kimchi'],
+      models: [kimchi.models[0].id],
+    })
 
-  getStatus = 404
-  const notFound = await aggregateProviderManager.syncModels('kimchi')
-  assert.equal(notFound.reason, 'http_status', '404 仍可能是地址写错，不能被说成"没有清单"')
+    getStatus = 405
+    const noList = await aggregateProviderManager.syncModels('kimchi')
+    assert.equal(noList.reason, 'no_model_list', '405 = 这条 URI 不接 GET，不是它拒绝了请求')
 
-  getStatus = 200
+    getStatus = 404
+    const notFound = await aggregateProviderManager.syncModels('kimchi')
+    assert.equal(notFound.reason, 'http_status', '404 仍可能是地址写错，不能被说成"没有清单"')
+  } finally {
+    axios.interceptors.request.eject(interceptorId)
+    getStatus = 200
+  }
 })
