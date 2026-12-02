@@ -29,7 +29,7 @@
  * 为保持一致性，这些字段全部维持字面量写法。
  */
 
-import { codebuddyClientVersion, workbuddyClientVersion } from './client-identity.js'
+import { buddyCliVersion, codebuddyClientVersion, workbuddyClientVersion } from './client-identity.js'
 
 /** 兜底模型目录中的一个条目（字段对齐远端 `/v3/config` 的 `data.models[]`）。 */
 export interface BuddyFallbackModel {
@@ -65,28 +65,83 @@ export type BuddyUserAgentForm = 'intl' | 'cn'
 /**
  * 根据形态渲染 WorkBuddy / CodeBuddy UA。
  *
- * 三段式 `Brand/<v> Middle/<v> CLI/<v>`，中间槽 `WorkBuddy AI` 仅在国际版使用。
+ * ## 官方形态（2026-12-01 按官方 5.11.3.43806934 安装包逐字核对）
  *
- * @param form   'intl' → 国际版（含 `WorkBuddy AI`）；'cn' → 国内版
+ * 官方 CLI 内核的 UA 由 `UserAgentHttpInterceptor.buildUserAgent()` 生成
+ * （`codebuddy-lite-wb.mjs`）：
+ *
+ * ```js
+ * async buildUserAgent(t = "") {
+ *   let i = t ? [t] : []
+ *   const n = await this.clientInfoProvider.get() || {}
+ *   const c = n.applicationName || n.productName
+ *   c && i.unshift(`${c}/${n.productVersion || "unknown"}`)
+ *   n.platform && i.unshift(`${n.platform}/${n.platformVersion || "unknown"}`)
+ *   n.userAgentExtension && i.push(n.userAgentExtension)
+ *   return i.join(" ")
+ * }
+ * ```
+ *
+ * 三个槽的取值**全部**来自 `clientInfoProvider.get()`，而它的 `platform` /
+ * `platformVersion` / `productVersion` / `userAgentExtension` 会被**桌面端注入的
+ * `CLIENT_INFO_*` 环境变量覆盖**（`client-info-env.js::getCachedBaseEnv`：
+ * `CLIENT_INFO_PLATFORM='WorkBuddy'`、`CLIENT_INFO_PLATFORM_VERSION=<桌面端版本>`、
+ * `CLIENT_INFO_PRODUCT_VERSION=<桌面端版本>`、`CLIENT_INFO_USER_AGENT_EXTENSION='CLI/<cliVer>'`）。
+ *
+ * ⇒ **桌面端托管形态**（真实流量形态，官方 IDE 的 CLI 子进程一律走这条）的 UA 是
+ * **三段**：`WorkBuddy/<桌面端版本> WorkBuddy/<桌面端版本> CLI/<cliVer>`。
+ *
+ * ⚠️ **不要**改成「platform 在前的两段式」。那是**独立 CLI**（不经桌面端托管）
+ * 的形态，而该形态下官方 `product.json` **没有定义 `platformVersion` /
+ * `productVersion`**，按上面的算法会渲染成
+ * `CLI/unknown WorkBuddy/unknown` —— 含 `unknown` 的 UA 不是真实客户端会发的东西。
+ * 官方 IDE 的 CLI 子进程永远带 `CLIENT_INFO_*` 覆盖，故三段式才是可对齐的形态。
+ *
+ * @param form   'intl' → 国际版（产品名 `WorkBuddy AI`）；'cn' → 国内版（`WorkBuddy`）
  * @param version 动态客户端版本号（由 client-identity.ts 供给）
  */
 export function buddyUserAgent(form: BuddyUserAgentForm, version: string): string {
-  return form === 'intl'
-    ? `WorkBuddy/${version} WorkBuddy AI/${version} CLI/${version}`
-    : `WorkBuddy/${version} WorkBuddy/${version} CLI/${version}`
+  const productName = form === 'intl' ? 'WorkBuddy AI' : 'WorkBuddy'
+  // 第一段 = platform（桌面端注入 `CLIENT_INFO_PLATFORM='WorkBuddy'`），
+  // 第二段 = productName（国际版 `WorkBuddy AI` / 国内版 `WorkBuddy`），
+  // 第三段 = `CLI/<cliVer>`（桌面端注入 `CLIENT_INFO_USER_AGENT_EXTENSION`）。
+  return `${BUDDY_IDE_PLATFORM}/${version} ${productName}/${version} CLI/${buddyCliVersion().version}`
 }
+
+/**
+ * 官方桌面端注入的**平台类型**（`X-IDE-Type` 头、`UA` 第一段共用）。
+ *
+ * 取自官方桌面端主进程 `client-info-env.js` 的常量
+ * `CLIENT_INFO_PLATFORM = CLIENT_INFO_IDE_TYPE = 'WorkBuddy'`。
+ *
+ * ⚠️ 官方 CLI 内核的**默认值**常量是 `"CLI"`（`codebuddy-lite-wb.mjs` 模块
+ * 57893 导出的 `Vo`），那是**独立 CLI** 形态下的取值。桌面端托管时
+ * `CLIENT_INFO_IDE_TYPE` 会把它覆盖成 `'WorkBuddy'`，而模型请求取的是
+ * `ideType`（`getIDEType(platform)` → env 优先）⇒ 真实流量发 `'WorkBuddy'`。
+ */
+export const BUDDY_IDE_PLATFORM = 'WorkBuddy'
+
+/**
+ * 官方 CLI 内核的版本号（UA 末段的版本槽）—— **动态取值**，不在这里写死。
+ *
+ * 取值链见 `client-identity.ts::buddyCliVersion()`：本机安装的
+ * `cli/package.json`（`@genie/agent-cli` 的 `version`）→ 兜底常量。
+ *
+ * ⚠️ 曾经把它写死成常量 `2.165.0`，那会随官方客户端升级而过期 —— 官方 UA
+ * 末段用的是 CLI 自己的版本，过期即「客户端形态不符」，会回 11128。
+ */
 
 /**
  * 国际版（WorkBuddy AI）模型线 → UA 分档规则。
  *
  * 判据来自 IDE 客户端形态：国际版产品名是 `WorkBuddy AI`，其客户端出站 UA
- * 遵循官方三段式 `WorkBuddy/<ver> WorkBuddy AI/<ver> CLI/<ver>`。GPT / Gemini
- * 系仅在国际版池中提供，归入国际版形态；国内系模型（glm/hy/kimi/minimax）
- * 虽在国际版池中也可见，但仍沿用国内客户端形态（`WorkBuddy/<ver> WorkBuddy/...`），
- * 与 realm 无关。
+ * 遵循官方三段式 `<产品名>/<ver> <产品名>/<ver> CLI/<cliVer>`。
+ * GPT / Gemini 系仅在国际版池中提供，归入国际版形态；国内系模型
+ * （glm/hy/kimi/minimax）虽在国际版池中也可见，但仍沿用国内客户端形态
+ * （产品名 `WorkBuddy`），与 realm 无关。
  */
-const WORKBUDDY_UA_INTL = 'WorkBuddy/{v} WorkBuddy AI/{v} CLI/{v}'
-const WORKBUDDY_UA_CN = 'WorkBuddy/{v} WorkBuddy/{v} CLI/{v}'
+const WORKBUDDY_UA_INTL = 'WorkBuddy AI/{v} WorkBuddy AI/{v} CLI/{c}'
+const WORKBUDDY_UA_CN = 'WorkBuddy/{v} WorkBuddy/{v} CLI/{c}'
 
 /** 一个 CodeBuddy 系产品的全部差异配置。 */
 export interface BuddyProduct {
@@ -137,7 +192,13 @@ export interface BuddyProduct {
   attributionName: string
   /** `X-IDE-Version` 头取值（客户端形态版本号） */
   clientVersion: string
-  /** User-Agent 第三段 `CLI/<ver>` 的版本号 */
+  /**
+   * CLI 内核版本的**兜底值**。
+   *
+   * ⚠️ 实际发出去的 UA 第一段版本走 `client-identity.ts::buddyCliVersion()`
+   * 的动态取值链（本机安装 → 兜底常量），不读这个字段 —— 它只在没有本机
+   * 安装可读时作为参考基线保留。写死它会随官方客户端升级而过期。
+   */
   cliVersion: string
   /** 默认凭据 ref（无账号池时的单凭据回退） */
   defaultCredentialRef: string
@@ -293,9 +354,9 @@ export const CODEBUDDY: BuddyProduct = {
   productCode: 'codebuddy',
   // 2026-11-05 起官方把 CodeBuddy（腾讯）更名为 WorkBuddy（国内版）：客户端
   // 就是本机安装的 WorkBuddy 桌面端（5.9.3，endpoint www.workbuddy.cn），UA
-  // 是国内客户端形态 `WorkBuddy/<v> WorkBuddy/<v> CLI/<v>`，版本号与国际版
-  // 渠道同源（client-identity.ts 的取值链）。旧的 `CodeBuddyIDE/1.106.1` 是
-  // 改名前抓的 VS Code 基线，`CodeBuddyIDE/4.12.3` 是另一条 IDE 产品线，
+  // 是官方两段式 `CLI/<cliVer> WorkBuddy/<v>`（platform 在前，见 `buddyUserAgent`
+  // 的注释），版本号取自 client-identity.ts 的取值链。旧的 `CodeBuddyIDE/1.106.1`
+  // 是改名前抓的 VS Code 基线，`CodeBuddyIDE/4.12.3` 是另一条 IDE 产品线，
   // 两者都不是现役国内客户端的形态。
   get userAgent(): string {
     return buddyUserAgent('cn', codebuddyClientVersion().version)
@@ -304,8 +365,8 @@ export const CODEBUDDY: BuddyProduct = {
   userAgentByModelFamily: [],
   attributionName: 'WorkBuddy',
   clientVersion: '5.9.3',
-  // WorkBuddy 桌面端内置 CLI（@genie/agent-cli）2026-11-05 本机实测版本。
-  cliVersion: '2.165.0',
+  // CLI 内核版本的兜底基线；实际取值走 `buddyCliVersion()`（本机安装优先）。
+  cliVersion: '2.176.0',
   defaultCredentialRef: 'BUDDY_ACCESS_TOKEN',
   appendSessionParams: false,
   fallbackModels: CODEBUDDY_FALLBACK_MODELS,
@@ -461,20 +522,23 @@ export function productById(id: string): BuddyProduct | undefined {
  */
 export function resolveUserAgent(product: BuddyProduct, model: string): string {
   const base = resolveBaseUserAgent(product, model)
-  // 优先使用结构化模板渲染：把 UA 中的 {v} 替换为动态客户端版本
+  // 结构化模板渲染：{v} = 桌面端版本（`genieVersion`），{c} = CLI 内核版本
+  // （`@genie/agent-cli`）。两者不同源，官方 UA 两段各用其一。
+  const rendered = base
+    .replaceAll('{c}', buddyCliVersion().version)
   if (product.id === 'workbuddy') {
     const version = workbuddyClientVersion().version
-    if (version !== undefined) return base.replaceAll('{v}', version)
+    if (version !== undefined) return rendered.replaceAll('{v}', version)
   } else if (product.id === 'buddy') {
     const version = codebuddyClientVersion().version
-    if (version !== undefined) return base.replaceAll('{v}', version)
+    if (version !== undefined) return rendered.replaceAll('{v}', version)
   }
   // 旧机制：split/join 回退（兼容无模板的情况）
   const version = product.id === 'workbuddy'
     ? workbuddyClientVersion().version
     : product.id === 'buddy' ? codebuddyClientVersion().version : undefined
-  if (version === undefined) return base
-  return base.split(product.clientVersion).join(version)
+  if (version === undefined) return rendered
+  return rendered.split(product.clientVersion).join(version)
 }
 
 function resolveBaseUserAgent(product: BuddyProduct, model: string): string {

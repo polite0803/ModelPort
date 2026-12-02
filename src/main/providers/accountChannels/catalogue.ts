@@ -125,7 +125,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
   },
   {
     id: 'buddy',
-    upstreamIdentity: { declared: 'User-Agent: WorkBuddy/<version> WorkBuddy/<version> CLI/<version>（国内客户端形态）· X-IDE-Version: <version> · 版本线与国际版分开取（copilot.tencent.com 源）', risk: 'high' },
+    upstreamIdentity: { declared: 'User-Agent: WorkBuddy/<version> WorkBuddy/<version> CLI/<cliVersion>（官方桌面端托管形态，三段）· X-IDE-Type: WorkBuddy · X-Product: SaaS（部署类型）· X-Agent-Type: main · X-IDE-Version: <version> · 版本线与国际版分开取（copilot.tencent.com 源）', risk: 'high' },
 
     // 前缀缓存：适配器每个请求体带 prompt_cache_key（vendor/channel-pack buddy-adapter）。
     promptCache: { mode: 'implicit-prefix' },
@@ -138,7 +138,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
   },
   {
     id: 'workbuddy',
-    upstreamIdentity: { declared: 'User-Agent: WorkBuddy/<version> WorkBuddy AI/<version> CLI/<version> · X-IDE-Version: <version> · 版本线取 www.workbuddy.ai（与国际版安装目录一致）', risk: 'high' },
+    upstreamIdentity: { declared: 'User-Agent: WorkBuddy AI/<version> WorkBuddy AI/<version> CLI/<cliVersion>（官方桌面端托管形态，三段）· X-IDE-Type: WorkBuddy · X-Product: SaaS（部署类型）· X-Agent-Type: main · X-IDE-Version: <version> · 版本线取 www.workbuddy.ai（与国际版安装目录一致）', risk: 'high' },
 
     // 前缀缓存：与 buddy 共用同一适配器，每个请求体带 prompt_cache_key。
     promptCache: { mode: 'implicit-prefix' },

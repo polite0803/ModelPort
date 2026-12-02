@@ -31,7 +31,6 @@ import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelIn
 import {
   HTTP_HEADER_DOMAIN,
   HTTP_HEADER_PRODUCT,
-  HTTP_HEADER_PRODUCT_CODE,
   credentialExpiresAtMs,
   formatCreditsRate,
 } from './buddy.js'
@@ -261,6 +260,25 @@ function contentToText(content: unknown): string {
  */
 /** 工具结果内嵌图片的载体文本（与官方 deepseek 适配器同名同义）。 */
 const TOOL_RESULT_IMAGE_TEXT = 'Attached image(s) from tool result:'
+
+/**
+ * 出站 `X-IDE-Type` 的取值：客户端**平台类型**，不是产品名。
+ *
+ * 官方模型请求取 `ideType`（`codebuddy-lite-wb.mjs` 的 `buildConversationHeaders`：
+ * `n[IDE_TYPE_HEADER] = telemetryClientInfo?.ideType || ideType || "CLI"`），
+ * 而 `ideType = getIDEType(platform)`（模块 63706）——**env 优先**：
+ * `CLIENT_INFO_IDE_TYPE` > `ACC_IDE_TYPE` > 由 `platform` 推导。
+ *
+ * 官方桌面端主进程向 CLI 子进程注入 `CLIENT_INFO_IDE_TYPE = 'WorkBuddy'`
+ * （`client-info-env.js` 的常量 `Ze`），故**真实流量**发 `'WorkBuddy'`；
+ * `'CLI'` 是独立 CLI 形态（不经桌面端托管）的取值，也是内核默认值常量
+ * （模块 57893 导出的 `Vo`）。
+ *
+ * ⚠️ `X-IDE-Name` 与它**不同义**：官方取 `platform`（即 `'WorkBuddy'`），
+ * 不是 `productName`。两者在桌面端形态下取值相同，但语义不同 —— 独立 CLI
+ * 形态下 `X-IDE-Type='CLI'` 而 `X-IDE-Name='CLI'`。
+ */
+const BUDDY_IDE_TYPE = 'WorkBuddy'
 
 function serializeMessages(
   messages: readonly { role: string; content: unknown }[],
@@ -569,18 +587,24 @@ function contentRejectionError(
 }
 
 /**
- * 渠道校验拦截（11128）的错误：**请求形态级**，不冷却、不换号、不停用账号。
+ * 渠道校验拦截（11128）的错误：不冷却、不换号、不停用账号。
  *
  * 码取 `INVALID_REQUEST`：宿主据此停止原地重试，换家仍允许。取 `AUTH` /
  * `PERMISSION_DENIED` 会把用户引向「重新登录 / 停用账号」，而账号通常是健康的。
- * 2026-11-16 实测：会话四头缺失、首条不是 system、客户端形态不符都会回 11128，
- * 与内容无关 —— 文案不得再断言「内容级」。
+ *
+ * ⚠️ 文案**不得**断言单一触发原因。11128 有两类独立触发，报文完全一样：
+ * ① **请求形态级** —— 上游按「客户端形态」判渠道授权，会话关联头缺失或头名大小写
+ *    不对、首条不是 system、UA / `X-IDE-*` 头族与官方现役客户端不一致，都会回这个码
+ *    （2026-11-16 实测「会话四头缺失、首条不是 system、客户端形态不符」）；
+ * ② **内容级** —— 客户端注入的模板句让上游整笔拒收（见
+ *    `openai-gateway/tencent-fingerprint.ts`）。
+ * 断言成「而非内容」或断言成「内容级」都会把排查引向错误的方向。
  */
 function channelVerificationError(productId: string, status: number, body: string): LlmError {
   return new LlmError(
     `${productId}: 上游渠道校验拦截（HTTP ${status}，code 11128）。`
-    + `上游按「请求形态」而非内容拒收（会话头缺失 / 首条不是 system / 客户端形态不符都报这个码），`
-    + `账号本身未必有问题；原文：${errorDetail(body)}`,
+    + `上游按「请求形态」或「内容」拒收（会话头缺失或形态不符 / 首条不是 system / `
+    + `system 含客户端模板句都会报这个码），账号本身未必有问题；原文：${errorDetail(body)}`,
     'INVALID_REQUEST',
     { status },
   )
@@ -1955,13 +1979,32 @@ export class BuddyAdapter extends LlmAdapter {
     // 末位 `|| ''` 只为满足 Headers.set 的非空类型要求：产品与凭据都为空属配置
     // 错误，此时发出空值比编造一个域名更诚实。
     headers.set(HTTP_HEADER_DOMAIN, this.product.apiDomain || credential.domain || '')
-    headers.set(HTTP_HEADER_PRODUCT_CODE, this.product.productCode)
     // 用量归属头族：后台「使用端」列按这组头归因，缺任一个都会显示为 `-`。
-    // 注意 X-Product 是**归属名**（产品名），不是部署类型 —— 历史实现发成
-    // `SaaS` 导致后台归因不到产品。
+    //
+    // ⚠️ 官方 CLI 内核对**模型请求**只发 `X-Agent-Purpose`（见
+    // `codebuddy-lite-wb.mjs` 的 `buildConversationHeaders`：`AGENT_PURPOSE`
+    // 取 `getEffectiveAgentPurpose()`，缺省不发），**不发** `X-Product-Code`
+    // —— 官方整个内核里没有这个头（`grep 'X-Product-Code'` 零命中）。
+    //
+    // ⚠️ 但 `X-Product` **要发**，且值是**部署类型** `SaaS`：官方
+    // `ProductEndpointHttpInterceptor`（`codebuddy-lite-wb.mjs`）对**每一个**
+    // `restOperations.request` 无条件补它 ——
+    // `t.headers[PRODUCT] ||= deploymentType ?? "SaaS"`。
+    // 模型请求正是走 `restOperations.request`（经 `requestWithConnectionRetry`），
+    // 故官方真实流量带 `X-Product: SaaS`。
+    //
+    // 历史实现把 `X-Product` 发成**产品名**（`WorkBuddy`，归因用），那是官方
+    // 代码里不存在的取值 —— 官方只有部署类型一解。⇒ 改回 `SaaS`。
     headers.set('X-Agent-Purpose', 'conversation')
-    headers.set('X-IDE-Name', this.product.attributionName)
-    headers.set('X-IDE-Type', this.product.attributionName)
+    headers.set(HTTP_HEADER_PRODUCT, 'SaaS')
+    // IDE 三元组：官方取 `ideType` / `ideName` / `ideVersion`。
+    //
+    // ⚠️ `X-IDE-Type` 与 `X-IDE-Name` **不同义**：`X-IDE-Type` 是平台类型
+    // （桌面端托管时为 `'WorkBuddy'`，独立 CLI 时为 `'CLI'`），
+    // `X-IDE-Name` 官方取的是 `platform`（同样 `'WorkBuddy'`），而非
+    // `productName`（国际版为 `'WorkBuddy AI'`）。
+    headers.set('X-IDE-Type', BUDDY_IDE_TYPE)
+    headers.set('X-IDE-Name', BUDDY_IDE_TYPE)
     // WorkBuddy / CodeBuddy 的客户端版本随官方安装升级。
     headers.set(
       'X-IDE-Version',
@@ -1971,34 +2014,57 @@ export class BuddyAdapter extends LlmAdapter {
           ? codebuddyClientVersion().version
           : this.product.clientVersion,
     )
-    headers.set(HTTP_HEADER_PRODUCT, this.product.attributionName)
     // User-Agent 按模型族分档：不同模型线归属不同客户端形态，后台据此分列。
     // 必须用 set 覆盖（attributionHeaders() 注入的框架 UA 键为小写，
     // 但 Headers 键大小写不敏感，set 能正常覆盖）。
     headers.set('User-Agent', resolveUserAgent(this.product, options.model))
-    // 上游 WAF 要求聊天请求携带会话关联头：缺任一个即回 11128 `request illegal`
-    // （2026-11-16 实测：官方内核逐请求下发这四个头；去掉它们后其余头全对也照样被拦）。
+    // 上游 WAF 要求聊天请求携带会话关联头：缺任一个即回 11128 `request illegal`。
+    //
+    // ⚠️ **头名大小写必须与官方逐字一致**。官方内核用首字母大写
+    // （`X-Conversation-ID` 等，见 `codebuddy-lite-wb.mjs` 的
+    // `CONVERSATION_ID_HEADER`），本实现此前发的是全小写。HTTP 语义上头名
+    // 大小写不敏感，但上游 WAF 按**原始报文**做形态比对时是区分的 ——
+    // 这正是「客户端形态不符」会回 11128 的原因之一。
+    //
     // 值只要形状合法即可参与关联，这里按请求现生成，会话号沿用本实例的 sessionId。
     const requestId = crypto.randomUUID().replace(/-/g, '')
-    headers.set('x-conversation-id', this.sessionId)
-    headers.set('x-conversation-request-id', requestId)
-    headers.set('x-conversation-message-id', requestId)
-    headers.set('x-request-id', requestId)
-    // 渠道授权判据（2026-11-16 晚实测）：官方内核把每个 API 请求标成 XHR
-    // （`x-requested-with: XMLHttpRequest`）。缺它时上游回 11128
-    // `Illegal API invocation from an unapproved channel`；仅补这一个头即放行。
-    headers.set('x-requested-with', 'XMLHttpRequest')
-    // 其余官方出站标记（同日抓包逐字取）：工单/调用方/链路标识。单看每个都
-    // 不是硬判据，但上游按「完整客户端形态」判渠道，宽松节点与严格节点并存
-    // （同一分钟里一笔 200 一笔 400），全部对齐才能让严格节点也放行。
-    headers.set('x-agent-intent', 'craft')
-    headers.set('x-agent-runtime', 'local-agent')
-    headers.set('caller_method', '/')
-    headers.set('traceparent', `00-${crypto.randomUUID().replace(/-/g, '')}-${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}-01`)
+    headers.set('X-Conversation-ID', this.sessionId)
+    headers.set('X-Conversation-Request-ID', requestId)
+    headers.set('X-Conversation-Message-ID', requestId)
+    headers.set('X-Request-ID', requestId)
+    // 工单 / 调用方标记。官方模型请求发 `X-Agent-Intent`（默认 `craft`）与
+    // `X-Agent-Runtime`（`local-agent` / `cloud-agent` / `agent-agent` 三选一），
+    // 另发 `X-Agent-Type`（按模型调用的 agent 类型）。
+    //
+    // ⚠️ `X-Agent-Type` 的取值域**不含** `craft`：官方
+    // `resolveModelCallAgentType()`（`codebuddy-lite-wb.mjs`）只返回
+    // `compaction` / `auxiliary` / `team` / `subagent` / `main` 五个值 ——
+    // `craft` 是 `X-Agent-Intent` 的取值（`AGENT_INTENT` 缺省值），
+    // 两个字段**不同义**，混用即形态不符。
+    // 我们走的是**主循环**模型调用（无 team context、无 parent conversation），
+    // 对应官方 `resolveSessionAgentType()` 的 `'main'`。
+    headers.set('X-Agent-Intent', 'craft')
+    headers.set('X-Agent-Runtime', 'local-agent')
+    headers.set('X-Agent-Type', 'main')
+    // 账号归属头。官方由 `runIdentityHeaders()` 提供 `X-User-Id` /
+    // `X-Enterprise-Id` / `X-Auth-Method` / `X-Id-Source` / `X-Userinfo`；
+    // 我们只有 uid 可用，故只发 uid（有值才发）。
     if (credential.user_id !== undefined && credential.user_id.length > 0) {
-      headers.set('x-user-id', credential.user_id)
+      headers.set('X-User-Id', credential.user_id)
     }
-    headers.set('x-department-info', '')
+    //
+    // ⚠️ 以下头**官方模型请求一个都不发**，此前实现发过，现已全部撤除
+    // （2026-12-01 按官方 5.11.3.43806934 安装包逐项核对）：
+    //   - `X-Requested-With: XMLHttpRequest` —— 只出现在 IDE 主进程的
+    //     `config.fetch`（拉产品配置），不在模型请求路径；
+    //   - `X-Department-Info` —— 官方是 `X-Department-Info` **有值才发**
+    //     （`departmentFullName`），且模型的 skip 名单里只有 `X-No-Department-Info`；
+    //     我们发的是**空串**，等于声明了一个空部门；
+    //   - `caller_method` —— 是 trpc 语义约定的名字，不是 HTTP 头
+    //     （官方文件里它只出现在 baggage / span 属性里）；
+    //   - `traceparent` —— 官方由 OTel span 生成，且同时发 `b3` / `X-B3-*` /
+    //     `X-Trace-ID` 一整套；单独发一个 `traceparent` 反而不是官方形态；
+    //   - `X-Product` / `X-Product-Code` —— 见上。
     try {
       return await this.fetchImpl(`${this.product.endpoint}/v2/chat/completions`, {
         method: 'POST',

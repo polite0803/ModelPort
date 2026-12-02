@@ -298,6 +298,18 @@ test('请求头构造点已接入动态版本，不再写死 1.0.0', () => {
   assert.match(product, /buddyUserAgent\('cn', codebuddyClientVersion\(\)\.version\)/)
   assert.match(product, /buddyUserAgent\('intl', workbuddyClientVersion\(\)\.version\)/)
   assert.doesNotMatch(product, /userAgent: 'CodeBuddyIDE\//)
+  // 2026-12-01：UA 必须是官方**桌面端托管形态**（三段：
+  // `WorkBuddy/<desktopVer> WorkBuddy/<desktopVer> CLI/<cliVer>`）。
+  // 依据：官方 `UserAgentHttpInterceptor.buildUserAgent()` 的三个槽全部取自
+  // `clientInfoProvider.get()`，而桌面端主进程向 CLI 子进程注入
+  // `CLIENT_INFO_PLATFORM/PLATFORM_VERSION/PRODUCT_VERSION/USER_AGENT_EXTENSION`
+  // （`client-info-env.js`），故真实流量就是三段。
+  // ⚠️ 「platform 在前的两段式」是**独立 CLI** 形态，而官方 `product.json`
+  // 未定义 `platformVersion`/`productVersion`，按官方算法会渲染成
+  // `CLI/unknown WorkBuddy/unknown` —— 不是真实客户端会发的东西。
+  assert.match(product, /BUDDY_IDE_PLATFORM\}/, 'UA 第一段必须是 platform')
+  assert.match(product, /buddyCliVersion\(\)\.version/, 'UA 末段走 CLI 版本取值链')
+  assert.match(product, /WorkBuddy\/\{v\} WorkBuddy\/\{v\} CLI\/\{c\}/, 'UA 必须是官方三段式')
   const adapter = read('buddy-adapter.ts')
   assert.match(adapter, /workbuddyClientVersion\(\)\.version/)
   assert.match(adapter, /codebuddyClientVersion\(\)\.version/)

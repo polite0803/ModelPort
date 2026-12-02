@@ -51,6 +51,14 @@ export const WORKBUDDY_FALLBACK_VERSION = '5.9.3'
 /** 国内版（原 CodeBuddy）兜底版本：与本机 WorkBuddy 安装的 5.11.x 版本线一致。 */
 export const CODEBUDDY_FALLBACK_VERSION = '5.11.3'
 
+/**
+ * 官方 CLI 内核（`@genie/agent-cli`）的兜底版本。
+ *
+ * 取自官方 WorkBuddy 国内版 5.11.3.43806934 安装包内
+ * `resources/app.asar.unpacked/cli/package.json` 的 `version`（2026-12-01 实测）。
+ */
+export const BUDDY_CLI_FALLBACK_VERSION = '2.176.0'
+
 /** 本机没有安装 Qoder、官网也取不到时的兜底值。 */
 export const QODER_FALLBACK_VERSION = '0.5.3'
 
@@ -199,6 +207,35 @@ function workbuddyCnProductFiles(): string[] {
   return [
     ...winPrograms('WorkBuddy', 'resources', 'app.asar.unpacked', 'cli', 'product.json'),
     '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/product.json',
+  ]
+}
+
+/**
+ * 官方 CLI 内核（`@genie/agent-cli`）的版本号 —— 官方 UA 的**第一段版本槽**。
+ *
+ * 官方 UA 形如 `CLI/<cliVer> WorkBuddy/<productVer>`（见 `product.ts` 的
+ * `buddyUserAgent`），其中 `cliVer` 取的是 CLI 包自己的版本
+ * （`cli/package.json` 的 `name=@genie/agent-cli` / `version`），**不是**桌面端的
+ * `genieVersion`。两者不同源：桌面端 5.11.3 内置的 CLI 是 2.176.0。
+ *
+ * 与桌面版本同理，这条链也**先查本机安装**（CLI 子进程是官方实际发起模型请求
+ * 的那个进程，它报的版本才是上游看到的版本），读不到再回退常量。
+ */
+export function buddyCliVersion(now = Date.now()): ClientVersionInfo {
+  const fromEnv = envVersion('MODELPORT_BUDDY_CLI_VERSION')
+  if (fromEnv !== undefined) return { version: fromEnv, source: 'env', checkedAt: now }
+  for (const file of workbuddyCliPackageFiles()) {
+    const found = readFileVersion('buddy-cli', file, ['version'], now)
+    if (found !== undefined) return found
+  }
+  return { version: BUDDY_CLI_FALLBACK_VERSION, source: 'fallback', checkedAt: now }
+}
+
+/** 官方 CLI 包 `package.json` 的候选路径（国内版安装目录）。 */
+function workbuddyCliPackageFiles(): string[] {
+  return [
+    ...winPrograms('WorkBuddy', 'resources', 'app.asar.unpacked', 'cli', 'package.json'),
+    '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/package.json',
   ]
 }
 
