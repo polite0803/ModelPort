@@ -20,6 +20,7 @@ import { readModelList } from '../modelListReaders'
 import { MODELS_DEV_URL, listModelsDevModels, planSyncModelIds } from '../../../shared/modelsDev'
 import { fetchArkAgentPlanModels, volcengineAccessKeyFromEnv } from './volcenginePlanCatalog'
 import { aggregateCostOf } from '../../../shared/aggregateCost.ts'
+import { getAggregateQuota } from '../../../shared/aggregateQuota.ts'
 import { opencodeAffinityHeaders } from '../../proxy/utils/opencodeAffinity'
 import AccountManager from '../../store/accounts'
 import { storeManager } from '../../store/store'
@@ -31,6 +32,7 @@ import type {
   AggregateEntryState,
   AggregateKeyInfo,
   AggregateListResult,
+  AggregateModelEstimateUsage,
   AggregateModelInfo,
   AggregateModelParams,
   AggregateModelTestResult,
@@ -170,6 +172,44 @@ class AggregateProviderManager {
       }
     } catch (error) {
       console.error('[Aggregate] quota usage unavailable:', error)
+      return null
+    }
+  }
+
+  /**
+   * 逐模型「本应用账本实测」读数：只给有官方估算字段的模型，多把 Key 取最高值
+   * （与 `usageOf` 同一口径：回答「至少一把 Key 到了这个数」）。账本异常时整块缺席，
+   * 绝不影响面板其余部分。估算数字只留在生成产物里，这里只读真实计数。
+   */
+  private estimateUsageOf(providerId: string, state: AggregateEntryState): AggregateModelEstimateUsage[] | null {
+    if (!state.hasApiKey) return null
+    const models = getAggregateQuota(providerId)?.perModel?.filter(model => model.estimatedRequestsPer5h !== undefined)
+    if (!models || models.length === 0) return null
+    const accounts = AccountManager.getByProviderId(providerId, false)
+    if (accounts.length === 0) return null
+
+    try {
+      const ledger = storeManager.getQuotaLedger()
+      const now = Date.now()
+      return models.map(model => {
+        const readings = accounts.map(account => ({
+          fiveHour: ledger.declaredWindow(providerId, account.id, 'fiveHour', now, model.modelId),
+          month: ledger.declaredWindow(providerId, account.id, 'month', now, model.modelId),
+        }))
+        return {
+          modelId: model.modelId,
+          fiveHour: {
+            requests: readings.reduce((max, reading) => Math.max(max, reading.fiveHour.requests), 0),
+            tokens: readings.reduce((max, reading) => Math.max(max, reading.fiveHour.tokens), 0),
+          },
+          month: {
+            requests: readings.reduce((max, reading) => Math.max(max, reading.month.requests), 0),
+            tokens: readings.reduce((max, reading) => Math.max(max, reading.month.tokens), 0),
+          },
+        }
+      })
+    } catch (error) {
+      console.error('[Aggregate] estimated usage unavailable:', error)
       return null
     }
   }
@@ -541,6 +581,7 @@ class AggregateProviderManager {
 
     const state = this.getState(entry)
     const quotaUsage = this.usageOf(id) ?? undefined
+    const estimatedUsage = this.estimateUsageOf(id, state) ?? undefined
     const provider = storeManager.getProviderById(id)
     // 上一次手点出来的余额读数（可能已过期）。它只是"带过去显示"，不参与五态徽章的判定。
     const credit = storeManager.getAggregateCreditSnapshot(id)
@@ -582,6 +623,7 @@ class AggregateProviderManager {
       keys: this.listKeys(id),
       models,
       ...(quotaUsage ? { quotaUsage } : {}),
+      ...(estimatedUsage ? { estimatedUsage } : {}),
       ...(credit ? { credit } : {}),
       ...(quotaExhaustions.length === 0 ? {} : { quotaExhaustions }),
       ...(entry.planCatalog

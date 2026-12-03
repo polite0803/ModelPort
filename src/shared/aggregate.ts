@@ -273,6 +273,12 @@ export interface AggregateDetail {
   models: AggregateModelInfo[]
   quotaUsage?: AggregateQuotaUsage
   /**
+   * 逐模型「本应用账本实测」读数，只给有官方估算字段的模型。
+   * 与 `quotaUsage` 并列：那是六指标取最高账号，这是 5h / 月的请求与 token 数。
+   * 只供聚合详情的展示对比与软告警，不参与任何额度判定或选路。
+   */
+  estimatedUsage?: AggregateModelEstimateUsage[]
+  /**
    * 用户手点出来的那一次余额读数（可能已经过期，过期时界面标出来）。
    * 它与五态徽章无关，也绝不参与 `quotaViewOf` 的判定。
    */
@@ -309,6 +315,13 @@ export interface AggregateQuotaUsage {
   tpm: number
   tpd: number
   monthlyTokens: number
+}
+
+/** 仅用于「官方估算 vs 本地账本」展示与软告警；估算数字永不写进这里。 */
+export interface AggregateModelEstimateUsage {
+  modelId: string
+  fiveHour: { requests: number; tokens: number }
+  month: { requests: number; tokens: number }
 }
 
 export interface AggregateListResult {

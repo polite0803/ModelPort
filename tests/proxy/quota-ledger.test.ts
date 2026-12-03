@@ -178,3 +178,24 @@ test('the minute window boundary follows at >= now-60s && at <= now exactly', ()
   assert.equal(earlier.rpm, 1, 'one ms before the mark: the bucket at now is already in the future')
   assert.equal(earlier.tpm, 20)
 })
+
+test('declaredWindow can read one model without changing the ALL_MODELS reading', () => {
+  const now = T0 + 10 * MINUTE
+  const { dir, ledger } = fixedLedger(now)
+  ledger.record('opencode_go', 'a1', 'kimi-k3', usage(100), T0 + MINUTE)
+  ledger.record('opencode_go', 'a1', 'glm-5.3-flash', usage(20), T0 + 2 * MINUTE)
+
+  const kimi = ledger.declaredWindow('opencode_go', 'a1', 'fiveHour', now, 'kimi-k3')
+  assert.equal(kimi.requests, 1)
+  assert.equal(kimi.tokens, 100)
+  const glm = ledger.declaredWindow('opencode_go', 'a1', 'fiveHour', now, 'glm-5.3-flash')
+  assert.equal(glm.requests, 1)
+  assert.equal(glm.tokens, 20)
+  const all = ledger.declaredWindow('opencode_go', 'a1', 'fiveHour', now)
+  assert.equal(all.requests, 2, 'four-arg calls still read the whole plan')
+
+  ledger.flushSync()
+  const reopened = new QuotaLedger(dir, () => now)
+  assert.equal(reopened.declaredWindow('opencode_go', 'a1', 'month', now, 'kimi-k3').requests, 1)
+  assert.equal(reopened.declaredWindow('opencode_go', 'a1', 'month', now).requests, 2)
+})

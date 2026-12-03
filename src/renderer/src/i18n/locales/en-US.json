@@ -266,10 +266,16 @@
     "declaredUnit_tokens": "tokens",
     "declaredTemplate": "Quota templates",
     "declaredTemplatePick": "Pick a template to fill in",
-    "declaredTemplateName": "Template name (e.g. Bailian Coding Pro)",
+    "declaredTemplateGroupBuiltin": "Built-in plans (read-only)",
+    "declaredTemplateGroupCustom": "My templates",
+    "declaredTemplateVerified": "checked {{date}}",
+    "declaredTemplateName": "Template name (e.g. My usual tier)",
     "declaredTemplateSave": "Save as template",
     "declaredTemplateDelete": "Delete this template",
-    "declaredTemplateHint": "A template only fills this form; it changes no saved declaration, and deleting one never touches an account. No plan figures ship in the product — adjust them yourself when a tier changes.",
+    "declaredTemplateBuiltinHint": "Built-in tiers are read-only. Source: {{source}} (checked {{verifiedAt}}). {{note}} Windows are evaluated in this app's UTC boundaries, which may differ from the official timezone.",
+    "declaredTemplateSkeletonHint": "Warning: this template uses placeholder value 1, not a real quota! Replace it with your actual plan figure before saving, or the second request will be blocked.",
+    "declaredTemplateNameReserved": "That name is reserved for a built-in template. Pick another one.",
+    "declaredTemplateHint": "A template only fills this form; it changes no saved declaration, and deleting a custom one never touches an account. Built-in tiers carry their source and check date — follow the official docs if a plan changes.",
     "credentialsKeepHint": "Saved credentials are never shown; leave a field empty to keep it, or type a new value to replace it.",
     "validationSuccess": "Validation Successful",
     "noCredentialsRequired": "This provider needs no credentials — add it directly; requests run through the local runtime.",
@@ -1950,6 +1956,18 @@
         "synced": "Sync finished: {{fetched}} upstream, {{added}} added, {{removed}} removed, {{total}} total",
         "syncedNoChange": "The catalogue already matches the upstream list; nothing added or removed",
         "syncedFromModelsDev": "The upstream list endpoint answered nothing usable, so this sync used the models.dev catalogue instead (it may lag slightly behind upstream). Add-only: no model was removed."
+      },
+      "estimate": {
+        "title": "Official estimates (not a hard cap)",
+        "titleNote": "Official Est. figures are token-based deductions; this app only counts its own requests and tokens — the two are not the same measure.",
+        "actualLabel": "Metered in this app",
+        "fiveHourRow": "{{model}} · rolling 5 h: {{actual}} requests / official estimate ≈ {{estimate}} ({{tokens}} tokens)",
+        "monthRow": "{{model}} · UTC calendar month: {{actual}} requests / no official per-model monthly request estimate ({{tokens}} tokens)",
+        "usdNote": "Official monthly limit ${{amount}} (text only; this app never converts USD↔tokens/requests)",
+        "tokenBasis": "Actual deductions are token-based; estimated request counts are informational only.",
+        "source": "Estimate source: {{url}} (verified {{date}})",
+        "near": "Near official estimate (≈ {{pct}}%)",
+        "reached": "Reached official estimated requests (≈ {{pct}}%) — informational only, requests are not blocked"
       }
     }
   },

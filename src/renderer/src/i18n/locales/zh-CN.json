@@ -266,10 +266,16 @@
     "declaredUnit_tokens": "token",
     "declaredTemplate": "额度模板",
     "declaredTemplatePick": "选择一个模板填入",
-    "declaredTemplateName": "模板名称（如：百炼 Coding Pro）",
+    "declaredTemplateGroupBuiltin": "内置套餐（只读）",
+    "declaredTemplateGroupCustom": "我的模板",
+    "declaredTemplateVerified": "核 {{date}}",
+    "declaredTemplateName": "模板名称（如：我的常用档）",
     "declaredTemplateSave": "存为模板",
     "declaredTemplateDelete": "删除该模板",
-    "declaredTemplateHint": "模板只把窗口填进这张表单，不改任何已保存的声明；删模板也不影响账号。产品不内置套餐数字——档位变了你自己改一次即可。",
+    "declaredTemplateBuiltinHint": "内置档位只读，来源：{{source}}（{{verifiedAt}} 核对）。{{note}} 窗口按本应用 UTC 口径核算，可能与官方时区不同。",
+    "declaredTemplateSkeletonHint": "注意：此模板的数字是占位值 1，不是真实额度！填入后必须先按自己的套餐改成实际数字，否则第二次请求就会被挡住。",
+    "declaredTemplateNameReserved": "该名称是内置模板保留名，请换一个名字。",
+    "declaredTemplateHint": "模板只把窗口填进这张表单，不改任何已保存的声明；删自建模板也不影响账号。内置档位带来源与核对日期，套餐口径变化请以官方文档为准。",
     "credentialsKeepHint": "凭据不会回显；留空表示保留已保存的值，填写则覆盖。",
     "validationSuccess": "验证成功",
     "noCredentialsRequired": "该供应商无需凭据，直接添加即可；请求由本机运行时完成。",
@@ -1950,6 +1956,18 @@
         "synced": "同步完成：上游 {{fetched}} 个，新增 {{added}} 个，移除 {{removed}} 个，现有 {{total}} 个",
         "syncedNoChange": "目录与上游清单一致，没有增删",
         "syncedFromModelsDev": "上游没有返回模型清单，本次由 models.dev 目录补充（可能比上游略有滞后）；本次只增不减，未删除任何模型"
+      },
+      "estimate": {
+        "title": "官方估算（非硬上限）",
+        "titleNote": "官方 Est. 按 token 单价折算扣减；本应用只数自己的请求与 token，两者不是同一把尺。",
+        "actualLabel": "本应用账本实测",
+        "fiveHourRow": "{{model}} · 滚动 5 小时：实测 {{actual}} 次 / 官方估算约 {{estimate}} 次（token {{tokens}}）",
+        "monthRow": "{{model}} · UTC 自然月：实测 {{actual}} 次 / 官方未提供逐模型月度请求估算（token {{tokens}}）",
+        "usdNote": "官方月度额度 ${{amount}}（仅文字说明；本应用不做美元↔token/请求数换算）",
+        "tokenBasis": "实际扣减按 token 计，估算请求数仅供参考。",
+        "source": "估算出处：{{url}}（核对 {{date}}）",
+        "near": "接近官方估算（约 {{pct}}%）",
+        "reached": "达到官方估算次数（约 {{pct}}%）——只是提示，不拦截请求"
       }
     }
   },

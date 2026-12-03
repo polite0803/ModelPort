@@ -72,3 +72,18 @@ test('the editor says the declaration actually blocks requests, in both language
   assert.match(locale('zh-CN').providers.declaredQuotaHint, /挡住请求|挡发车/)
   assert.match(locale('en-US').providers.declaredQuotaHint, /blocks requests/i)
 })
+
+test('the editor groups built-in tiers separately, keeps them read-only and warns on skeletons', () => {
+  assert.match(source, /@shared\/declaredQuotaBuiltins/)
+  assert.match(source, /BUILTIN_DECLARED_QUOTA_TEMPLATES/)
+  assert.match(source, /SelectGroup/)
+  assert.match(source, /SelectLabel/)
+  assert.match(source, /SelectSeparator/)
+  // 删除按钮只对选中自建模板出现；内置模板一律不可删。
+  assert.match(source, /selectedCustom !== undefined && onDeleteTemplate !== undefined/)
+  // 骨架的占位警告必须两语言都有，且明确"会挡住请求"。
+  assert.match(locale('zh-CN').providers.declaredTemplateSkeletonHint, /占位|挡住请求/)
+  assert.match(locale('en-US').providers.declaredTemplateSkeletonHint, /placeholder|blocked/i)
+  // 内置名保留：用户不能存一个同名模板把分组搞乱。
+  assert.match(source, /BUILTIN_DECLARED_QUOTA_NAMES\.has\(templateName\.trim\(\)\)/)
+})

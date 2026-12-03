@@ -10,6 +10,10 @@
  *
  * 单位不是 token 的官方上限（Neurons/日、请求/小时/IP、并发路数、美元/月）不折算：
  * 折算等于替厂商发明换算率。原文照抄进 `officialNote`，只在面板显示，预检不读。
+ *
+ * `ESTIMATE_FIELDS` 是独立的展示字段：官方 Est. 估算请求数 / 美元额度只供面板
+ * 「本应用实测 vs 官方估算」对比与软告警，绝不参与任何额度预检、选路或换算。
+ * 它不进 `FIELDS`，因此也不会把 `source` 从 undocumented 改成 documented。
  */
 
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -18,6 +22,11 @@ import { join, basename } from 'node:path'
 const RESEARCH_DIR = 'docs/data/free-quota-research'
 const OUTPUT = 'src/shared/aggregateQuota.ts'
 const FIELDS = ['rpm', 'rpd', 'tpm', 'tpd', 'monthlyTokens', 'contextWindow']
+const ESTIMATE_FIELDS = ['estimatedRequestsPer5h', 'estimatedMonthlyUsdCap', 'estimatePlan']
+const ESTIMATE_USD_CAP = 'estimateMonthlyUsdCap'
+const ESTIMATE_URL = 'estimateSourceUrl'
+const ESTIMATE_DATE = 'estimateVerifiedAt'
+const ESTIMATE_NOTE = 'estimateNote'
 
 const asText = value => {
   if (value == null) return ''
@@ -29,6 +38,20 @@ const asText = value => {
 
 const asNumber = value =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+
+const asPositiveInteger = value =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+
+const asEstimateFields = source => Object.fromEntries(
+  ESTIMATE_FIELDS
+    .map(field => [
+      field,
+      field === 'estimatePlan'
+        ? (['go', 'go-plus'].includes(source?.[field]) ? source[field] : null)
+        : asPositiveInteger(source?.[field]),
+    ])
+    .filter(([, value]) => value !== null)
+)
 
 const rows = new Map()
 /** 已从目录撤下、但回执仍保留作证据的条目（撤下原因写在回执里）。 */
@@ -69,10 +92,15 @@ for (const name of FILES) {
         ...Object.fromEntries(
           FIELDS.map(field => [field, asNumber(model[field])]).filter(([, value]) => value !== null)
         ),
+        ...asEstimateFields(model),
       })).filter(model => model.modelId),
       docUrl: asText(row.docUrl).startsWith('https://') ? asText(row.docUrl) : '',
       asOf: asText(row.asOf) || '2026-10-29',
       officialNote: asText(row.notes).replace(/\s+/g, ' ').trim(),
+      estimateSourceUrl: asText(row[ESTIMATE_URL]).startsWith('https://') ? asText(row[ESTIMATE_URL]) : undefined,
+      estimateVerifiedAt: /^\d{4}-\d{2}-\d{2}$/.test(asText(row[ESTIMATE_DATE])) ? asText(row[ESTIMATE_DATE]) : undefined,
+      estimateNote: asText(row[ESTIMATE_NOTE]) || undefined,
+      estimateMonthlyUsdCap: asNumber(row[ESTIMATE_USD_CAP]) ?? undefined,
     })
   }
 }
@@ -123,6 +151,10 @@ const body = [...rows.values()]
     }
     if (row.docUrl) lines.push(`    docUrl: '${row.docUrl}',`)
     lines.push(`    asOf: '${row.asOf}',`)
+    if (row.estimateSourceUrl) lines.push(`    estimateSourceUrl: '${row.estimateSourceUrl}',`)
+    if (row.estimateVerifiedAt) lines.push(`    estimateVerifiedAt: '${row.estimateVerifiedAt}',`)
+    if (row.estimateNote) lines.push(`    estimateNote: ${JSON.stringify(row.estimateNote)},`)
+    if (row.estimateMonthlyUsdCap !== undefined) lines.push(`    estimateMonthlyUsdCap: ${row.estimateMonthlyUsdCap},`)
     if (row.perModel.length > 0) {
       const models = row.perModel
         .map(model => {
@@ -166,6 +198,11 @@ export interface AggregateModelQuota {
   tpd?: number
   monthlyTokens?: number
   contextWindow?: number
+  /** 官方 Est. 请求数 / 5 小时，只是展示用的估算，不是可执行的硬上限 */
+  estimatedRequestsPer5h?: number
+  /** 官方月度美元额度，只作文字说明；不做任何美元↔token/请求数换算 */
+  estimatedMonthlyUsdCap?: number
+  estimatePlan?: 'go' | 'go-plus'
 }
 
 export interface AggregateEntryQuota {
@@ -181,6 +218,12 @@ export interface AggregateEntryQuota {
   asOf: string
   /** 官方原文的口径说明（单位、条件、档位、档位互斥等），不参与预检 */
   officialNote?: string
+  /** 逐模型估算的出处；只供 UI 脚注，不参与预检 */
+  estimateSourceUrl?: string
+  estimateVerifiedAt?: string
+  estimateNote?: string
+  /** 套餐级月度美元额度，纯文字说明；不换算、不参与任何判定 */
+  estimateMonthlyUsdCap?: number
 }
 
 export const AGGREGATE_QUOTA: Record<string, AggregateEntryQuota> = {

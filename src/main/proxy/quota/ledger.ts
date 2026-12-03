@@ -365,15 +365,22 @@ export class QuotaLedger {
    * - `week`：UTC 自然周，扫日桶；
    * - `month`：UTC 自然月，读月度桶。
    */
+  /**
+   * 读一个声明窗口的真实计数。第四参仍是套餐级 ALL_MODELS（闸门 / 声明额度用）；
+   * 可选的 `modelId` 只给聚合详情的逐模型展示对比用，不改任何既有判定口径。
+   */
   declaredWindow(
     providerId: string,
     accountId: string,
     window: DeclaredQuotaWindow,
     nowMs = this.now(),
+    modelId?: string,
   ): DeclaredWindowReading {
     this.ensureInitialized()
 
-    const key = QuotaLedger.key(providerId, accountId, ALL_MODELS)
+    const key = modelId
+      ? QuotaLedger.key(providerId, accountId, modelId)
+      : QuotaLedger.key(providerId, accountId, ALL_MODELS)
 
     if (window === 'week') {
       const { startMs } = anchoredWindow('week', nowMs)

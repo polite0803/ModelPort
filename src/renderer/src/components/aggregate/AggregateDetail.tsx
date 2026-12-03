@@ -38,6 +38,7 @@ import type {
   AggregateCreditSnapshot,
 } from '../../../../shared/aggregateCredit'
 import { CREDIT_SNAPSHOT_TTL_MS, creditSnapshotLive } from '../../../../shared/aggregateCredit'
+import { aggregateEstimateRows } from '../../../../shared/aggregateEstimateView'
 import { describeDelay } from '../../../../shared/routeQuotaView'
 import type {
   AggregateQuotaExhaustionReason,
@@ -381,6 +382,7 @@ export function AggregateDetailPanel(props: AggregateDetailProps) {
             entry={entry}
             hasApiKey={state.hasApiKey}
             usage={quotaUsage}
+            estimateUsage={detail.estimatedUsage}
             credit={detail.credit}
             exhaustions={detail.quotaExhaustions}
             onRefresh={onRefresh}
@@ -1017,13 +1019,14 @@ function QuotaCard(props: {
   entry: AggregateEntry
   hasApiKey: boolean
   usage?: AggregateQuotaUsage
+  estimateUsage?: AggregateDetail['estimatedUsage']
   credit?: AggregateCreditSnapshot
   exhaustions?: AggregateQuotaExhaustionRecord[]
   onRefresh: () => Promise<void>
   onApplyDetail: (detail: AggregateDetail) => void
 }) {
   const { t } = useTranslation()
-  const { entry, hasApiKey, usage, credit, exhaustions, onRefresh, onApplyDetail } = props
+  const { entry, hasApiKey, usage, estimateUsage, credit, exhaustions, onRefresh, onApplyDetail } = props
   const [probing, setProbing] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [probe, setProbe] = useState<AggregateCreditQueryResult | null>(null)
@@ -1038,6 +1041,7 @@ function QuotaCard(props: {
 
   const view = quotaViewOf(entry, { hasApiKey, usage })
   const rows = quotaRows(entry.id, usage)
+  const estimateRows = aggregateEstimateRows(entry.id, estimateUsage)
   // 五态按严重程度着色：只有打满是红的，官方未公布是警示色，有官方数字是健康色。
   const stateTone =
     view.state === 'exhausted'
@@ -1247,6 +1251,66 @@ function QuotaCard(props: {
               {t('aggregate.manage.credit.endpoint', { path: probeDeclaration.path, doc: probeDeclaration.docUrl })}
               {` ${t('aggregate.quotaSource', { date: probeDeclaration.asOf })}`}
             </p>
+          </div>
+        )}
+
+        {/* 官方估算只做展示对比与软告警：不进五态、不改选路、不拦请求。 */}
+        {estimateRows.length > 0 && (
+          <div className="space-y-1.5 rounded-md border p-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
+              <Gauge className="h-3.5 w-3.5" />
+              {t('aggregate.manage.estimate.title')}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t('aggregate.manage.estimate.titleNote')}
+              {' · '}
+              {t('aggregate.manage.estimate.actualLabel')}
+            </p>
+            {estimateRows.map(row => {
+              const pct = row.ratio === undefined ? undefined : Math.round(row.ratio * 100)
+              const tone = row.level === 'over'
+                ? 'border-destructive text-destructive'
+                : row.level === 'near'
+                  ? 'border-amber-400 text-amber-600 dark:text-amber-400'
+                  : 'border-transparent'
+              return (
+                <div key={`${row.modelId}-${row.window}`} className={`space-y-0.5 rounded border px-1.5 py-1 ${tone}`}>
+                  <p className="text-[11px]">
+                    {row.window === 'fiveHour'
+                      ? t('aggregate.manage.estimate.fiveHourRow', {
+                          model: row.modelId,
+                          actual: row.actual.requests,
+                          estimate: row.estimatedRequests ?? 0,
+                          tokens: row.actual.tokens,
+                        })
+                      : t('aggregate.manage.estimate.monthRow', {
+                          model: row.modelId,
+                          actual: row.actual.requests,
+                          tokens: row.actual.tokens,
+                        })}
+                  </p>
+                  {pct !== undefined && row.level !== 'none' && (
+                    <p className="text-[11px] font-medium">
+                      {t(row.level === 'over' ? 'aggregate.manage.estimate.reached' : 'aggregate.manage.estimate.near', { pct })}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
+            <p className="text-[11px] text-muted-foreground">
+              {t('aggregate.manage.estimate.tokenBasis')}
+              {estimateRows[0]?.usdCapText
+                ? ` ${t('aggregate.manage.estimate.usdNote', { amount: estimateRows[0].usdCapText.amount })}`
+                : ''}
+            </p>
+            {estimateRows[0]?.usdCapText && (
+              <p className="text-[11px] text-muted-foreground" title={estimateRows[0].usdCapText.sourceUrl}>
+                {t('aggregate.manage.estimate.source', {
+                  url: estimateRows[0].usdCapText.sourceUrl,
+                  date: estimateRows[0].usdCapText.verifiedAt,
+                })}
+              </p>
+            )}
           </div>
         )}
 

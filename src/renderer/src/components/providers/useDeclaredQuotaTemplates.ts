@@ -5,11 +5,13 @@
  * 同一条通路：主进程归一、广播 `CONFIG_CHANGED`、备份随之带走）。这里只做三件事：
  * 读当前库、把「当前表单」存成新模板、删一条模板。
  *
- * 三条边界：
+ * 四条边界：
  * 1. **不碰账号**：模板是配置，账号声明是账号记录，两个写入口永不互相替代；
- * 2. **重名即覆盖**（同一 `name`）：用户再存一次同名模板，意思就是「这档改成现在这样」，
+ * 2. **不碰内置**：产品内置档位（`declaredQuotaBuiltins.ts`）只读，既不在本库里，
+ *    其名字也是保留名，拒绝用户模板占用；
+ * 3. **重名即覆盖**（同一 `name`）：用户再存一次同名模板，意思就是「这档改成现在这样」，
  *    而不是在下拉里多出一项互相矛盾的模板；
- * 3. **条数上限**：超过 `DECLARED_QUOTA_MAX_TEMPLATES` 时拒绝新增并返回原因，
+ * 4. **条数上限**：超过 `DECLARED_QUOTA_MAX_TEMPLATES` 时拒绝新增并返回原因，
  *    由调用方决定怎么提示，不静默丢弃。
  */
 import { useCallback, useEffect, useState } from 'react'
@@ -20,10 +22,11 @@ import {
   type DeclaredQuotaLimit,
   type DeclaredQuotaTemplate,
 } from '@shared/declaredQuota'
+import { BUILTIN_DECLARED_QUOTA_NAMES } from '@shared/declaredQuotaBuiltins'
 
 export type SaveTemplateOutcome =
   | { ok: true; templates: DeclaredQuotaTemplate[] }
-  | { ok: false; reason: 'limit' | 'save-failed' | 'empty' }
+  | { ok: false; reason: 'limit' | 'save-failed' | 'empty' | 'builtin-name' }
 
 export interface DeclaredQuotaTemplatesApi {
   templates: DeclaredQuotaTemplate[]
@@ -60,6 +63,7 @@ export function useDeclaredQuotaTemplates(): DeclaredQuotaTemplatesApi {
   const saveTemplate = useCallback(async (name: string, limits: DeclaredQuotaLimit[]): Promise<SaveTemplateOutcome> => {
     const normalized = normalizeDeclaredQuota(limits)
     if (normalized.length === 0) return { ok: false, reason: 'empty' }
+    if (BUILTIN_DECLARED_QUOTA_NAMES.has(name.trim())) return { ok: false, reason: 'builtin-name' }
     // 同名覆盖：先按名字剔除旧的一条，再归一（归一器的 id 会按新顺序重排）。
     const withoutSameName = templates.filter(template => template.name !== name)
     if (withoutSameName.length >= DECLARED_QUOTA_MAX_TEMPLATES) return { ok: false, reason: 'limit' }

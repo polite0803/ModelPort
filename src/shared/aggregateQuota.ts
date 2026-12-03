@@ -7,7 +7,7 @@
  * 不得当作 0、不得当作无限、也不得参与额度预检。
  * 单位不是 token 的官方上限保留在 officialNote 里，只供面板显示，不参与预检。
  *
- * 生成于 2026-11-19；16 家有数字，
+ * 生成于 2026-12-02；16 家有数字，
  * 82 家官方未公布，98 家带口径备注。
  */
 
@@ -19,6 +19,11 @@ export interface AggregateModelQuota {
   tpd?: number
   monthlyTokens?: number
   contextWindow?: number
+  /** 官方 Est. 请求数 / 5 小时，只是展示用的估算，不是可执行的硬上限 */
+  estimatedRequestsPer5h?: number
+  /** 官方月度美元额度，只作文字说明；不做任何美元↔token/请求数换算 */
+  estimatedMonthlyUsdCap?: number
+  estimatePlan?: 'go' | 'go-plus'
 }
 
 export interface AggregateEntryQuota {
@@ -34,6 +39,12 @@ export interface AggregateEntryQuota {
   asOf: string
   /** 官方原文的口径说明（单位、条件、档位、档位互斥等），不参与预检 */
   officialNote?: string
+  /** 逐模型估算的出处；只供 UI 脚注，不参与预检 */
+  estimateSourceUrl?: string
+  estimateVerifiedAt?: string
+  estimateNote?: string
+  /** 套餐级月度美元额度，纯文字说明；不换算、不参与任何判定 */
+  estimateMonthlyUsdCap?: number
 }
 
 export const AGGREGATE_QUOTA: Record<string, AggregateEntryQuota> = {
@@ -389,9 +400,13 @@ export const AGGREGATE_QUOTA: Record<string, AggregateEntryQuota> = {
   'opencode_go': {
     source: 'undocumented',
     docUrl: 'https://opencode.ai/docs/go/',
-    asOf: '2026-10-29',
-    perModel: [{ modelId: 'glm-5.3-flash' }, { modelId: 'glm-5.3' }, { modelId: 'glm-5.2' }, { modelId: 'kimi-k3' }, { modelId: 'kimi-k2.7-code' }, { modelId: 'longcat-2.0' }, { modelId: 'mimo-v2.5' }, { modelId: 'mimo-v2.5-pro' }, { modelId: 'minimax-m3' }, { modelId: 'qwen3.8-max' }, { modelId: 'qwen3.8-flash' }, { modelId: 'qwen3.7-plus' }, { modelId: 'deepseek-v4-pro' }, { modelId: 'hy4-preview' }, { modelId: 'hy3' }, { modelId: 'gpt-5.6-luna' }, { modelId: 'muse-spark-1.3-contributor' }, { modelId: 'muse-spark-1.2-contributor' }],
-    officialNote: "registry: category apikey / authKind apiKey / baseUrl https://opencode.ai/zen/go/v1 / website https://opencode.ai/go / notes 'OpenCode Go subscription ($5/mo per the 9router notice)' / 28 models / 无 freeModelsHint。**官方限速单位是 requests per 5 hours / per week / per month，三个都不是 rpm 也不是 rpd**（5 小时窗≠分钟窗、周窗≠日窗，且官方自己给的换算口径是 5-hour=月帽的 20%、weekly=50%），所以六个 quota 字段全部 null，每家模型的原表数字逐条写进 perModel[].evidence，只登记模型名能与 registry id **逐字对应**的 18 条。其余 10 个 registry id 不在官方表上，宁缺毋录：deepseek-flash、kimi-k2.6、deepseek-v4-flash（官方表只有 DeepSeek V4.1 Flash，不是同一 id）、deepseek-v4-flash-vision-exp、minimax-m2.7、minimax-m2.5（官方 Deprecated 表列 MiniMax M2.5 August 5, 2026）、qwen3.7-max、qwen3.6-plus、grok-4.6（官方表是 Grok 4.7/4.6 之分类另议，未逐字命中即不录）。官方另有一张 Go Plus 表（数字更高，如 GLM-5.3-Flash 18,960/47,370/94,740），本次只录 Go 基础档；scope 记 mixed：Go 是订阅制，但官方把 Beam Free 与 Iceman Contributor Free 标为 Unlimited。**ToS（OpenCode 系关键条款，来自 Zen 页）**：\"Free-tier chat models require OpenCode; use paid models or Go from other clients.\" —— Go 明确允许其它客户端（\"designed for OpenCode and other coding agents\"），受影响的只是 Zen 的免费档；Go 的限速声明按模型发布，未见\"仅限 OpenCode 客户端\"字样。免费模型 id 官方名（Beam Free / Iceman Contributor Free）在 registry 中不存在对应 id，故 freeModelIds 为空。",
+    asOf: '2026-12-03',
+    estimateSourceUrl: 'https://opencode.ai/console/go#models',
+    estimateVerifiedAt: '2026-12-03',
+    estimateNote: "官方 Console 逐模型只给「Est. requests / 5 hr」与「Monthly limit（美元）」：估算按 token 单价折算扣减，不是请求数硬上限；5 小时窗口从首次使用后开始，周额度是月度的 50%、周一 00:00 UTC 重置，月度按订阅周期；本应用不做美元↔token/请求数换算，只做请求数与 token 的本地账本计数。",
+    estimateMonthlyUsdCap: 15,
+    perModel: [{ modelId: 'claude-haiku-5-5', estimatedRequestsPer5h: 3850, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'deepseek-v4-pro', estimatedRequestsPer5h: 1040, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'deepseek-v4.1-flash', estimatedRequestsPer5h: 43300, estimatedMonthlyUsdCap: 100, estimatePlan: 'go' }, { modelId: 'gemini-4-argon', estimatedRequestsPer5h: 142, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'glm-5.3', estimatedRequestsPer5h: 2640, estimatedMonthlyUsdCap: 200, estimatePlan: 'go' }, { modelId: 'glm-5.3-flash', estimatedRequestsPer5h: 6320, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'gpt-5.6-luna', estimatedRequestsPer5h: 2050, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'gpt-6-luna', estimatedRequestsPer5h: 4230, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'grok-4.7', estimatedRequestsPer5h: 169, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'hy3', estimatedRequestsPer5h: 4300, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'hy4', estimatedRequestsPer5h: 2710, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'hy4-flash', estimatedRequestsPer5h: 60700, estimatedMonthlyUsdCap: 100, estimatePlan: 'go' }, { modelId: 'hy4-preview', estimatedRequestsPer5h: 1350, estimatedMonthlyUsdCap: 30, estimatePlan: 'go' }, { modelId: 'kimi-k3', estimatedRequestsPer5h: 98, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'kimi-k3.1-pro', estimatedRequestsPer5h: 588, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'longcat-2.5', estimatedRequestsPer5h: 11400, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'mimo-v2.6-flash', estimatedRequestsPer5h: 30100, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'mimo-v2.6-pro', estimatedRequestsPer5h: 3260, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'minimax-m3', estimatedRequestsPer5h: 3210, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'minimax-m3.1-flash', estimatedRequestsPer5h: 3880, estimatedMonthlyUsdCap: 20, estimatePlan: 'go' }, { modelId: 'muse-spark-1.2-contributor', estimatedRequestsPer5h: 45300, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'muse-spark-1.3-contributor', estimatedRequestsPer5h: 45300, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'qwen3.7-plus', estimatedRequestsPer5h: 4310, estimatedMonthlyUsdCap: 60, estimatePlan: 'go' }, { modelId: 'qwen3.8-flash', estimatedRequestsPer5h: 5400, estimatedMonthlyUsdCap: 30, estimatePlan: 'go' }, { modelId: 'qwen3.8-max', estimatedRequestsPer5h: 162, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'qwen4-max', estimatedRequestsPer5h: 463, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }, { modelId: 'step-5', estimatedRequestsPer5h: 426, estimatedMonthlyUsdCap: 15, estimatePlan: 'go' }],
+    officialNote: "registry: category apikey / authKind apiKey / baseUrl https://opencode.ai/zen/go/v1 / website https://opencode.ai/go / notes 'OpenCode Go subscription ($5/mo per the 9router notice)' / 29 models / 无 freeModelsHint。官方限速按 five-hour / weekly / monthly 窗口计，且逐模型额度不同；Console 公开页只给「Est. requests / 5 hr」与「Monthly limit（美元）」两个展示数字，它们按 token 单价折算扣减，不是请求数硬上限，也不进六个可执行额度字段（rpm/rpd/tpm/tpd/monthlyTokens/contextWindow 全 null，source=undocumented）。Beam Contributor 与 Iceman Contributor Free 官方标为无限额，不录估算；其余 27 条逐字对应目录模型，逐条写入 perModel[].estimatedRequestsPer5h 与 estimatedMonthlyUsdCap，evidence 保留原表行。ToS（OpenCode 系关键条款，来自 Zen 页）：\"Free-tier chat models require OpenCode; use paid models or Go from other clients.\" —— Go 明确允许其它客户端（\"designed for OpenCode and other coding agents\"），受影响的只是 Zen 的免费档。2026-12-03 重核：官方不再公布周 / 月请求数估算，旧的 5h / 周 / 月三列数字不再沿用。",
   },
   'opencode_zen': {
     source: 'undocumented',

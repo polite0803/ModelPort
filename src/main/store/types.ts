@@ -437,7 +437,8 @@ export interface AppConfig {
   /**
    * 用户自定义的声明额度模板库（`shared/types.ts` 同一字段，两处都要写）。
    *
-   * 只是填表助手，不参与判定；缺省读成空库。刻意不内置套餐档位（理由见 shared 声明处）。
+   * 只是填表助手，不参与判定；缺省读成空库。这里只存用户自建模板；
+   * 产品内置档位在 `shared/declaredQuotaBuiltins.ts`，不落盘也不进备份。
    */
   declaredQuotaTemplates?: DeclaredQuotaTemplate[]
   /**
@@ -1030,7 +1031,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   compression: DEFAULT_COMPRESSION_CONFIG,
   promptCaching: DEFAULT_PROMPT_CACHING_CONFIG,
   dismissedAutoProviders: [],
-  // 模板库出厂为空：代码里不放任何套餐档位数字（2026-11-20 拍板）。
+  // 用户模板库出厂为空：产品内置的官方档位在 shared/declaredQuotaBuiltins.ts，不进配置。
   declaredQuotaTemplates: [],
 }
 

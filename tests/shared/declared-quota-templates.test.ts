@@ -3,10 +3,10 @@
  *
  * 两条会**静默**坏掉的事：
  * 1. 归一器不再复用 `normalizeDeclaredQuota`（各写一份白名单 → 同一份存档两条口径）；
- * 2. 产品里开始出现套餐档位数字（`6000 / 45000 / 90000` 这类）。用户的裁定是
- *    「不硬编码、给 UI 设定空间」，所以后者是一条**反向断言**：源码里不许把任意
- *    套餐数字当模板初值。这条门必须自己会红 —— 用同一条判据喂一份含数字的样本，
- *    断言它能被查出来，否则「扫了但扫不到」与「没扫」看起来一样。
+ * 2. 套餐档位数字（`6000 / 45000 / 90000` 这类）散落到源码各处。2026-12-02 起允许
+ *    官方可核实的档位内置，但只能出现在 `src/shared/declaredQuotaBuiltins.ts`
+ *    —— 带来源、核对日期、只读；其它源码里出现就是漏了审计。这条门必须自己会红：
+ *    用同一判据喂一份含数字的样本，断言它被查出，否则「扫了但扫不到」与「没扫」一样。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -110,9 +110,11 @@ test('the detector can go red: a sample with a plan figure is caught', () => {
   assert.equal(findPlanFigureLiteral(clean), null, 'a user-sized sample does not trip it')
 })
 
-test('no shipped source seeds a declared-quota template with a plan figure', () => {
+test('plan figures live only in the audited builtin module', () => {
+  const builtinFile = join(root, 'src/shared/declaredQuotaBuiltins.ts')
   const offenders = []
   for (const file of [...sourceFiles(join(root, 'src/shared')), ...sourceFiles(join(root, 'src/main'))]) {
+    if (file === builtinFile) continue
     const source = readFileSync(file, 'utf8')
     const hit = findPlanFigureLiteral(source)
     if (hit) offenders.push(`${relative(root, file)}: ${hit}`)
@@ -120,13 +122,13 @@ test('no shipped source seeds a declared-quota template with a plan figure', () 
   assert.deepEqual(
     offenders,
     [],
-    'plan tiers belong to the user, not the codebase (2026-11-20 decision): move them into a user template',
+    'official plan figures belong in declaredQuotaBuiltins.ts with a source and check date (2026-12-02 decision)',
   )
 })
 
-test('factory default ships an empty template library', () => {
+test('factory default ships an empty custom template library', () => {
   const types = readFileSync(join(root, 'src/main/store/types.ts'), 'utf8')
-  // DEFAULT_CONFIG 里必须是空数组：预置任何一条都会变成"产品自带档位"
+  // DEFAULT_CONFIG 里必须是空数组：预置任何用户模板都会混进自建库；内置档位不落盘。
   assert.match(types, /declaredQuotaTemplates:\s*\[\s*\]/)
   assert.equal(statSync(join(root, 'src/main/store/types.ts')).isFile(), true)
 })
