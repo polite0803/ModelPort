@@ -10,17 +10,23 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  BUDDY_CLI_FALLBACK_VERSION,
+  CODEBUDDY_FALLBACK_VERSION,
+  WORKBUDDY_FALLBACK_VERSION,
+  buddyCliVersion,
   clientIdentitySnapshot,
   codebuddyClientVersion,
   compareVersions,
   normalizeBuildVersion,
   qoderClientVersion,
   resetClientVersionCache,
+  TRAE_FALLBACK_APP_VERSION,
   TRAE_FALLBACK_VERSION_CODE,
   traeClientIdentity,
   versionCodeFromBuildDate,
   workbuddyClientVersion,
 } from '../../vendor/channel-pack/src/client-identity.ts'
+import { TRAE } from '../../vendor/channel-pack/src/trae-product.ts'
 
 const ROOT = process.cwd()
 
@@ -171,6 +177,14 @@ test('Trae 兜底版本码不低于上游实测下限，构建日期解析可证
   assert.equal(versionCodeFromBuildDate(undefined), undefined)
 })
 
+test('Trae 产品元数据与身份兜底同源：改版本必须两处一起改', () => {
+  // 请求头实际取 `traeClientIdentity()`；`TRAE.ideVersion` / `userAgent` 只是产品
+  // 元数据。两处各写一份版本就是两个「现役版本」，改版时必漏一边 —— 2026-12-10
+  // 官方最新稳定版 3.4.30（构建号 2.3.113839，product.json date 2026-12-06）。
+  assert.equal(TRAE.ideVersion, TRAE_FALLBACK_APP_VERSION)
+  assert.equal(TRAE.userAgent, `Trae/${TRAE_FALLBACK_APP_VERSION}`)
+})
+
 test('4001 文案先指向版本码下限，再提到不可调用的自定义模型', () => {
   const source = readFileSync(
     join(ROOT, 'vendor', 'channel-pack', 'src', 'trae-adapter.ts'),
@@ -210,6 +224,76 @@ test('本机安装发现覆盖 WSL 的 Windows 侧（Trae 不再恒 fallback）'
     resetClientVersionCache()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('WorkBuddy 三条版本兜底不低于 2026-12-10 实测的官方现役值', () => {
+  // 2026-12-10 实测官方更新端点：国内版 5.12.3.45538627、国际版 5.12.4.46031840；
+  // 官方 5.12.3 安装包内 `cli/package.json` 的 `@genie/agent-cli` 是 2.181.0。
+  //
+  // ⚠️ 这三条是**下限**，不是「顺手的当前值」：UA 的桌面段走官方端点会自动涨，
+  // CLI 段若停在旧值，就会发出「5.12.x 桌面 + 2.176.0 CLI」这种真实客户端从不
+  // 存在的组合，上游按形态判渠道授权，回 400 / 11128
+  // `Illegal API invocation from an unapproved channel`（2026-12-10 事故）。
+  assert.ok(
+    compareVersions(CODEBUDDY_FALLBACK_VERSION, '5.12.3') >= 0,
+    `国内版兜底 ${CODEBUDDY_FALLBACK_VERSION} 低于官方现役 5.12.3`,
+  )
+  assert.ok(
+    compareVersions(WORKBUDDY_FALLBACK_VERSION, '5.12.4') >= 0,
+    `国际版兜底 ${WORKBUDDY_FALLBACK_VERSION} 低于官方现役 5.12.4`,
+  )
+  assert.ok(
+    compareVersions(BUDDY_CLI_FALLBACK_VERSION, '2.181.0') >= 0,
+    `CLI 兜底 ${BUDDY_CLI_FALLBACK_VERSION} 低于官方 5.12.3 包内的 2.181.0`,
+  )
+})
+
+test('本机装的是旧版客户端时，CLI 版本抬到下限而不是跟着发出旧值', () => {
+  // 场景（2026-12-10 事故的反面）：用户桌面端装了 5.11.3（内置 CLI 2.176.0），
+  // 而官方端点已把桌面版本刷到 5.12.4 —— 若 CLI 段照抄本机旧值，UA 就自相矛盾。
+  const previous = {
+    localAppData: process.env.LOCALAPPDATA,
+    cli: process.env.MODELPORT_BUDDY_CLI_VERSION,
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'modelport-buddy-cli-'))
+  const cliDir = join(dir, 'Programs', 'WorkBuddy', 'resources', 'app.asar.unpacked', 'cli')
+  mkdirSync(cliDir, { recursive: true })
+  writeFileSync(join(cliDir, 'package.json'), JSON.stringify({
+    name: '@genie/agent-cli',
+    version: '2.176.0',
+  }))
+  process.env.LOCALAPPDATA = dir
+  delete process.env.MODELPORT_BUDDY_CLI_VERSION
+  resetClientVersionCache()
+  try {
+    const info = buddyCliVersion()
+    assert.ok(
+      compareVersions(info.version, BUDDY_CLI_FALLBACK_VERSION) >= 0,
+      `CLI 版本 ${info.version} 不得低于下限 ${BUDDY_CLI_FALLBACK_VERSION}`,
+    )
+    assert.equal(info.source, 'fallback', '被抬升的值不再代表本机安装，来源必须诚实标成兜底')
+  } finally {
+    if (previous.localAppData === undefined) delete process.env.LOCALAPPDATA
+    else process.env.LOCALAPPDATA = previous.localAppData
+    if (previous.cli === undefined) delete process.env.MODELPORT_BUDDY_CLI_VERSION
+    else process.env.MODELPORT_BUDDY_CLI_VERSION = previous.cli
+    resetClientVersionCache()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('国际版安装目录也参与 CLI 版本发现，且 product 元数据与常量同源', () => {
+  const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8')
+
+  // 国际版目录名是 WorkBuddyAI：只查国内版会让只装了国际版的宿主恒走兜底。
+  assert.match(read('vendor/channel-pack/src/client-identity.ts'), /'WorkBuddyAI',\s*'resources',\s*'app\.asar\.unpacked',\s*'cli',\s*'package\.json'/)
+
+  // product.ts 的元数据曾各写一份版本（国内版 2.176.0、国际版误填 5.5.2），
+  // 与请求头实际取值不是同一份真相。现在必须引用常量。
+  const product = read('vendor/channel-pack/src/product.ts')
+  assert.match(product, /cliVersion: BUDDY_CLI_FALLBACK_VERSION/)
+  assert.match(product, /clientVersion: CODEBUDDY_FALLBACK_VERSION/)
+  assert.match(product, /clientVersion: WORKBUDDY_FALLBACK_VERSION/)
 })
 
 test('官方版本源不再被宿主平台挡住（WSL / macOS 也能取 WorkBuddy 与 Qoder）', () => {

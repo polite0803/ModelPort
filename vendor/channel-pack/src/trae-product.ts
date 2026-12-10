@@ -60,6 +60,10 @@ export interface TraeProduct {
    * 日期式构建号）：2026-11-09 实测同一账号下 3.4.15 + 版本码 `20250325`
    * 会让**所有模型**回 `4001 param is invalid`，把版本码换成 `20260810`
    * 以上即恢复。版本码的取值链见 `client-identity.ts::traeClientIdentity()`。
+   *
+   * ⚠️ 请求头**实际取的是** `traeClientIdentity()`（env → 本机安装 → 兜底），
+   * 本字段与 `userAgent` 只作产品元数据，必须与 `client-identity.ts` 的兜底常量
+   * 同源（测试钉住），改版本时两处一起改，否则会产生两套「现役版本」。
    */
   ideVersion: string
   /** 设备品牌（请求头 X-Device-Brand）。 */
@@ -308,7 +312,7 @@ export const TRAE: TraeProduct = {
   consoleHost: TRAE_CONSOLE_HOST,
   clientId: 'en1oxy7wnw8j9n',
   appId: '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8',
-  ideVersion: '3.4.24',
+  ideVersion: '3.4.30',
   deviceBrand: 'Apple',
   osVersion: 'macOS 15.7.4',
   function: 'solo_work_lite',
@@ -319,6 +323,6 @@ export const TRAE: TraeProduct = {
   hideInternalModels: isTruthyFlag(process.env.DSH_TRAE_HIDE_INTERNAL),
   pluginVersion: '2.3.62834',
   defaultCredentialRef: 'TRAE_ACCESS_TOKEN',
-  userAgent: 'Trae/3.4.24',
+  userAgent: 'Trae/3.4.30',
   fallbackModels: TRAE_FALLBACK_MODELS,
 }

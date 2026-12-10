@@ -24,8 +24,11 @@
  * - Qoder CN：`https://static.qoder.com.cn/qoder-app/releases/latest.yml` → `version: 0.5.3`。
  * - Qoder 国际：`https://static.qoder.com/...`（网络不通时自动跳过）。
  *
- * ⚠️ 这里只覆盖已有公开更新接口的渠道。Trae/ZCode/Raccoon 的更新接口尚未确认，
- * 仍走本机安装 + fallback；确认后按同一形状接入。
+ * ⚠️ 这里只覆盖「更新接口能给出**可以直接发**的版本号」的渠道。Trae 的
+ * `api.trae.cn/icube/.../latest` 已确认可取 appVersion（2026-12-10 实测 3.4.30），
+ * 但它**不返回构建日期**，而 trae 的准入闸门是 `X-Ide-Version-Code`（构建日期）——
+ * 只刷前半截会发出一对不存在的版本组合，所以 Trae 仍走本机安装 + 兜底常量，
+ * 发版后手动核对产品包内的 `product.json`。ZCode/Raccoon 的接口尚未确认。
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -46,39 +49,62 @@ const OFFICIAL_TTL_MS = 6 * 60 * 60 * 1000
 /** 两次 stat 之间的最小间隔：60s 足够「客户端升级后下一分钟生效」。 */
 const STAT_TTL_MS = 60_000
 
-/** 本机没有安装 WorkBuddy、官网也取不到时的兜底值。 */
-export const WORKBUDDY_FALLBACK_VERSION = '5.9.3'
-/** 国内版（原 CodeBuddy）兜底版本：与本机 WorkBuddy 安装的 5.11.x 版本线一致。 */
-export const CODEBUDDY_FALLBACK_VERSION = '5.11.3'
+/**
+ * 本机没有安装 WorkBuddy、官网也取不到时的兜底值。
+ *
+ * 2026-12-10 实测官方更新端点：
+ * - `https://www.workbuddy.ai/v2/update` → `5.12.4.46031840`（国际版）
+ * - `https://copilot.tencent.com/v2/update` → `5.12.3.45538627`（国内版）
+ */
+export const WORKBUDDY_FALLBACK_VERSION = '5.12.4'
+/** 国内版（原 CodeBuddy）兜底版本：与官方 `copilot.tencent.com` 现役版本线一致。 */
+export const CODEBUDDY_FALLBACK_VERSION = '5.12.3'
 
 /**
- * 官方 CLI 内核（`@genie/agent-cli`）的兜底版本。
+ * 官方 CLI 内核（`@genie/agent-cli`）的兜底版本 —— 同时也是**单调下限**。
  *
- * 取自官方 WorkBuddy 国内版 5.11.3.43806934 安装包内
- * `resources/app.asar.unpacked/cli/package.json` 的 `version`（2026-12-01 实测）。
+ * 取自官方 WorkBuddy 国内版 5.12.3.45538627 安装包内
+ * `resources/app.asar.unpacked/cli/package.json` 的 `version`（2026-12-10 实测 `2.181.0`）。
+ *
+ * ## 为什么它必须是下限，而不是「读不到时的备胎」
+ *
+ * UA 的三段（`WorkBuddy/<桌面版> WorkBuddy/<桌面版> CLI/<clivVer>`）必须来自
+ * **同一代客户端**。桌面版本走官方更新端点，会随时间自动上涨；CLI 版本若停在
+ * 上一次发版核对的值，就会发出「5.12.x 桌面端 + 2.176.0 CLI」这种任何真实客户端
+ * 都不存在的组合 —— 上游按客户端形态判渠道授权，直接回
+ * `400 / 11128 / Illegal API invocation from an unapproved channel`。
+ *
+ * 2026-12-10 实测即为此形态：直接查官方端点得 5.12.3 / 5.12.4，而本机
+ * `Programs/WorkBuddy` 是空目录（未安装），`buddyCliVersion()` 落到 2.176.0，
+ * 于是 UA 自相矛盾。故 CLI 版本与桌面版本都按本常量抬到下限（env 覆盖除外）。
  */
-export const BUDDY_CLI_FALLBACK_VERSION = '2.176.0'
+export const BUDDY_CLI_FALLBACK_VERSION = '2.181.0'
 
 /** 本机没有安装 Qoder、官网也取不到时的兜底值。 */
 export const QODER_FALLBACK_VERSION = '0.5.3'
 
 /**
- * Trae 的兜底值，取自 **官方最新稳定版 3.4.24** 安装包的 `resources/app/product.json`
- * （2026-11-24 从 `https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest`
- * 查到的最新版，构建号 `2.3.106768`；包内 `vscodeVersion` 仍是 1.107.1）。
+ * Trae 的兜底值，取自 **官方最新稳定版 3.4.30** 安装包的 `resources/app/product.json`
+ * （2026-12-10 从 `https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest`
+ * 查得 3.4.30，构建号 `2.3.113839`；Linux deb 内 `product.json` 的
+ * `appVersion`=3.4.30、`version`（VS Code 基线）=1.107.1）。
  */
-export const TRAE_FALLBACK_APP_VERSION = '3.4.24'
+export const TRAE_FALLBACK_APP_VERSION = '3.4.30'
 export const TRAE_FALLBACK_IDE_VERSION = '1.107.1'
 /**
  * 版本码兜底值 = 官方客户端的**构建日期**（同一份 `product.json.date` =
- * `2026-11-20T15:13:27.560Z`）。
+ * `2026-12-06T06:04:03.582Z`）。
  *
- * ⚠️ **不要用 `product.json.traeVersionCode`**（官方 3.4.24 里仍是 20250325）：
+ * ⚠️ **不要用 `product.json.traeVersionCode`**（官方 3.4.30 里仍是 20250325）：
  * 它是早已过期的常量，不是构建日期。上游按 `X-Ide-Version-Code` 卡客户端下限 ——
  * 2026-11-09 实测 `20260810` 可用、`20260805` 被拒；低于下限时**所有模型**
  * （含 glm-5.3-flash、doubao-seed-code）一律回 `4001 param is invalid`，与具体模型无关。
+ *
+ * 官方 latest 端点只给版本号、不给构建日期，所以这个值**只能**在产品包里读，
+ * 每次官方发版后手动核对（版本码是单调下限，落后一版不影响准入，但不能落后到
+ * 上游抬高下限之后）。
  */
-export const TRAE_FALLBACK_VERSION_CODE = '20261120'
+export const TRAE_FALLBACK_VERSION_CODE = '20261206'
 
 const VERSION_PATTERN = /^\d+(?:\.\d+){1,3}$/
 /** 日期式版本码（`20250325` / `20260811`），不是语义版本。 */
@@ -118,6 +144,24 @@ function envVersion(name: string): string | undefined {
   return isVersion(raw) ? raw.trim() : undefined
 }
 
+/**
+ * 把读数抬到**下限**：低于下限说明它来自落后的客户端或过期的官方缓存。
+ *
+ * 上游校验的是「官方现役客户端形态」，而 UA 的三段（桌面版 ×2 + CLI 版）必须
+ * 同代；任何一段落后都会拼出真实客户端不存在的组合（见
+ * {@link BUDDY_CLI_FALLBACK_VERSION} 的事故说明）。
+ *
+ * ⚠️ **`env` 覆盖不经过这里**：那是用户显式指定的值，测试与排障都靠它钉住
+ * 确定分支，不能被静默改写。
+ *
+ * `source` 在抬升时改为 `fallback` —— 抬升后的值不再代表本机安装/官方读数，
+ * 标成 `official` 或 `local-install` 会说谎。
+ */
+function floorVersion(info: ClientVersionInfo, floor: string): ClientVersionInfo {
+  if (compareVersions(info.version, floor) >= 0) return info
+  return { version: floor, source: 'fallback', checkedAt: info.checkedAt }
+}
+
 function envVersionCode(name: string): string | undefined {
   const raw = process.env[name]
   if (typeof raw !== 'string') return undefined
@@ -134,7 +178,7 @@ export function normalizeVersionCode(value: unknown): string | undefined {
 }
 
 /**
- * `product.json` 的 `build_time` / `date`（`2026-11-20T15:13:27.560Z`）→ `20261120`。
+ * `product.json` 的 `build_time` / `date`（`2026-12-06T06:04:03.582Z`）→ `20261206`。
  *
  * 官方工作台把 `build_time`（= `productService.date`）放进 common params 交给
  * native 层，`X-Ide-Version-Code` 就是这种「构建日期」形态（trae-mate 抓到的
@@ -211,31 +255,41 @@ function workbuddyCnProductFiles(): string[] {
 }
 
 /**
- * 官方 CLI 内核（`@genie/agent-cli`）的版本号 —— 官方 UA 的**第一段版本槽**。
+ * 官方 CLI 内核（`@genie/agent-cli`）的版本号 —— 官方 UA 的**末段版本槽**。
  *
- * 官方 UA 形如 `CLI/<cliVer> WorkBuddy/<productVer>`（见 `product.ts` 的
- * `buddyUserAgent`），其中 `cliVer` 取的是 CLI 包自己的版本
+ * 官方 UA 为三段式 `WorkBuddy/<desktopVer> WorkBuddy/<desktopVer> CLI/<cliVer>`
+ * （见 `product.ts` 的 `buddyUserAgent`），其中 `cliVer` 取的是 CLI 包自己的版本
  * （`cli/package.json` 的 `name=@genie/agent-cli` / `version`），**不是**桌面端的
- * `genieVersion`。两者不同源：桌面端 5.11.3 内置的 CLI 是 2.176.0。
+ * `genieVersion`。两者同代但不同号：桌面端 5.11.3 内置 CLI 2.176.0，
+ * 5.12.3 内置 2.181.0。
  *
- * 与桌面版本同理，这条链也**先查本机安装**（CLI 子进程是官方实际发起模型请求
- * 的那个进程，它报的版本才是上游看到的版本），读不到再回退常量。
+ * 这条链**先查本机安装**（CLI 子进程是官方实际发起模型请求的那个进程，它报的
+ * 版本才是上游看到的版本），读不到再回退常量；两者都过
+ * {@link floorVersion} 抬到下限，避免「新桌面版本 + 旧 CLI 版本」的矛盾组合。
  */
 export function buddyCliVersion(now = Date.now()): ClientVersionInfo {
   const fromEnv = envVersion('MODELPORT_BUDDY_CLI_VERSION')
   if (fromEnv !== undefined) return { version: fromEnv, source: 'env', checkedAt: now }
   for (const file of workbuddyCliPackageFiles()) {
     const found = readFileVersion('buddy-cli', file, ['version'], now)
-    if (found !== undefined) return found
+    if (found !== undefined) return floorVersion(found, BUDDY_CLI_FALLBACK_VERSION)
   }
   return { version: BUDDY_CLI_FALLBACK_VERSION, source: 'fallback', checkedAt: now }
 }
 
-/** 官方 CLI 包 `package.json` 的候选路径（国内版安装目录）。 */
+/**
+ * 官方 CLI 包 `package.json` 的候选路径。
+ *
+ * ⚠️ **两个区域发行版的目录名不同**（2026-12-10 实测本机）：
+ * 国内版 `Programs/WorkBuddy`、国际版 `Programs/WorkBuddyAI`。只查国内版会让
+ * 只装了国际版的宿主恒走兜底，UA 的 CLI 段因此停在旧值。
+ */
 function workbuddyCliPackageFiles(): string[] {
   return [
     ...winPrograms('WorkBuddy', 'resources', 'app.asar.unpacked', 'cli', 'package.json'),
+    ...winPrograms('WorkBuddyAI', 'resources', 'app.asar.unpacked', 'cli', 'package.json'),
     '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/package.json',
+    '/Applications/WorkBuddy AI.app/Contents/Resources/app.asar.unpacked/cli/package.json',
   ]
 }
 
@@ -254,10 +308,10 @@ export function workbuddyClientVersion(now = Date.now()): ClientVersionInfo {
   const fromEnv = envVersion('MODELPORT_WORKBUDDY_VERSION')
   if (fromEnv !== undefined) return { version: fromEnv, source: 'env', checkedAt: now }
   const fromOfficial = readOfficial('workbuddy', now)
-  if (fromOfficial !== undefined) return fromOfficial
+  if (fromOfficial !== undefined) return floorVersion(fromOfficial, WORKBUDDY_FALLBACK_VERSION)
   for (const file of workbuddyIntlProductFiles()) {
     const found = readFileVersion('workbuddy', file, ['genieVersion'], now)
-    if (found !== undefined) return found
+    if (found !== undefined) return floorVersion(found, WORKBUDDY_FALLBACK_VERSION)
   }
   return { version: WORKBUDDY_FALLBACK_VERSION, source: 'fallback', checkedAt: now }
 }
@@ -274,10 +328,10 @@ export function codebuddyClientVersion(now = Date.now()): ClientVersionInfo {
   const fromEnv = envVersion('MODELPORT_CODEBUDDY_VERSION')
   if (fromEnv !== undefined) return { version: fromEnv, source: 'env', checkedAt: now }
   const fromOfficial = readOfficial('buddy', now)
-  if (fromOfficial !== undefined) return fromOfficial
+  if (fromOfficial !== undefined) return floorVersion(fromOfficial, CODEBUDDY_FALLBACK_VERSION)
   for (const file of workbuddyCnProductFiles()) {
     const found = readFileVersion('buddy', file, ['genieVersion'], now)
-    if (found !== undefined) return found
+    if (found !== undefined) return floorVersion(found, CODEBUDDY_FALLBACK_VERSION)
   }
   return { version: CODEBUDDY_FALLBACK_VERSION, source: 'fallback', checkedAt: now }
 }
@@ -322,7 +376,7 @@ export interface TraeClientIdentity {
  * Trae 现役客户端的身份字段。
  *
  * 官方工作台在 `productService.appVersion` 里读 `product.json` 的 `appVersion`
- * （官方 3.4.24），`X-Ide-Version` 与 `X-Ide-Version-Code` 由 native 从
+ * （官方 3.4.30），`X-Ide-Version` 与 `X-Ide-Version-Code` 由 native 从
  * common params 填入；`X-Device-Type` / `X-OS-Version` / `X-Device-Brand`
  * 分别来自运行时的 `os_name` / `os_version` / `device_model`（见
  * `workbench.desktop.main.js` 的 `icube.event.getCommonParams` 映射）。

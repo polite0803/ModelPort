@@ -29,7 +29,14 @@
  * 为保持一致性，这些字段全部维持字面量写法。
  */
 
-import { buddyCliVersion, codebuddyClientVersion, workbuddyClientVersion } from './client-identity.js'
+import {
+  BUDDY_CLI_FALLBACK_VERSION,
+  CODEBUDDY_FALLBACK_VERSION,
+  WORKBUDDY_FALLBACK_VERSION,
+  buddyCliVersion,
+  codebuddyClientVersion,
+  workbuddyClientVersion,
+} from './client-identity.js'
 
 /** 兜底模型目录中的一个条目（字段对齐远端 `/v3/config` 的 `data.models[]`）。 */
 export interface BuddyFallbackModel {
@@ -364,9 +371,10 @@ export const CODEBUDDY: BuddyProduct = {
   // 国内端点只服务国内模型池，无需按模型族分档：全部模型沿用国内客户端形态。
   userAgentByModelFamily: [],
   attributionName: 'WorkBuddy',
-  clientVersion: '5.9.3',
+  clientVersion: CODEBUDDY_FALLBACK_VERSION,
   // CLI 内核版本的兜底基线；实际取值走 `buddyCliVersion()`（本机安装优先）。
-  cliVersion: '2.176.0',
+  // 与 `client-identity.ts` 的常量同源，避免两套「现役版本」各自漂移。
+  cliVersion: BUDDY_CLI_FALLBACK_VERSION,
   defaultCredentialRef: 'BUDDY_ACCESS_TOKEN',
   appendSessionParams: false,
   fallbackModels: CODEBUDDY_FALLBACK_MODELS,
@@ -494,8 +502,10 @@ export const WORKBUDDY: BuddyProduct = {
     { match: 'minimax-', ua: WORKBUDDY_UA_CN },
   ],
   attributionName: 'WorkBuddy',
-  clientVersion: '5.5.2',
-  cliVersion: '5.5.2',
+  clientVersion: WORKBUDDY_FALLBACK_VERSION,
+  // ⚠️ 历史上这里误填成 `5.5.2`（= 桌面产品版本，`cliVersion` 的语义是
+  // `@genie/agent-cli` 的版本号）。两个产品共用同一条 CLI 取值链。
+  cliVersion: BUDDY_CLI_FALLBACK_VERSION,
   defaultCredentialRef: 'WORKBUDDY_ACCESS_TOKEN',
   appendSessionParams: true,
   pluginVersion: '5.5.2',
