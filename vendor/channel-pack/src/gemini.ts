@@ -63,34 +63,15 @@ import { DEFAULT_IMAGE_PIXEL_BUDGET } from './image-budget.js'
 // 端点
 // ---------------------------------------------------------------------------
 
-/** 主端点（`client.go` 的 `EndpointDaily`）。 */
-export const GEMINI_ENDPOINT_DAILY = 'https://daily-cloudcode-pa.googleapis.com'
-/** 沙箱端点（`client.go` 的 `EndpointSandbox`）。 */
-export const GEMINI_ENDPOINT_SANDBOX = 'https://daily-cloudcode-pa.sandbox.googleapis.com'
-/**
- * 生产端点（Antigravity 的 `APIEndpoint`）。
- *
- * ⚠️ 2026-11-01 新增：现役实现按**档位**选端点 ——
- * `paidTier.usesGcpTos === true`（Standard / Enterprise，走 GCP 条款的账号）打
- * `cloudcode-pa.googleapis.com`，消费者档仍打 daily。本仓此前只有 daily + daily 沙箱，
- * 所以**GCP 条款账号永远打不到自己该去的那个 host**。
- */
-export const GEMINI_ENDPOINT_PROD = 'https://cloudcode-pa.googleapis.com'
-/**
- * 端点轮换顺序。
- *
- * ⚠️ 用户 2026-10-03 澄清：**两端点的差异未获实验支持**（404 与 project 两类
- * 失败在两端点上行为完全一致）。换端点**零成本无害**，但**不能当 quota 的
- * 有效解法** —— 主救场手段是**换账号**。
- *
- * 顺序取 daily → prod → sandbox（与现役实现拉模型清单的尝试顺序一致）：消费者档
- * 第一枪就打对的 host，GCP 条款账号则在换端点时补上 prod。
- */
-export const GEMINI_ENDPOINTS: readonly string[] = [
+// ⚠️ 端点表搬到了零导入的 `gemini-endpoints.ts`（理由见该文件头）：那里的判据
+// 能被 `node --test` 直接钉住。这里 re-export，既有导入点全部不变。
+export {
   GEMINI_ENDPOINT_DAILY,
   GEMINI_ENDPOINT_PROD,
   GEMINI_ENDPOINT_SANDBOX,
-]
+  GEMINI_ENDPOINTS,
+  GEMINI_QUOTA_ENDPOINTS,
+} from './gemini-endpoints.js'
 
 /** 非流式推理路径。 */
 export const GEMINI_GENERATE_PATH = '/v1internal:generateContent'

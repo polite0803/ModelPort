@@ -28,9 +28,12 @@
  * `cloudaicompanionProject`（`loadCodeAssist` 的回报，实测恒为 `aicode-consumers`），
  * 缺失时退到 {@link GEMINI_DEFAULT_PROJECT}。
  *
- * ⚠️ 走 **sandbox** 端点而不是 daily：原版 `baseFor(path)` 把
- * `loadCodeAssistPath` / `retrieveQuotaPath` 两类路径固定路由到 sandbox，
- * 其余（含推理）才走轮换端点。忠实移植这个路由，不"顺手统一"。
+ * ⚠️ 端点**按 `GEMINI_QUOTA_ENDPOINTS` 轮换**（sandbox → daily → prod），不再
+ * 固定 sandbox。原版 `baseFor(path)` 把 `loadCodeAssistPath` / `retrieveQuotaPath`
+ * 固定路由到 sandbox，本仓照搬过；但 sandbox 是测试环境，对**没有沙箱授权**的
+ * 账号会在 uberproxy 层回 `403` + **HTML 拒绝页**，而同一 token 打 daily / prod
+ * 正常（2026-12-10 用户报障，见该常量的注释）。逐端点判定、失败续下一个：
+ * 免费档仍先打 sandbox，其余账号在一次拒绝后自动落到正确的 host。
  *
  * ## ⚠️ 这不是「积分余额」
  *
@@ -65,10 +68,16 @@
 
 import { roundCredits, type CreditBalance, type CreditPackage } from './credits.js'
 import {
+  GEMINI_QUOTA_ENDPOINTS,
+  describeQuotaFailures,
+  quotaEndpointHost,
+  quotaRejectionHint,
+  type QuotaAttemptFailure,
+} from './gemini-endpoints.js'
+import {
   GEMINI,
   GEMINI_CREDITS_TIMEOUT_MS,
   GEMINI_DEFAULT_PROJECT,
-  GEMINI_ENDPOINT_SANDBOX,
   GEMINI_LOAD_CODE_ASSIST_BODY,
   GEMINI_LOAD_CODE_ASSIST_PATH,
   GEMINI_QUOTA_CACHE_TTL_MS,
@@ -351,55 +360,62 @@ async function requestQuota(
   return tier === undefined ? quota : { ...quota, tier }
 }
 
-/** 配额本体（`retrieveUserQuotaSummary`）。 */
+/**
+ * 配额本体（`retrieveUserQuotaSummary`）。
+ *
+ * ⚠️ 按 {@link GEMINI_QUOTA_ENDPOINTS} **逐端点尝试**。sandbox 对没有沙箱授权的
+ * 账号回 `403` + HTML 拒绝页（见常量注释），一个 host 被拒不等于这条线查不到额度；
+ * `200` 但认不出桶也续下一个 —— 那是「这个 host 答的不是这份内容」，不是结论。
+ */
 async function requestQuotaSummary(
   credential: GeminiCredential,
   fetcher: typeof fetch,
   project: string,
 ): Promise<GeminiBalanceResult> {
-  let response: Response
-  try {
-    response = await fetcher(`${GEMINI_ENDPOINT_SANDBOX}${GEMINI_QUOTA_PATH}`, {
-      method: 'POST',
-      // ⚠️ 身份头与推理请求**完全一致**（含五个伪装头）；流式才刻意不带 Accept，
-      // 配额是普通 JSON 请求，`includeAccept` 保持默认 false 与抓包一致。
-      headers: geminiHeaders(credential),
-      // ⚠️ 必须带 `project`（见文件头注释）：空对象 `{}` 对第二个账号会 403。
-      body: JSON.stringify({ project }),
-      signal: AbortSignal.timeout(GEMINI_CREDITS_TIMEOUT_MS),
-    })
-  } catch (error) {
-    return { balance: null, error: `配额查询网络失败：${describe(error)}` }
-  }
-
-  const text = await response.text().catch(() => '')
-  if (!response.ok) {
-    return {
-      balance: null,
-      // ⚠️ 403 有两种成因，文案不能一概说"凭据已失效"：本账号缺 5 小时窗口时
-      // 上游对 `{}` 回 `SUBSCRIPTION_REQUIRED`，凭据其实是好的（用户报障形态）。
-      // 这里把上游的 `reason` 透出来，否则面板只会误导人去重新登录。
-      error: response.status === 401 || response.status === 403
-        ? `配额查询被拒（HTTP ${response.status}）${quotaRejectionHint(text)}`
-        : `配额查询失败（HTTP ${response.status}）：${text.slice(0, 200)}`,
+  const failures: QuotaAttemptFailure[] = []
+  for (const endpoint of GEMINI_QUOTA_ENDPOINTS) {
+    const host = quotaEndpointHost(endpoint)
+    let response: Response
+    try {
+      response = await fetcher(`${endpoint}${GEMINI_QUOTA_PATH}`, {
+        method: 'POST',
+        // ⚠️ 身份头与推理请求**完全一致**（含五个伪装头）；流式才刻意不带 Accept，
+        // 配额是普通 JSON 请求，`includeAccept` 保持默认 false 与抓包一致。
+        headers: geminiHeaders(credential),
+        // ⚠️ 必须带 `project`（见文件头注释）：空对象 `{}` 对第二个账号会 403。
+        body: JSON.stringify({ project }),
+        signal: AbortSignal.timeout(GEMINI_CREDITS_TIMEOUT_MS),
+      })
+    } catch (error) {
+      failures.push({ host, hint: `：${describe(error)}` })
+      continue
     }
-  }
 
-  let payload: unknown
-  try {
-    payload = JSON.parse(text)
-  } catch {
-    return { balance: null, error: `配额响应不是 JSON（HTTP ${response.status}）` }
-  }
+    const text = await response.text().catch(() => '')
+    if (!response.ok) {
+      failures.push({ host, status: response.status, hint: quotaRejectionHint(text) })
+      continue
+    }
 
-  const { fiveHour, weekly } = parseGeminiQuotaWindows(payload)
-  // ⚠️ 两个桶都没认出来 ⇒ `null`（真失败），**不伪造 100%**。
-  // 原版此时返回空 `Quota{}`；在插件侧空余额会被面板渲染成「0」，
-  // 那比「查询失败」更误导（用户会以为额度用光了）。
-  if (fiveHour === undefined && weekly === undefined) {
-    return { balance: null, error: '配额响应里没有 Gemini 配额桶' }
+    let payload: unknown
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      failures.push({ host, status: response.status, hint: '：配额响应不是 JSON' })
+      continue
+    }
+
+    const { fiveHour, weekly } = parseGeminiQuotaWindows(payload)
+    // ⚠️ 两个桶都没认出来 ⇒ 换下一个端点，**不伪造 100%**。
+    // 原版此时返回空 `Quota{}`；在插件侧空余额会被面板渲染成「0」，
+    // 那比「查询失败」更误导（用户会以为额度用光了）。
+    if (fiveHour === undefined && weekly === undefined) {
+      failures.push({ host, status: response.status, hint: '：配额响应里没有 Gemini 配额桶' })
+      continue
+    }
+    return { balance: toGeminiCreditBalance(fiveHour, weekly) }
   }
-  return { balance: toGeminiCreditBalance(fiveHour, weekly) }
+  return { balance: null, error: describeQuotaFailures(failures) }
 }
 
 /**
@@ -415,55 +431,30 @@ async function requestAccountTier(
   credential: GeminiCredential,
   fetcher: typeof fetch,
 ): Promise<GeminiAccountTier | undefined> {
-  const response = await fetcher(`${GEMINI_ENDPOINT_SANDBOX}${GEMINI_LOAD_CODE_ASSIST_PATH}`, {
-    method: 'POST',
-    headers: geminiHeaders(credential),
-    body: GEMINI_LOAD_CODE_ASSIST_BODY,
-    signal: AbortSignal.timeout(GEMINI_CREDITS_TIMEOUT_MS),
-  })
-  if (!response.ok) return undefined
-  const text = await response.text().catch(() => '')
-  if (text === '') return undefined
-  try {
-    return parseGeminiAccountTier(JSON.parse(text))
-  } catch {
-    return undefined
+  // ⚠️ 与配额同一套端点：sandbox 对无沙箱授权的账号回 403 + HTML（见常量注释），
+  // 固定打一个 host 会让「账号规格」那一行对这类账号永远缺席。
+  for (const endpoint of GEMINI_QUOTA_ENDPOINTS) {
+    try {
+      const response = await fetcher(`${endpoint}${GEMINI_LOAD_CODE_ASSIST_PATH}`, {
+        method: 'POST',
+        headers: geminiHeaders(credential),
+        body: GEMINI_LOAD_CODE_ASSIST_BODY,
+        signal: AbortSignal.timeout(GEMINI_CREDITS_TIMEOUT_MS),
+      })
+      if (!response.ok) continue
+      const text = await response.text().catch(() => '')
+      if (text === '') continue
+      const tier = parseGeminiAccountTier(JSON.parse(text))
+      if (tier !== undefined) return tier
+    } catch {
+      // 换下一个端点；全失败就返回 `undefined`（面板不渲染那一行，不是错误）。
+      continue
+    }
   }
+  return undefined
 }
 
 /** 错误 → 一行可读文案。 */
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * 从 403/401 的响应体里挖出一句能指向真因的话。
- *
- * 上游的错误体是 `{"error":{"status":"PERMISSION_DENIED","details":[{"reason":
- * "SUBSCRIPTION_REQUIRED",…}]}}`。凭据真失效时通常是 `UNAUTHENTICATED` /
- * `invalid_grant`；`SUBSCRIPTION_REQUIRED` 则完全是另一回事（账号形态差异，
- * 不是凭据问题）。挖不出就把正文前 160 字附上，别吞掉现场。
- */
-function quotaRejectionHint(text: string): string {
-  try {
-    const payload: unknown = JSON.parse(text)
-    if (typeof payload === 'object' && payload !== null) {
-      const error = (payload as Record<string, unknown>).error
-      if (typeof error === 'object' && error !== null) {
-        const record = error as Record<string, unknown>
-        const details = Array.isArray(record.details) ? record.details : []
-        const reason = details
-          .map((item) => (typeof item === 'object' && item !== null
-            ? (item as Record<string, unknown>).reason
-            : undefined))
-          .find((value): value is string => typeof value === 'string' && value !== '')
-        const message = typeof record.message === 'string' ? record.message : ''
-        if (reason !== undefined) return `（${reason}）：${message.slice(0, 160)}`
-        if (message !== '') return `：${message.slice(0, 160)}`
-      }
-    }
-  } catch {
-    // 非 JSON 就走下面的兜底。
-  }
-  return text === '' ? '' : `：${text.slice(0, 160)}`
 }
