@@ -27,6 +27,7 @@ import {
   LOOMY_REQUEST_TIMEOUT_MS,
   credentialExpiresAtMs,
   isLoomyExpired,
+  loomyBusinessHeaders,
   parseLoomyEnvelope,
   type LoomyCredential,
 } from './loomy.js'
@@ -375,7 +376,7 @@ export class LoomyAuth extends Service {
         `${this.product.apiBase}/points/records?pageNo=1&pageSize=1&recordType=all`,
         {
           method: 'GET',
-          headers: { Accept: 'application/json', token: credential.access_token },
+          headers: loomyBusinessHeaders(credential.access_token),
           signal: AbortSignal.timeout(LOOMY_REQUEST_TIMEOUT_MS),
         },
       )

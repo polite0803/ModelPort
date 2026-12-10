@@ -29,6 +29,24 @@
 /** 业务端点基址（推理 / 模型列表 / 积分 / 新手任务）。 */
 export const LOOMY_API_BASE = 'https://loomyad.xunfei.cn/api/v1'
 
+/**
+ * 工作区基址（账号、积分、模型会话）。
+ *
+ * ⚠️ **官方 2.0 的积分账本在这里，不在 `loomyad`**（2026-12-10 抓包实测）：
+ * 官方客户端读 `GET /api/workspace/auth/points-summary`，同账号在该账本里是
+ * 0 分，而旧域 `loomyad /api/v1/points/records` 仍回注册奖励 5000。
+ * 两者是**两套账**，渠道余额必须以官方客户端看到的为准。
+ */
+export const LOOMY_WORKSPACE_BASE = 'https://loomy.xunfei.cn/api/workspace'
+
+/**
+ * 官方桌面客户端版本（UA 与 `x-loomy-client` 的版本身份）。
+ *
+ * ⚠️ **单调下限**：低于它的值会让上游看到真实客户端不存在的组合。
+ * 可用 `MODELPORT_LOOMY_VERSION` 覆盖（排障 / 上游换代时钉住确定分支）。
+ */
+export const LOOMY_CLIENT_VERSION = '2.0.0'
+
 /** 讯飞账号（CAccount）基址。 */
 export const LOOMY_ACCOUNT_BASE = 'https://account.xfinfr.com'
 
@@ -97,6 +115,89 @@ export function parseLoomyEnvelope<T>(payload: unknown): LoomyEnvelope<T> {
     }
   }
   return { ok: true, code, message, data: record.data as T }
+}
+
+/**
+ * 解析工作区（`loomy.xunfei.cn/api/workspace`）的信封。
+ *
+ * ⚠️ **形状与业务域不同**：成功是 `{"success":true,"data":{…}}`，**没有 `code` 字段**；
+ * 失败是 `{"success":false,"code":"100002","error":"会话已失效"}`，
+ * 文案在 `error` 而不是 `desc`。沿用 {@link parseLoomyEnvelope} 会把每一次成功
+ * 都判成「业务错误 (缺少 code)」。
+ *
+ * 鉴权同样认 `Authorization: Bearer <session>`（2026-12-10 用假 token 实测：
+ * 无头 → `UNAUTHENTICATED`，带 Bearer → `100002 会话已失效`，说明 Bearer 被真的校验）。
+ */
+export function parseLoomyWorkspaceEnvelope<T>(payload: unknown): LoomyEnvelope<T> {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return { ok: false, code: '', message: '响应不是 JSON 对象', data: undefined }
+  }
+  const record = payload as Record<string, unknown>
+  const code = typeof record.code === 'string' ? record.code : ''
+  const message = typeof record.error === 'string' && record.error.length > 0
+    ? record.error
+    : (typeof record.message === 'string' ? record.message : '')
+  if (record.success !== true) {
+    return {
+      ok: false,
+      code,
+      message: message.length > 0 ? message : `工作区请求失败 ${code || '(缺少 code)'}`,
+      data: undefined,
+    }
+  }
+  return { ok: true, code: LOOMY_OK_CODE, message, data: record.data as T }
+}
+
+/** 工作区域积分快照（字段名与官方 2.0 响应一致）。 */
+export interface LoomyWorkspaceCreditSnapshot {
+  /** 永久积分（`permanentBalance`）。 */
+  permanent: number
+  /** 每日赠送池余额（`dailyBalance`）。 */
+  daily: number
+  /** 可用总分（`currentBalance`）。 */
+  total: number
+  /** 每日额度上限（`dailyQuota`，可为 0）。 */
+  dailyQuota?: number
+  /** 今日已消耗（`dailyConsumed`）。 */
+  dailyConsumed?: number
+  /** 额度所属业务日（`dailyCycleDate`）。 */
+  dailyCycleDate?: string
+}
+
+/** 把任意值读成有限数字；非法返回 undefined（不编造 0）。 */
+function readFinite(value: unknown): number | undefined {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+/**
+ * 从工作区域积分响应里读出两个池。
+ *
+ * 真实样本（2026-12-10 抓包，官方 2.0）：
+ * ```
+ * {"success":true,"data":{"alreadyProcessed":true,"currentBalance":0,
+ *  "permanentBalance":0,"dailyBalance":0,"dailyQuota":0,"dailyConsumed":0,
+ *  "dailyCycleDate":"2026-12-10","registerReward":0}}
+ * ```
+ * 两个总量字段都缺时返回 `null`（形状不对），**绝不**把「读不到」写成 0。
+ */
+export function readLoomyWorkspaceCredit(data: unknown): LoomyWorkspaceCreditSnapshot | null {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
+  const record = data as Record<string, unknown>
+  const permanent = readFinite(record.permanentBalance)
+  const daily = readFinite(record.dailyBalance)
+  const total = readFinite(record.currentBalance)
+  if (permanent === undefined && total === undefined) return null
+  const permanentValue = permanent ?? 0
+  const dailyValue = daily ?? 0
+  return {
+    permanent: permanentValue,
+    daily: dailyValue,
+    total: total ?? (permanentValue + dailyValue),
+    dailyQuota: readFinite(record.dailyQuota),
+    dailyConsumed: readFinite(record.dailyConsumed),
+    dailyCycleDate: typeof record.dailyCycleDate === 'string' ? record.dailyCycleDate : undefined,
+  }
 }
 
 /**
@@ -201,13 +302,57 @@ export function isLoomyRefreshable(_credential: LoomyCredential): boolean {
 }
 
 /**
+ * 官方客户端的身份头。
+ *
+ * 2026-12-10 抓包实测（Loomy 2.0.0，全部 xunfei/xfinfr 请求逐字一致）：
+ * - UA：`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
+ *   (KHTML, like Gecko) Loomy/2.0.0 Chrome/144.0.7559.236 Electron/40.8.2 Safari/537.36`
+ * - `x-loomy-client: loomy-desktop/2.0.0`
+ *
+ * 这两个头缺一不可：只发 token 等于用「没有身份的裸 HTTP 客户端」访问，
+ * 与官方客户端形态不同（这正是用户怀疑 UA 的那条线索）。
+ */
+export function loomyUserAgent(version: string = LOOMY_CLIENT_VERSION): string {
+  const raw = process.env.MODELPORT_LOOMY_VERSION
+  const resolved = typeof raw === 'string' && /^\d+\.\d+\.\d+$/.test(raw.trim())
+    ? raw.trim()
+    : version
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 `
+    + `(KHTML, like Gecko) Loomy/${resolved} Chrome/144.0.7559.236 Electron/40.8.2 Safari/537.36`
+}
+
+/** 官方客户端身份头（UA + `x-loomy-client`），所有域共用。 */
+export function loomyIdentityHeaders(version: string = LOOMY_CLIENT_VERSION): Record<string, string> {
+  const ua = loomyUserAgent(version)
+  // 与 UA 里的版本保持同一段，绝不各写一份。
+  const match = /Loomy\/(\d+\.\d+\.\d+)/.exec(ua)
+  return {
+    'User-Agent': ua,
+    'x-loomy-client': `loomy-desktop/${match?.[1] ?? version}`,
+  }
+}
+
+/**
  * 业务端点请求头（`/models`、`/points/*`、`/onboarding/*`）。
  *
  * ⚠️ 这些端点**只认小写 `token` 头**，带 `Authorization: Bearer` 会被判
  * 「缺少 token」。故这里刻意不加 Authorization。
  */
 export function loomyBusinessHeaders(token: string): Record<string, string> {
-  return { Accept: 'application/json', token }
+  return { Accept: 'application/json', token, ...loomyIdentityHeaders() }
+}
+
+/**
+ * 工作区端点请求头（`/auth/points-summary`、`/points/first-login`）。
+ *
+ * ⚠️ 工作区**认 `Authorization: Bearer`、不认小写 `token`**（与业务域相反）。
+ */
+export function loomyWorkspaceHeaders(token: string): Record<string, string> {
+  return {
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+    ...loomyIdentityHeaders(),
+  }
 }
 
 /**
@@ -224,5 +369,6 @@ export function loomyChatHeaders(token: string): Record<string, string> {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
     token,
+    ...loomyIdentityHeaders(),
   }
 }

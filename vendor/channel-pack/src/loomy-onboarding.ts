@@ -25,6 +25,7 @@
 import {
   LOOMY_AUTH_ERROR_CODE,
   LOOMY_REQUEST_TIMEOUT_MS,
+  loomyBusinessHeaders,
   parseLoomyEnvelope,
   type LoomyCredential,
 } from './loomy.js'
@@ -110,7 +111,7 @@ async function requestLoomy<T>(
   init: { method: string; body?: unknown },
   fetcher: typeof fetch,
 ): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json', token: credential.access_token }
+  const headers: Record<string, string> = loomyBusinessHeaders(credential.access_token)
   let payload: string | undefined
   if (init.body !== undefined) {
     headers['Content-Type'] = 'application/json'

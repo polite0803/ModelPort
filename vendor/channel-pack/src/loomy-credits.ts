@@ -1,6 +1,15 @@
 /**
  * Loomy 积分：余额查询（只读）与每日额度签到。
  *
+ * ## 账本以工作区域为准（2026-12-10 抓包修正）
+ *
+ * 官方 2.0 客户端读的是 `https://loomy.xunfei.cn/api/workspace/auth/points-summary`
+ * （Bearer session），同一账号在该账本里是 **0**；而 `loomyad /api/v1/points/records`
+ * 仍回注册奖励 **5000**。两套账并存，面板必须跟官方客户端一致，故余额改读工作区域。
+ *
+ * 字段也随之改名：`permanentBalance` / `dailyBalance` / `currentBalance`
+ * （业务域是 `balance` / `dailyBalance` / `availableBalance`）。
+ *
  * ## 两个积分池（用户补充确认的机制）
  *
  * Loomy 的积分**分成两个池、分开计算**：
@@ -29,10 +38,10 @@
  *
  * ## 读与写严格分离
  *
- * | 动作 | 端点 | 性质 |
- * |---|---|---|
- * | 查余额 | `GET /points/records` | **只读**，无副作用 |
- * | 一键签到 | `POST /points/first-login` | 写，幂等 |
+ * | 动作 | 端点 | 域 | 性质 |
+ * |---|---|---|---|
+ * | 查余额 | `GET /auth/points-summary` | 工作区域 | **只读**，无副作用 |
+ * | 一键签到 | `POST /points/first-login` | 业务域（暂） | 写，幂等 |
  *
  * 这样「打开面板」不会悄悄触发签到。
  */
@@ -41,7 +50,12 @@ import type { ClaimOutcome, CreditBalance, CreditPackage } from './credits.js'
 import {
   LOOMY_AUTH_ERROR_CODE,
   LOOMY_REQUEST_TIMEOUT_MS,
+  LOOMY_WORKSPACE_BASE,
+  loomyBusinessHeaders,
+  loomyWorkspaceHeaders,
   parseLoomyEnvelope,
+  parseLoomyWorkspaceEnvelope,
+  readLoomyWorkspaceCredit,
   type LoomyCredential,
 } from './loomy.js'
 import type { LoomyProduct } from './loomy-product.js'
@@ -51,29 +65,36 @@ export const LOOMY_DAILY_QUOTA_DESCRIPTION = '每日赠送额度（消耗后不�
 
 /** 两个积分池的明细。 */
 export interface LoomyCreditDetail {
-  /** 永久积分（`balance`）。 */
+  /** 永久积分（工作区域 `permanentBalance`）。 */
   permanent: number
   /** 每日赠送池余额（`dailyBalance`）。 */
   daily: number
-  /** 永久 + 每日（`availableBalance`）。 */
+  /** 可用总分（工作区域 `currentBalance`）。 */
   total: number
-  /** 每日额度上限 —— **仅签到后可得**（`first-login` 专有字段）。 */
+  /** 每日额度上限（`dailyQuota`）。 */
   dailyQuota?: number
-  /** 今日已消耗 —— 仅签到后可得。 */
+  /** 今日已消耗（`dailyConsumed`）。 */
   dailyConsumed?: number
-  /** 每日额度所属业务日（`YYYY-MM-DD`）—— 仅签到后可得。 */
+  /** 每日额度所属业务日（`YYYY-MM-DD`）。 */
   dailyCycleDate?: string
 }
 
-/** 发一次业务请求并拆信封；失败返回结构化错误（余额查询不抛错）。 */
+/** 请求落到哪个域：业务域（`loomyad`）还是工作区域（`loomy.xunfei.cn`）。 */
+type LoomyScope = 'business' | 'workspace'
+
+/** 发一次请求并拆信封；失败返回结构化错误（余额查询不抛错）。 */
 async function tryRequestLoomy<T>(
   credential: LoomyCredential,
   product: LoomyProduct,
   path: string,
   init: { method: string; body?: unknown },
   fetcher: typeof fetch,
+  scope: LoomyScope = 'business',
 ): Promise<{ ok: true; data: T } | { ok: false; code: string; message: string }> {
-  const headers: Record<string, string> = { Accept: 'application/json', token: credential.access_token }
+  const base = scope === 'workspace' ? LOOMY_WORKSPACE_BASE : product.apiBase
+  const headers: Record<string, string> = scope === 'workspace'
+    ? loomyWorkspaceHeaders(credential.access_token)
+    : loomyBusinessHeaders(credential.access_token)
   let payload: string | undefined
   if (init.body !== undefined) {
     headers['Content-Type'] = 'application/json'
@@ -82,7 +103,7 @@ async function tryRequestLoomy<T>(
 
   let response: Response
   try {
-    response = await fetcher(`${product.apiBase}${path}`, {
+    response = await fetcher(`${base}${path}`, {
       method: init.method,
       headers,
       ...payload === undefined ? {} : { body: payload },
@@ -99,7 +120,9 @@ async function tryRequestLoomy<T>(
     return { ok: false, code: `HTTP_${response.status}`, message: `响应不是 JSON（HTTP ${response.status}）` }
   }
 
-  const envelope = parseLoomyEnvelope<T>(parsed)
+  const envelope = scope === 'workspace'
+    ? parseLoomyWorkspaceEnvelope<T>(parsed)
+    : parseLoomyEnvelope<T>(parsed)
   if (!envelope.ok) {
     return { ok: false, code: envelope.code, message: envelope.message }
   }
@@ -115,7 +138,12 @@ function readNumber(value: unknown): number | undefined {
 /**
  * 查询两个积分池的明细（**只读**）。
  *
- * ⚠️ 用 `points/records` 而不是 `first-login`：后者是**写**端点，
+ * ⚠️ **读工作区域而不是 `loomyad`**（2026-12-10 抓包修正）：官方 2.0 客户端
+ * 只认 `GET /api/workspace/auth/points-summary`，同一账号在那边是 0 分；
+ * 旧域 `loomyad /points/records` 仍回注册奖励 5000 —— 两套账。
+ * 渠道余额若继续读旧域，面板就会显示官方早已不存在的数字。
+ *
+ * ⚠️ 用 `points-summary` 而不是 `points/first-login`：后者是**写**端点，
  * 在「打开面板」这种高频路径上调用会意外触发签到。
  *
  * @returns 查不到（凭据失效 / 响应异常）时返回 `null`，与「余额为 0」严格区分。
@@ -126,29 +154,12 @@ export async function fetchLoomyCreditDetail(
   fetcher: typeof fetch = fetch,
 ): Promise<LoomyCreditDetail | null> {
   const result = await tryRequestLoomy<Record<string, unknown>>(
-    credential, product,
-    '/points/records?pageNo=1&pageSize=1&recordType=all',
-    { method: 'GET' }, fetcher,
+    credential, product, '/auth/points-summary', { method: 'GET' }, fetcher, 'workspace',
   )
   if (!result.ok) return null
 
-  const permanent = readNumber(result.data?.balance)
-  const daily = readNumber(result.data?.dailyBalance)
-  const available = readNumber(result.data?.availableBalance)
-  // `balance` 是核心字段：没有它就说明响应形状不对，不编造数字。
-  if (permanent === undefined) return null
-
-  const total = available ?? (permanent + (daily ?? 0))
-  return {
-    permanent,
-    daily: daily ?? 0,
-    total,
-    dailyQuota: readNumber(result.data?.dailyQuota),
-    dailyConsumed: readNumber(result.data?.dailyConsumed),
-    dailyCycleDate: typeof result.data?.dailyCycleDate === 'string'
-      ? result.data.dailyCycleDate
-      : undefined,
-  }
+  // 字段名与业务域不同：`permanentBalance` / `currentBalance`（非 `balance` / `availableBalance`）。
+  return readLoomyWorkspaceCredit(result.data)
 }
 
 /** 构造一个资源包条目（两池各一个）。 */
@@ -170,7 +181,7 @@ function makePackage(name: string, remaining: number): CreditPackage {
  * 查询积分余额（映射成既有的 `CreditBalance` 形状，供 Channel Pack 账号卡片渲染）。
  *
  * ⚠️ **两个池各作一个 package**，让用户看出「永久」与「每日」是分开计算的
- * （用户明确要求的展示方式）。`total` 用 `availableBalance`（两者之和）。
+ * （用户明确要求的展示方式）。`total` 用工作区域的 `currentBalance`。
  *
  * @returns 查不到时返回 `null`（卡片显示原因，**不是** 0）。
  */
@@ -194,6 +205,11 @@ export async function fetchLoomyCreditBalance(
 
 /**
  * 一键签到：触发每日赠送额度。
+ *
+ * ⚠️ **暂走业务域**：官方 2.0 的 `POST /api/workspace/points/first-login` 在首次
+ * 调用后会带 `x-loomy-device-token` / `x-loomy-risk-authorized` 风控头
+ * （2026-12-10 抓包），未验证「没有这些头是否仍会被受理」之前不把**写**操作迁过去。
+ * 余额已改读工作区域，故这里的签到结果只作提示，不参与路由。
  *
  * ⚠️ **语义是「触发每日额度重置」，不是「+5000 积分」**：
  * `dailyBalance = dailyQuota - dailyConsumed`，消耗后不回补。
