@@ -350,11 +350,16 @@ function buildGenerationConfig(
   temperature: number | undefined,
 ): Record<string, unknown> {
   const config: Record<string, unknown> = { maxOutputTokens: maxTokens ?? 64_000 }
-  // ⚠️ `includeThoughts` **恒 true**（「关闭思考」是假关：关掉照样思考照样计费）。
-  const thinkingConfig: Record<string, unknown> = { includeThoughts: spec.includeThoughts }
-  // ⚠️ tiered 档**只带 includeThoughts**，不发 thinkingBudget（预算交给上游自适应）。
-  if (spec.thinkingBudget >= 0) thinkingConfig.thinkingBudget = spec.thinkingBudget
-  config.thinkingConfig = thinkingConfig
+  // ⚠️ 只有档位族（Gemini 系）才发 `thinkingConfig`。Antigravity 准入表里同时有
+  // Claude / GPT-OSS 这类裸族，它们不认这个字段 —— 多发一个键就是白 400
+  // （`spec.thinking` 由目录里该族是否列了档位条目决定）。
+  if (spec.thinking) {
+    // ⚠️ `includeThoughts` **恒 true**（「关闭思考」是假关：关掉照样思考照样计费）。
+    const thinkingConfig: Record<string, unknown> = { includeThoughts: spec.includeThoughts }
+    // ⚠️ tiered 档**只带 includeThoughts**，不发 thinkingBudget（预算交给上游自适应）。
+    if (spec.thinkingBudget >= 0) thinkingConfig.thinkingBudget = spec.thinkingBudget
+    config.thinkingConfig = thinkingConfig
+  }
   if (temperature !== undefined) config.temperature = temperature
   return config
 }

@@ -141,17 +141,24 @@ export function collapseGeminiTiers(
   } = {},
 ): GeminiCatalogEntry[] {
   const supportsImageFor = options.supportsImage ?? (() => false)
-  const groups = new Map<string, { tiers: string[]; sample: GeminiRemoteModel }>()
+  const groups = new Map<string, { tiers: string[]; sample: GeminiRemoteModel; maxOutputTokens?: number }>()
 
   for (const model of remote) {
     const family = geminiModelFamily(model.id, tiers)
     const tier = model.id === family ? undefined : model.id.slice(family.length + 1)
     const hit = groups.get(family)
     if (hit === undefined) {
-      groups.set(family, { tiers: tier === undefined ? [] : [tier], sample: model })
+      groups.set(family, {
+        tiers: tier === undefined ? [] : [tier],
+        sample: model,
+        ...model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens },
+      })
       continue
     }
     if (tier !== undefined && !hit.tiers.includes(tier)) hit.tiers.push(tier)
+    // 输出上限取同族里**最大**的那个：上游有时只在部分档位报这个数，取第一条会把
+    // 「有值」变成「未知」（`maxTokens: 0` ⇒ 宿主不下发 defaultMaxTokens）。
+    if ((model.maxOutputTokens ?? 0) > (hit.maxOutputTokens ?? 0)) hit.maxOutputTokens = model.maxOutputTokens
     // 窗口取同族里**最大**的那个：同族各档位上游本是同一个数，取最大值只在上游真的
     // 给出不同值时才会放宽，不会因为返回顺序而忽大忽小。
     if ((model.contextWindow ?? 0) > (hit.sample.contextWindow ?? 0)) hit.sample = model
@@ -165,7 +172,7 @@ export function collapseGeminiTiers(
       id: family,
       name: group.sample.displayName,
       contextWindow: group.sample.contextWindow ?? options.defaultContextWindow ?? 0,
-      maxTokens: group.sample.maxOutputTokens ?? 0,
+      maxTokens: group.maxOutputTokens ?? 0,
       supportsImage: supportsImageFor(family),
       // ⚠️ 只有上游**列出了带档位的条目**时才声明 efforts：裸 id 一条时给 `undefined`，
       // 空数组会让面板出现一个点不开的空下拉框（与 `geminiReasoningInfo` 同口径）。
@@ -188,4 +195,23 @@ export function collapseGeminiTiers(
  */
 export function geminiCatalogFamilies(entries: readonly GeminiCatalogEntry[]): Set<string> {
   return new Set(entries.map((entry) => entry.id))
+}
+
+/**
+ * 目录里**带档位**的族名集合 —— `geminiModelSpec` 拼不拼 `-<tier>` 的判据。
+ *
+ * 上游 `fetchAvailableModels` 同时列出两类条目：Gemini 系按档位拆成独立 id
+ * （`…-low/-medium/-high/-tiered`，请求必须带后缀），Claude / GPT-OSS 等族只有
+ * 一个裸 id（请求必须原样）。`effortOptions` 正是「这个族有没有档位」的现成事实
+ * （见 {@link collapseGeminiTiers}），故这里不再猜。
+ *
+ * 静态兜底表的条目也带 `effortOptions`，所以这条判据对「拉不到远端目录」的
+ * 情形容错不变：仍然给 `gemini-3.8-flash` 拼后缀。
+ */
+export function geminiCatalogTieredFamilies(entries: readonly GeminiCatalogEntry[]): Set<string> {
+  return new Set(
+    entries
+      .filter((entry) => entry.effortOptions !== undefined && entry.effortOptions.length > 0)
+      .map((entry) => entry.id),
+  )
 }

@@ -76,6 +76,15 @@ test('model names are namespaced by the channel id', () => {
   assert.equal(getChannelDefinition('nope'), undefined)
 })
 
+test('反重力渠道沿用 gemini id，只把卡片名换成产品名', () => {
+  // 上游把个人版迁到 Antigravity 套件后，用户认知里这条线就是「反重力」；
+  // id 同时是账号、凭据 ref 与模型命名空间（`gemini/<model>`）的主键，不能跟着改名。
+  const channel = getChannelDefinition('gemini')
+  assert.equal(channel?.name, '反重力 (Antigravity)')
+  assert.equal(channel?.vendor, 'Google')
+  assert.match(channel?.description ?? '', /准入表/)
+})
+
 test('渠道 tools 硬上限：cline 必须声明 maxTools=128（用户报障 2026-10-30）', () => {
   // cline 上游走 Vercel AI Gateway，超限 400（且以 HTTP 200 的 SSE 流内错误帧浮现，
   // 换家循环拦不到）—— auto 选候选时前置跳过依赖这个声明，漏了就会复发。

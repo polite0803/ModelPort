@@ -269,7 +269,11 @@ export interface GeminiProduct {
 
 export const GEMINI: GeminiProduct = {
   id: 'gemini',
-  displayName: 'Gemini Code Assist',
+  // 上游已把个人版迁到 Antigravity 套件（`lane_retired` 的报文原话），本线路实际
+  // 复刻的就是 Antigravity 的客户端身份与后端，故显示名跟着用户认知走。
+  // ⚠️ `id` 保持 `gemini`：它同时是已存账号、凭据 ref 与模型命名空间
+  // （`gemini/<model>`）的主键，改 id 会把历史数据全部变成孤儿。
+  displayName: '反重力 (Antigravity)',
   defaultCredentialRef: 'GEMINI_ACCESS_TOKEN',
   imagePixelBudget: DEFAULT_IMAGE_PIXEL_BUDGET,
   maxOutputTokens: 64_000,
@@ -480,7 +484,8 @@ export interface GeminiModelEntry {
 }
 
 /**
- * 静态模型表（用户拍板：**静态表**，不拉远端目录）。
+ * **兜底**模型表：远端准入表拉不到时才用它（正常路径见
+ * `gemini-adapter.ts::refreshCatalog`）。
  *
  * 暴露 1 条：主模型带 4 档 efforts。
  * ⚠️ **不暴露 4 个带后缀的模型名** —— 档位走 efforts 下拉框。
@@ -521,10 +526,17 @@ export function geminiThinkingBudget(tier: GeminiTier): number {
 
 /** 一次请求的模型规格。 */
 export interface GeminiModelSpec {
-  /** 真正发给上游的模型名（带档位后缀）。 */
+  /** 真正发给上游的模型名（档位族带后缀，裸族原样）。 */
   readonly upstream: string
   readonly tier: GeminiTier
   readonly thinkingBudget: number
+  /**
+   * 是否允许发 `thinkingConfig`。
+   *
+   * 档位族（Gemini 系）恒 true；目录里只有裸 id 的族（如 Antigravity 同时暴露的
+   * Claude 系）为 false —— 那条上游不认识这个字段，发过去是白 400。
+   */
+  readonly thinking: boolean
   /** **恒 true**（「关闭思考」是假关，见文件头）。 */
   readonly includeThoughts: true
 }
@@ -549,7 +561,9 @@ export function geminiCanonicalModelId(modelId: string): string {
 /**
  * 由「模型 id + 用户选的档位」得出上游模型规格。
  *
- * ⚠️ 模型名必须带档位后缀 —— 它是上游的准入钥匙（见文件头实测）。
+ * ⚠️ **档位族**的模型名必须带档位后缀 —— 它是上游的准入钥匙（见文件头实测）。
+ * 目录里只有裸 id 的族（没有 `low/medium/high/tiered` 条目）则原样发送，
+ * 判据由调用方以 `tieredFamilies` 传入，见 `gemini-models.ts::geminiCatalogTieredFamilies`。
  *
  * ⚠️ **`modelId` 严格校验**：曾经「任何 id 都放行」是有意的宽容（网关实测
  * `gemini/gemini-9.9-fake`、`gemini/totally-bogus` 均 200 并正常作答 —— 名字根本没参与
@@ -567,6 +581,14 @@ export function geminiModelSpec(
   modelId: string,
   effort?: string,
   allowedFamilies?: ReadonlySet<string>,
+  /**
+   * 目录里**真的列出了档位条目**的族名。缺省 = 所有族都按档位族处理（旧行为）。
+   *
+   * ⚠️ 不能对新目录统一拼后缀：Antigravity 的准入表同时列出 Gemini 系（带
+   * `-low/-medium/-high/-tiered`）与只有裸 id 的族（Claude / GPT-OSS 等）。
+   * 给裸族拼 `-medium` 会拿到上游 404，而 404 在旧实现里会白跑一轮换端点换号。
+   */
+  tieredFamilies?: ReadonlySet<string>,
 ): GeminiModelSpec {
   const family = geminiCanonicalModelId(modelId)
   const permitted = allowedFamilies ?? new Set(geminiFallbackEntries().map((entry) => entry.id))
@@ -579,11 +601,13 @@ export function geminiModelSpec(
       { status: 404 },
     )
   }
+  const tiered = tieredFamilies === undefined || tieredFamilies.has(family)
   const tier = geminiEffortToTier(effort)
   return {
-    upstream: `${family}-${tier}`,
+    upstream: tiered ? `${family}-${tier}` : family,
     tier,
-    thinkingBudget: geminiThinkingBudget(tier),
+    thinkingBudget: tiered ? geminiThinkingBudget(tier) : GEMINI_BUDGET_TIERED,
+    thinking: tiered,
     includeThoughts: true,
   }
 }

@@ -44,6 +44,7 @@ import { registerAdapterIdempotent } from './llm-register-compat.js'
 import { reportLedgerAccount } from './token-ledger.js'
 import {
   GEMINI,
+  GEMINI_DEFAULT_PROJECT,
   GEMINI_ENDPOINTS,
   GEMINI_IDLE_TIMEOUT_MS,
   GEMINI_MAX_IMAGE_BYTES_INLINE,
@@ -67,6 +68,7 @@ import {
 import {
   collapseGeminiTiers,
   geminiCatalogFamilies,
+  geminiCatalogTieredFamilies,
   parseGeminiAvailableModels,
 } from './gemini-models.js'
 import { consumeGeminiSse, translateGeminiRequest } from './gemini-messages.js'
@@ -278,6 +280,10 @@ export class GeminiAdapter extends LlmAdapter {
   private catalog?: { at: number; entries: readonly GeminiModelEntry[] }
   /** 共用的在途刷新：并发目录请求只打一次上游。 */
   private catalogRefresh?: Promise<void>
+  /** 最近一次拉取失败的可读原因（成功后清空；只用于诊断与日志）。 */
+  private catalogFailure?: string
+  /** 失败日志节流：面板每次打开都会重试，同一条原因不该刷屏。 */
+  private catalogFailureLoggedAt = 0
 
   constructor(private readonly options: GeminiAdapterOptions) {
     super()
@@ -315,15 +321,43 @@ export class GeminiAdapter extends LlmAdapter {
     return geminiCatalogFamilies(this.loadModels())
   }
 
+  /** 目录里真的列了档位条目的族名 —— 决定发给上游的名字带不带 `-<tier>`。 */
+  private catalogTieredFamilies(): Set<string> {
+    return geminiCatalogTieredFamilies(this.loadModels())
+  }
+
+  /**
+   * 当前目录的真实来源。
+   *
+   * `static-fallback` 表示面板上那份列表是内置的那一行，**不是**这个账号的准入表；
+   * 宿主据此提醒「目录可能不适用本账号」，而不是把兜底当成正常刷新结果。
+   * 与 `channel-pack-rpc.ts` 的 `catalogSource?()` 契约同形。
+   */
+  catalogSource(): 'upstream' | 'static-fallback' {
+    return this.catalog !== undefined && this.catalog.entries.length > 0
+      ? 'upstream'
+      : 'static-fallback'
+  }
+
+  /** 记下失败原因；日志按分钟节流（目录在失败时会随每次页面打开重试）。 */
+  private recordCatalogFailure(reason: string): void {
+    this.catalogFailure = reason
+    const now = Date.now()
+    if (now - this.catalogFailureLoggedAt < 60_000) return
+    this.catalogFailureLoggedAt = now
+    this.options.logger?.warn(`[channel-pack] 反重力模型目录拉取失败，暂用内置兜底表：${reason}`)
+  }
+
   /**
    * 拉上游准入表并刷新缓存（TTL 内直接返回）。
    *
    * ⚠️ 失败**不抛**：目录是优化，拉不到就用上一份/静态表，不能让一次目录故障把对话
-   * 路径打断。原因只进日志（`EMPTY_RESPONSE` / HTTP 状态原样带上）。
+   * 路径打断。但**必须留下原因**：此前整段失败被吞掉，用户只看到静态一行，既不知道
+   * 是没账号、没出口、还是上游形状变了（2026-12 用户报障的直接成因）。
    */
-  async refreshCatalog(signal?: AbortSignal): Promise<void> {
+  async refreshCatalog(signal?: AbortSignal, force = false): Promise<void> {
     const now = Date.now()
-    if (this.catalog !== undefined && now - this.catalog.at < GEMINI_CATALOG_TTL_MS) return
+    if (!force && this.catalog !== undefined && now - this.catalog.at < GEMINI_CATALOG_TTL_MS) return
     if (this.catalogRefresh === undefined) {
       this.catalogRefresh = (async () => {
         // 长跑的会话也要跟上更新站 bump 的版本号：取目录（≤5 分钟一次）时顺手续一次身份。
@@ -332,10 +366,32 @@ export class GeminiAdapter extends LlmAdapter {
         // 「判 TTL → 取 → 发布」的胶水只住在一个地方（`index.ts`）。
         await this.options.refreshHubRelease?.().catch(() => undefined)
         const credential = await this.options.resolveCredential().catch(() => undefined)
-        if (credential === undefined || credential.access_token === '') return
-        const probe = await resolveGeminiProject({ credential, cache: this.options.projectCache })
-        const project = probe.project
-        const body = project === '' ? '{}' : marshalAlphabetical({ project })
+        if (credential === undefined || credential.access_token === '') {
+          this.recordCatalogFailure('没有可用的账号凭据（先在渠道里登录一个账号）')
+          return
+        }
+        // ⚠️ 项目号探测**必须走同一条出口**。`resolveGeminiProject` 缺省会退到
+        // 全局 `fetch`，而这条线常在代理下发请求 —— 代理开启时全局 fetch 连不上
+        // Google，探测失败 ⇒ project 为空 ⇒ 目录请求体变成 `{}` ⇒ 上游按空作用域
+        // 回答，最终静默退回静态一行。
+        let project = ''
+        try {
+          const probe = await resolveGeminiProject({
+            credential,
+            cache: this.options.projectCache,
+            ...this.options.projectFetcher === undefined
+              ? {}
+              : { fetcher: this.options.projectFetcher },
+          })
+          project = probe.project
+        } catch {
+          project = ''
+        }
+        // 探测失败 ≠ 目录不能用：`fetchAvailableModels` 的 project 只是作用域提示，
+        // 免费档的兜底串正是上游历次抓包里那个值。这里不因此把整次刷新放弃。
+        if (project === '') project = GEMINI_DEFAULT_PROJECT
+        const body = marshalAlphabetical({ project })
+        let lastReason = ''
         for (const endpoint of GEMINI_ENDPOINTS) {
           try {
             const response = await (this.options.fetchImpl ?? fetch)(
@@ -347,9 +403,16 @@ export class GeminiAdapter extends LlmAdapter {
                 ...(signal === undefined ? {} : { signal }),
               },
             )
-            if (!response.ok) continue
+            if (!response.ok) {
+              const text = await response.text().catch(() => '')
+              lastReason = `${endpoint} HTTP ${response.status}${text === '' ? '' : ` — ${text.slice(0, 300)}`}`
+              continue
+            }
             const text = await response.text().catch(() => '')
-            if (text === '') continue
+            if (text === '') {
+              lastReason = `${endpoint} 返回空响应`
+              continue
+            }
             const entries = collapseGeminiTiers(
               parseGeminiAvailableModels(JSON.parse(text) as unknown),
               GEMINI_EFFORT_IDS,
@@ -361,12 +424,19 @@ export class GeminiAdapter extends LlmAdapter {
               },
             )
             // 空目录不覆盖已有缓存（见 loadModels 的注释）。
-            if (entries.length > 0) this.catalog = { at: Date.now(), entries }
+            if (entries.length === 0) {
+              lastReason = `${endpoint} 返回的准入表为空或形状不认识`
+              continue
+            }
+            this.catalog = { at: Date.now(), entries }
+            this.catalogFailure = undefined
             return
-          } catch {
+          } catch (error) {
             // 换下一个端点再试一次；三个都失败就保留旧目录。
+            lastReason = `${endpoint} ${error instanceof Error ? error.message : String(error)}`
           }
         }
+        this.recordCatalogFailure(lastReason === '' ? '三个端点都没有给出目录' : lastReason)
       })().finally(() => {
         this.catalogRefresh = undefined
       })
@@ -571,10 +641,12 @@ export class GeminiAdapter extends LlmAdapter {
     // ⚠️ 限流标记 / `account.test` 探测链路传来的是**带档位的名字**
     // （写标记用请求原始 id），先归一化再查表 —— 否则「测一下被限流的
     // 档位」会被误拒（探测功能回归）。
-    const entry = this.loadModels().find((item) => item.id === geminiCanonicalModelId(options.model))
+    const catalog = this.loadModels()
+    const entry = catalog.find((item) => item.id === geminiCanonicalModelId(options.model))
     if (entry === undefined) {
+      const available = catalog.map((item) => item.id).join('、')
       throw new LlmError(
-        `gemini: 模型 "${options.model}" 不在本 provider 目录中（仅支持 ${GEMINI_UPSTREAM_FLASH}）`,
+        `gemini: 模型 "${options.model}" 不在本 provider 目录中（本账号可用：${available === '' ? GEMINI_UPSTREAM_FLASH : available}）`,
         'INVALID_REQUEST',
         // 模型名写错是确定性失败：带上 404，网关才不会把它当 502 让客户端白重试。
         { status: 404 },
@@ -600,7 +672,9 @@ export class GeminiAdapter extends LlmAdapter {
       && declared?.efforts.some((item) => String(item.id) === requested) === true
       ? requested
       : undefined
-    const spec = geminiModelSpec(options.model, effort, this.catalogFamilies())
+    // 准入表与「哪些族带档位」必须来自同一份目录：前者决定放行，后者决定拼不拼
+    // `-<tier>`（裸族拼后缀会被上游 404）。
+    const spec = geminiModelSpec(options.model, effort, this.catalogFamilies(), this.catalogTieredFamilies())
 
     const images = await this.collectInlineImages(options.messages, entry, options.model)
 

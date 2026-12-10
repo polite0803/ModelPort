@@ -5,6 +5,7 @@ import {
   collapseGeminiTiers,
   geminiModelFamily,
   geminiCatalogFamilies,
+  geminiCatalogTieredFamilies,
 } from '../../vendor/channel-pack/src/gemini-models.ts'
 
 /** 档位表与 `gemini.ts` 的 `GEMINI_EFFORT_IDS` 同源（这里按调用方注入的方式传）。 */
@@ -81,6 +82,21 @@ test('同族四个档位归并成一条，efforts 按档位表顺序而不是上
   assert.equal(entries[0]?.maxTokens, 65536)
 })
 
+test('输出上限按同族最大值合并：只在部分档位上报时不把「有值」变成「未知」', () => {
+  const entries = collapseGeminiTiers(
+    parseGeminiAvailableModels({
+      models: {
+        'a-low': { maxOutputTokens: 8192 },
+        'a-medium': {},
+        'a-high': { maxOutputTokens: 65536 },
+      },
+    }),
+    TIERS,
+  )
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0]?.maxTokens, 65536)
+})
+
 test('只有裸 id（上游没列档位条目）时不声明 efforts：空数组会变成点不开的空下拉框', () => {
   const entries = collapseGeminiTiers(parseGeminiAvailableModels({ models: { 'gemini-4-argon': { displayName: 'Argon' } } }), TIERS)
   assert.equal(entries.length, 1)
@@ -117,4 +133,39 @@ test('准入表 = 目录里的族名（校验与目录同源）', () => {
   // 「只剥已知后缀」这条限制钉住：将来加后缀表时必须显式改这一条。
   assert.deepEqual([...families].sort(), ['claude-sonnet-4-6-thinking', 'gemini-3.8-flash'])
   assert.equal(families.has('gemini-3.8-flash-high'), false, '带档位的名字不是准入项')
+})
+
+test('「带档位」的族集合：只有真的列出档位条目的族才拼 -<tier> 后缀', () => {
+  const entries = collapseGeminiTiers(
+    parseGeminiAvailableModels({
+      models: {
+        'gemini-3.8-flash-high': {},
+        'gemini-3.8-flash-medium': {},
+        // Antigravity 准入表里同时有只有裸 id 的族（Claude / GPT-OSS 一类）：
+        // 它们不认档位后缀，拼了就是白 404。
+        'claude-sonnet-4-6-thinking': {},
+        'gpt-oss-120b': {},
+      },
+    }),
+    TIERS,
+  )
+  const tiered = geminiCatalogTieredFamilies(entries)
+  assert.deepEqual([...tiered], ['gemini-3.8-flash'])
+  assert.equal(tiered.has('claude-sonnet-4-6-thinking'), false)
+  assert.equal(tiered.has('gpt-oss-120b'), false)
+})
+
+test('静态兜底表的族按档位族处理（拉不到远端目录时行为不变）', () => {
+  const tiered = geminiCatalogTieredFamilies([
+    {
+      id: 'gemini-3.8-flash',
+      name: 'Gemini 3.8 Flash',
+      contextWindow: 1_000_000,
+      maxTokens: 65_536,
+      supportsImage: true,
+      effortOptions: ['low', 'medium', 'high', 'tiered'],
+      defaultEffort: 'medium',
+    },
+  ])
+  assert.deepEqual([...tiered], ['gemini-3.8-flash'])
 })

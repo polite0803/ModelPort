@@ -115,13 +115,18 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
   {
     id: 'gemini',
     upstreamIdentity: { declared: 'antigravity/hub/<官方最新版本>（官方 update 站现取）', risk: 'high' },
-    name: 'Gemini Code Assist',
+    // 上游已把个人版迁到 Antigravity 套件，本渠道复刻的就是它的客户端身份与后端；
+    // 卡片名跟着用户实际使用的产品走。id 仍是 `gemini`（账号、凭据与模型命名空间
+    // 的主键），改名只动显示层。
+    name: '反重力 (Antigravity)',
     vendor: 'Google',
     loginKind: 'oauth',
     // 免费线是配额窗口（5 小时 / 周），既没有积分也没有签到。
     dailyCheckin: false,
     growthTasks: false,
-    description: '本地回调 OAuth 授权 Google 账号，走 Cloud Code Assist 免费线；按配额窗口计量，后端没有签到接口。',
+    description:
+      '本地回调 OAuth 授权 Google 账号，以 Antigravity 客户端身份走 Cloud Code Assist 后端；'
+      + '模型表按账号从上游准入表现取（免费档与 Pro/Ultra 可见集不同），按配额窗口计量，后端没有签到接口。',
   },
   {
     id: 'buddy',

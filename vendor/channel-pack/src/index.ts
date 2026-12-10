@@ -1298,8 +1298,10 @@ export function apply(ctx: Context, config: {
         await gemini.refresh()
       }
     },
-    // 模型表是**静态**的（用户拍板：不拉远端目录，Cloud Code 没有模型列表端点）。
-    // 故这里不传 `fetchRemoteModels`。
+    // 模型表由适配器自己拉：`/v1internal:fetchAvailableModels` 是按当前凭据回答的
+    // 准入表（免费档与 Pro/Ultra 可见集不同），静态的一行只在拉不到时兜底。
+    // 故这里**不传** `fetchRemoteModels` —— 那条是「通用远端列表」入口，与本适配器
+    // 覆写的 `listModels()` 路径无关，传了反而会被误读成第二份目录来源。
     // 图片两跳：先按 640,000 px 预算取缩放版，拿不到才发原图。
     readImage: makeReadImage(ctx),
     readImageRequest: makeReadImageRequest(ctx),
