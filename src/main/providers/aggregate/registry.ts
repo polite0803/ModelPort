@@ -3070,18 +3070,13 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     ],
     "authUrl": "https://opencode.ai/auth",
     "envVar": "OPENCODE_API_KEY",
-    "notes": "PAYG key with free models on the fast lane (9router notice); FCC dispatches each catalog route over chat or responses.",
+    "modelsUrl": "https://opencode.ai/zen/v1/models",
+    "modelsReader": "openai-chat-list",
+    "notes": "PAYG key; FCC dispatches each catalog route over chat or responses. The -free ids below were the 9router notice's free lane; 6 of the 9 were gone from the live catalog by 2026-12-07 and the 2 that remain answer FreeUsageLimitError from any non-OpenCode client (upstream: free models work in OpenCode). No live row has a zero cost — the zero-cost lane this entry was transcribed for no longer exists, so it is an ordinary keyed endpoint and its discovery now follows the vendor's own catalog.",
     "website": "https://opencode.ai/zen",
     "freeModelsHint": [
-      "deepseek-v4-flash-free",
       "mimo-v2.6-flash-free",
-      "mimo-v2.5-free",
-      "ling-3.0-flash-fin-free",
-      "nemotron-3-ultra-free",
-      "nemotron-3.5-lightning-free",
-      "muse-spark-1.3-contributor-free",
-      "muse-spark-1.2-contributor-free",
-      "jev-1.13-free"
+      "nemotron-3.5-lightning-free"
     ]
   },
   {
