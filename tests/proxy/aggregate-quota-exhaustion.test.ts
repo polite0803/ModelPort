@@ -242,6 +242,11 @@ test('a rate-limit row and a local admission rejection never create a mark', () 
 test('upstream-written reset time in the message wins over the final Retry-After (Volcengine token-plan case)', () => {
   // 11-14 现网：报文明写 12-08 复位（月窗），Retry-After 没带 ⇒ 旧修法的 until 是空的，
   // 路由页只能写原因、写不出恢复时刻。报文解析成功时它必须压过 Retry-After。
+  //
+  // ⚠️ 基准时刻固定在本例内部：报文里写死了 12-08，若跟着真实时钟跑，过了那一天
+  // `quotaWindowResetMs` 会**正确地**判定「复位时刻已过」而返回 undefined，退回
+  // Retry-After —— 断言随日历失效，红的是测试不是实现（2026-12-09 实测如此）。
+  const RESET_NOW = Date.parse('2026-12-01T00:00:00Z')
   marks.applyQuotaExhaustions(
     [
       trace({
@@ -252,7 +257,7 @@ test('upstream-written reset time in the message wins over the final Retry-After
       }),
     ],
     60_000,
-    NOW,
+    RESET_NOW,
   )
   const [marked] = harness.storeManager.getAggregateQuotaExhaustionsOf('open_router')
   assert.equal(marked.until, iso(Date.parse('2026-12-08T16:00:00Z')), '报文里的复位时刻直接成为解禁时刻')
@@ -268,12 +273,12 @@ test('upstream-written reset time in the message wins over the final Retry-After
       }),
     ],
     120_000,
-    NOW,
+    RESET_NOW,
   )
   const fallback = harness.storeManager
     .getAggregateQuotaExhaustionsOf('open_router')
     .find(row => row.modelId === 'm-nofact')
-  assert.equal(fallback?.until, iso(NOW + 120_000), '解析不出报文时刻才用 Retry-After')
+  assert.equal(fallback?.until, iso(RESET_NOW + 120_000), '解析不出报文时刻才用 Retry-After')
 })
 
 test('a success on the same (account, model) clears the mark, and the final Retry-After sets the unlock time', () => {
