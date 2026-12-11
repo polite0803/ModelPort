@@ -8,6 +8,18 @@
 
 ## [Unreleased]
 
+## [1.8.44] - 2026-12-11
+
+版本边界：tag `v1.8.44`（相对 1.8.43）。主题是**两处「账号渠道的读数与官方客户端不一致」的修复**：反重力的配额查询不再固定打 sandbox，Loomy 的积分改读官方 2.0 客户端真正在用的账本。
+
+### Fixed（修复）
+
+- **反重力配额查询被拒（HTTP 403）：<!DOCTYPE html>…**：配额与档位查询原先固定路由到 sandbox（第三方实现的结论照搬），而 sandbox 是 Google 的测试环境——对没有沙箱授权的账号，uberproxy 在鉴权层回 403 + HTML 拒绝页，同一 token 的推理请求走 daily / prod 却正常。现在配额端点按 sandbox → daily → prod 轮换，一次 403 自动落到下一个 host；HTML 拒绝页裁成一行可读文案（取 `<title>`），多端点全失败时点名是哪个 host 拒的，JSON 错误体的 `reason`（如 `SUBSCRIPTION_REQUIRED`）仍原样透出。 (`97853df`)
+
+- **Loomy 渠道显示积分 5000、官方客户端却显示 0**：两边读的是两套账。官方 2.0 客户端读 `https://loomy.xunfei.cn/api/workspace/auth/points-summary`（Bearer session，响应信封是 `success/data`，没有 `code` 字段），同账号在该账本里是 0；渠道原先读的 `loomyad /api/v1/points/records` 仍回注册奖励 5000。余额查询改读工作区域账本，字段随之换成 `permanentBalance` / `dailyBalance` / `currentBalance`；查不到时面板显示原因而不是编造 0。签到仍走旧域——官方 2.0 的 `first-login` 后续调用带 `x-loomy-device-token` 风控头，写操作未验证前不迁。 (`679898e`)
+
+- **Loomy 全部请求补上官方客户端身份头**：此前只发 `{ Accept, token }`，等于用没有身份的裸 HTTP 客户端访问。现在业务 / chat / workspace 三类请求头都带抓包逐字对齐的 UA（`Loomy/2.0.0 Chrome/144.0.7559.236 Electron/40.8.2`）与 `x-loomy-client: loomy-desktop/2.0.0`，版本段由同一处派生、可用 `MODELPORT_LOOMY_VERSION` 覆盖。 (`679898e`)
+
 ## [1.8.43] - 2026-12-10
 
 版本边界：tag `v1.8.43`（相对 1.8.42）。主题是**把三处「上游持续拒答」的形态级缺陷修掉**：腾讯系渠道的版本身份、Trae 的版本码下限，以及反重力渠道改为按账号拉取真实准入表。
