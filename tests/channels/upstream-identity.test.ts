@@ -30,9 +30,9 @@ async function loadChannels() {
 
 const RISK_LEVELS = new Set(['high', 'medium', 'low'])
 
-test('15 条账号渠道全部带身份标注，且字段有效', async () => {
+test('16 条账号渠道全部带身份标注，且字段有效', async () => {
   const ACCOUNT_CHANNELS = await loadChannels()
-  assert.equal(ACCOUNT_CHANNELS.length, 15)
+  assert.equal(ACCOUNT_CHANNELS.length, 16)
   for (const channel of ACCOUNT_CHANNELS) {
     const identity = channel.upstreamIdentity
     assert.ok(identity !== undefined, `${channel.id} 缺少 upstreamIdentity`)

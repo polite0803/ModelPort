@@ -14,15 +14,18 @@ import { registerComateLlm, PROVIDER as COMATE_PROVIDER } from './comate-adapter
 import { ComateAuth, COMATE_CREDENTIAL_REF } from './comate-auth.js'
 import type { ComateCredential } from './comate.js'
 import { registerRaccoonLlm } from './raccoon-adapter.js'
+import { registerNuwaxLlm } from './nuwax-adapter.js'
 import { LobsteraiAuth } from './lobsterai-auth.js'
 import { QoderAuth } from './qoder-auth.js'
 import { TraeAuth } from './trae-auth.js'
 import { ClineAuth } from './cline-auth.js'
 import { LoomyAuth } from './loomy-auth.js'
 import { RaccoonAuth } from './raccoon-auth.js'
+import { NuwaxAuth } from './nuwax-auth.js'
 import { LOOMY } from './loomy-product.js'
 import { LoomyBalanceSelector } from './loomy-balance-selector.js'
 import { RACCOON } from './raccoon-product.js'
+import { product as NUWAX } from './nuwax-product.js'
 import { ZcodeAuth } from './zcode-auth.js'
 import { registerZcodeLlm } from './zcode-adapter.js'
 import { ZCODE } from './zcode-product.js'
@@ -1117,6 +1120,48 @@ export function apply(ctx: Context, config: {
     readImageRequest: makeReadImageRequest(ctx),
     accountPool: pool,
     product: RACCOON,
+  })
+
+  // ===== Nuwax 服务 =====
+  // 第十个产品线。登录与桌面端管理；本适配器读 ctx.credentials 的 token。
+  const nuwax = new NuwaxAuth(ctx, { fetcher: fetchFor(NUWAX.id) })
+  const nuwaxAdapter = registerNuwaxLlm(ctx, {
+    fetchImpl: fetchFor(NUWAX.id),
+    credentialRef: credentialRef(NUWAX.defaultCredentialRef),
+    resolveCredential: async (modelId?: string) => {
+      const available = await pool.getAvailableAccount(NUWAX.id, modelId ?? '')
+      if (available) {
+        reportLedgerAccount(NUWAX.id, available.entry.id)
+        return available.credential as unknown as import('./nuwax.js').NuwaxCredential
+      }
+      throwIfPoolExhausted(NUWAX, modelId)
+      const resolved = await ctx.credentials.resolve(credentialRef(NUWAX.defaultCredentialRef))
+      if (!resolved) return undefined
+      try {
+        return JSON.parse(resolved.value) as import('./nuwax.js').NuwaxCredential
+      } catch {
+        return undefined
+      }
+    },
+    refresh: async (accountId?: string) => {
+      const entry = accountId === undefined ? undefined
+        : pool.listAccountsByProvider(NUWAX.id).find(account => account.id === accountId)
+      if (accountId !== undefined && entry === undefined) throw new Error('nuwax: account no longer exists')
+      if (entry) await nuwax.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+      else await nuwax.refresh()
+      const resolved = await ctx.credentials.resolve(credentialRef(entry?.credentialRef ?? NUWAX.defaultCredentialRef))
+      if (!resolved) throw new Error('nuwax: credential no longer exists')
+      return JSON.parse(resolved.value) as import('./nuwax.js').NuwaxCredential
+    },
+    nextAccount: async (modelId, tried) => {
+      const next = await pool.getAvailableAccount(NUWAX.id, modelId, tried)
+      if (!next) return undefined
+      reportLedgerAccount(NUWAX.id, next.entry.id)
+      return { accountId: next.entry.id, credential: next.credential as unknown as import('./nuwax.js').NuwaxCredential }
+    },
+    fetchRemoteModels: () => nuwax.fetchModels(pool),
+    accountPool: pool,
+    product: NUWAX,
   })
 
   // ===== MiniMax Code（中国版）服务 =====

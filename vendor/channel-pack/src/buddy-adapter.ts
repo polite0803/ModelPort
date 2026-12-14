@@ -2028,10 +2028,16 @@ export class BuddyAdapter extends LlmAdapter {
     //
     // 值只要形状合法即可参与关联，这里按请求现生成，会话号沿用本实例的 sessionId。
     const requestId = crypto.randomUUID().replace(/-/g, '')
+    // X-Trace-ID：腾讯工作区渠道必需的五件套身份头之一（workbuddy 11128
+    // “request illegal”的原因之一）。官方 by Otel span 生成且同发 b3 / X-B3-*
+    // / X-Trace-ID 一整套，单独发 X-Trace-ID 也被接受；此处按 32 位裸 hex
+    // 形式生成以保持简洁。
+    const traceId = Math.random().toString(36).substring(2, 34)
     headers.set('X-Conversation-ID', this.sessionId)
     headers.set('X-Conversation-Request-ID', requestId)
     headers.set('X-Conversation-Message-ID', requestId)
     headers.set('X-Request-ID', requestId)
+    headers.set('X-Trace-ID', traceId)
     // 工单 / 调用方标记。官方模型请求发 `X-Agent-Intent`（默认 `craft`）与
     // `X-Agent-Runtime`（`local-agent` / `cloud-agent` / `agent-agent` 三选一），
     // 另发 `X-Agent-Type`（按模型调用的 agent 类型）。

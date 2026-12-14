@@ -3172,6 +3172,15 @@ function registerChannelPackEndpoints(
               accounts: accounts.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null })),
             } satisfies RpcCreditsStatusResponse,
           }
+        }        if (req.provider === NUWAX.id) {
+          // 不支持每日签到：Nuwax 桌面端积分由登录态持久化管理
+          return {
+            ok: false,
+            error: {
+              code: 'bad-request',
+              message: 'Nuwax desktop does not support daily check-in; credits managed by desktop login',
+            },
+          }
         }
         if (req.provider === LOOMY.id) {
           // Loomy 没有独立的「签到状态」端点：每日额度由 `POST /points/first-login`
@@ -3380,6 +3389,16 @@ function registerChannelPackEndpoints(
             warn: (msg) => ctx.logger?.warn?.(msg),
           })
           return { ok: true, value: value satisfies RpcCreditsClaimAllResponse }
+        }
+        if (req.provider === NUWAX.id) {
+          // 不支持每日签到：Nuwax 桌面端积分由登录态持久化管理
+          return {
+            ok: false,
+            error: {
+              code: 'bad-request',
+              message: '不支持每日签到',
+            },
+          }
         }
         if (req.provider === LOOMY.id) {
           // Loomy 的「签到」= `POST /points/first-login`（触发每日赠送额度）。

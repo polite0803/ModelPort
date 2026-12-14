@@ -193,6 +193,16 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     description: '华为云码道（CodeArts）OAuth 登录，用临时 AK/SK 签名调用；支持每日签到领积分。',
   },
   {
+    id: 'nuwax',
+    upstreamIdentity: { declared: 'Authorization: Bearer <token> · X-Client-Type: nuwax-desktop（桌面端注入）', risk: 'medium' },
+    name: 'Nuwax',
+    vendor: 'Nuwax',
+    loginKind: 'device-code',
+    dailyCheckin: false,
+    growthTasks: false,
+    description: '设备码登录 Nuwax，账号池按顺序分担请求；桌面端持久化登录态。',
+  },
+  {
     id: 'comate',
     upstreamIdentity: {
       declared: 'User-Agent: zulucli/2.0.0（官方 Comate CLI 协议复刻）· X-Source: COMATE · login-name 携带 License · autowork agent 协议 · agent 工具由桥接层翻译成客户端 tools（网关不执行 shell/文件）',
