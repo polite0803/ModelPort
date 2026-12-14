@@ -1,23 +1,39 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const ROOT = process.cwd()
-const dir = mkdtempSync(join(tmpdir(), 'modelport-doubao-test-'))
-const entry = join(dir, 'entry.ts')
-writeFileSync(entry, [
-  `export * from ${JSON.stringify(resolve(ROOT, 'vendor/channel-pack/src/doubao.ts').replace(/\\/g, '/'))}`,
-  `export * from ${JSON.stringify(resolve(ROOT, 'vendor/channel-pack/src/doubao-product.ts').replace(/\\/g, '/'))}`,
-].join('\n'))
-execFileSync(resolve(ROOT, 'node_modules/.bin/esbuild'), [
-  entry, '--bundle', '--platform=node', '--format=esm', `--outfile=${join(dir, 'bundle.mjs')}`,
-], { cwd: ROOT, stdio: 'pipe' })
-const mod = await import(`file://${join(dir, 'bundle.mjs')}`)
 
-test('豆包 prompt 只拼接客户端原文，不写角色标签或 gateway 文本', () => {
+/** 用 esbuild 的 Node API 打包协议纯函数；不要启动 .bin 里的无扩展名 shim（Windows 上 spawn 会 ENOENT）。 */
+async function loadDoubao(t: { after: (fn: () => void) => void }) {
+  const esbuild = await import('esbuild')
+  const dir = mkdtempSync(join(tmpdir(), 'modelport-doubao-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const outfile = join(dir, 'bundle.mjs')
+  await esbuild.build({
+    stdin: {
+      contents: [
+        `export * from ${JSON.stringify(resolve(ROOT, 'vendor/channel-pack/src/doubao.ts'))}`,
+        `export * from ${JSON.stringify(resolve(ROOT, 'vendor/channel-pack/src/doubao-product.ts'))}`,
+      ].join('\n'),
+      resolveDir: ROOT,
+      loader: 'ts',
+    },
+    outfile,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: ['node20'],
+    logLevel: 'warning',
+  })
+  return await import(pathToFileURL(outfile).href)
+}
+
+test('豆包 prompt 只拼接客户端原文，不写角色标签或 gateway 文本', async (t) => {
+  const mod = await loadDoubao(t)
   const prompt = mod.toDoubaoPrompt([
     { role: 'system', content: '你是助手' },
     { role: 'user', content: '你好' },
@@ -27,7 +43,8 @@ test('豆包 prompt 只拼接客户端原文，不写角色标签或 gateway 文
   assert.equal(prompt, '你是助手\n\n你好\n\n在吗\n\n继续')
 })
 
-test('豆包确定性错误不会原地重试', () => {
+test('豆包确定性错误不会原地重试', async (t) => {
+  const mod = await loadDoubao(t)
   assert.equal(mod.doubaoFailureKind('710010702'), 'deterministic')
   assert.equal(mod.doubaoFailureKind('710020202'), 'deterministic')
   assert.equal(mod.doubaoFailureKind('710020702'), 'system')
@@ -36,7 +53,8 @@ test('豆包确定性错误不会原地重试', () => {
   assert.equal(mod.isDoubaoRetryable('710010702'), false)
 })
 
-test('豆包 cookie 必须含 sessionid，动态头只从 cookie 派生', () => {
+test('豆包 cookie 必须含 sessionid，动态头只从 cookie 派生', async (t) => {
+  const mod = await loadDoubao(t)
   assert.equal(mod.hasDoubaoSession(mod.parseDoubaoCookieText('foo=bar')), false)
   assert.equal(mod.hasDoubaoSession(mod.parseDoubaoCookieText('sessionid=abc; ttwid=def')), true)
   const header = mod.buildDoubaoHeaders('sessionid=abc; msToken=xyz')
