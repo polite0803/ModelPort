@@ -245,6 +245,17 @@ function modelSourceNoticeKey(source: ChannelModelSource | undefined): string | 
   return null
 }
 
+/** 目录来源固定说明 + pack 给出的本次失败原因；原因只显示在面板，不进入模型对话。 */
+function modelSourceNoticeText(
+  source: ChannelModelSource | undefined,
+  note: string | undefined,
+  t: (key: string) => string,
+): string | null {
+  const fixed = modelSourceNoticeKey(source)
+  if (fixed === null) return note ?? null
+  return note === undefined ? t(fixed) : `${t(fixed)}（${note}）`
+}
+
 export function Channels() {
   const { t } = useTranslation()
   const { toast } = useToast()
@@ -255,6 +266,9 @@ export function Channels() {
   // 目录来源（上游现取 / 官方客户端缓存 / 静态兜底）。非上游时必须在界面上
   // 说清「这份清单不是现取的」，否则用户会把降级目录当成上游当前报价。
   const [modelSources, setModelSources] = useState<Record<string, ChannelModelSource>>({})
+  // 目录最近一次没现取成功的原因（反重力等渠道会带上）；与来源分开存，失败原因
+  // 变化不必改来源徽标，也不会把上游原文拼进任何模型请求。
+  const [modelNotes, setModelNotes] = useState<Record<string, string>>({})
   // 各渠道「下一笔请求实际会发」的客户端身份（B4）：版本、来源、核对时间。
   // 读不到（worker 未起 / RPC 失败）就是空表，徽标退回纯声明文案，不报错打扰。
   const [identity, setIdentity] = useState<Record<string, ChannelIdentityEntry>>({})
@@ -689,6 +703,33 @@ export function Channels() {
       title: t(mode === 'key' ? 'channels.credential.addedKey' : 'channels.credential.addedAnonymous'),
     })
     void refresh()
+  }
+
+  /** 豆包自动登录：主进程开临时窗口抓 Cookie，复用渠道包校验与落盘。 */
+  const submitDoubaoBrowserLogin = async () => {
+    const current = credentialAdd
+    if (current === null || current.busy || current.channel.id !== 'doubao') return
+    setCredentialAdd({ ...current, busy: true, error: undefined })
+    try {
+      const result = await window.electronAPI.channels.doubaoBrowserLogin(current.nickname.trim() || undefined)
+      if (!result.ok) {
+        setCredentialAdd(prev => prev === null ? null : {
+          ...prev,
+          busy: false,
+          error: result.error?.message ?? t('channels.credential.failed'),
+        })
+        return
+      }
+      setCredentialAdd(null)
+      toast({ title: t('channels.credential.autoLoginSuccess') })
+      void refresh()
+    } catch (error) {
+      setCredentialAdd(prev => prev === null ? null : {
+        ...prev,
+        busy: false,
+        error: error instanceof Error ? error.message : t('channels.credential.failed'),
+      })
+    }
   }
 
   const openProxyEdit = (channel: ChannelView, account: ChannelAccountView) => {
@@ -1177,6 +1218,15 @@ export function Channels() {
       }
       return { ...current, [channel.id]: result.source }
     })
+    setModelNotes(current => {
+      if (result.note === undefined) {
+        if (!(channel.id in current)) return current
+        const next = { ...current }
+        delete next[channel.id]
+        return next
+      }
+      return { ...current, [channel.id]: result.note }
+    })
     if (!result.success) {
       toast({ title: t('common.error'), description: result.reason, variant: 'destructive' })
     }
@@ -1202,12 +1252,12 @@ export function Channels() {
       await loadModels(channel)
       return
     }
-    const noticeKey = modelSourceNoticeKey(result.source)
+    const notice = modelSourceNoticeText(result.source, result.note, t)
     toast({
       title: t('channels.models.refreshed'),
-      description: noticeKey === null
+      description: notice === null
         ? t('channels.models.refreshedCount', { count: result.count ?? 0 })
-        : `${t('channels.models.refreshedCount', { count: result.count ?? 0 })} · ${t(noticeKey)}`,
+        : `${t('channels.models.refreshedCount', { count: result.count ?? 0 })} · ${notice}`,
     })
     await loadModels(channel)
     await refresh()
@@ -1447,13 +1497,16 @@ export function Channels() {
           // 「剩余积分」显示一个 token 数，等于把两个不可比的计数域并成一句话。
           const tokenHeader = creditState !== undefined && creditState !== 'loading'
             && creditState.remainingUnit === 'token'
+          const percentHeader = creditState !== undefined && creditState !== 'loading'
+            && creditState.remainingUnit === 'percent'
           const modelState = models[channel.id]
           const modelList = Array.isArray(modelState) ? modelState : []
           const modelsOpen = openModels[channel.id] === true
           // 本地已拉到的来源优先；否则用 `channels:list` 从同步缓存里带的来源。
           const modelSource = modelSources[channel.id] ?? channel.models.source
+          const modelNote = modelNotes[channel.id]
           const sourceBadge = modelSourceBadgeKey(modelSource)
-          const sourceNotice = modelSourceNoticeKey(modelSource)
+          const sourceNotice = modelSourceNoticeText(modelSource, modelNote, t)
           return (
             <Card key={channel.id} className="flex flex-col">
               <CardHeader className="pb-3">
@@ -1562,7 +1615,7 @@ export function Channels() {
                       <Badge
                         variant="outline"
                         className="mt-1 max-w-full border-amber-500 text-[10px] text-amber-600"
-                        title={t(sourceNotice)}
+                        title={sourceNotice}
                       >
                         {t(sourceBadge)}
                       </Badge>
@@ -1570,7 +1623,11 @@ export function Channels() {
                   </div>
                   <div>
                     <div className="text-xs text-muted-foreground">
-                      {tokenHeader ? t('channels.statCreditsToken') : t('channels.statCredits')}
+                      {percentHeader
+                        ? t('channels.statCreditsPercent')
+                        : tokenHeader
+                          ? t('channels.statCreditsToken')
+                          : t('channels.statCredits')}
                     </div>
                     <div
                       className="font-medium"
@@ -1579,9 +1636,11 @@ export function Channels() {
                       {creditState === 'loading'
                         ? <Loader2 className="mx-auto h-4 w-4 animate-spin" />
                         : remaining !== undefined
-                          ? tokenHeader
-                            ? <>{remaining} <span className="text-muted-foreground">token</span></>
-                            : remaining
+                          ? percentHeader
+                            ? <>{remaining}<span className="text-muted-foreground">%</span></>
+                            : tokenHeader
+                              ? <>{remaining} <span className="text-muted-foreground">token</span></>
+                              : remaining
                           : creditState !== undefined && creditState.status === 'available'
                             ? t('channels.creditsAvailable')
                             : creditState !== undefined && creditState.status === 'limited'
@@ -1609,9 +1668,11 @@ export function Channels() {
                           ? t('channels.creditsStatus')
                           : creditState.mixedUnits === true
                             ? t('channels.creditsQuota')
-                            : creditState.remainingUnit === 'token'
-                              ? t('channels.statCreditsToken')
-                              : t('channels.statCredits')}
+                            : percentHeader
+                              ? t('channels.statCreditsPercent')
+                              : creditState.remainingUnit === 'token'
+                                ? t('channels.statCreditsToken')
+                                : t('channels.statCredits')}
                       </span>
                       {creditState.reported > 0 && (
                         <span>
@@ -1624,6 +1685,11 @@ export function Channels() {
                     </div>
                     {creditState.mixedUnits === true && (
                       <p className="mb-1 text-xs text-muted-foreground">{t('channels.creditsMixedNote')}</p>
+                    )}
+                    {percentHeader && (
+                      <p className="mb-1 text-xs text-muted-foreground">
+                        {creditState.note ?? t('channels.creditsPercentNote')}
+                      </p>
                     )}
                     <p className="mb-1 text-xs text-muted-foreground">{t('channels.creditsReadAtNote')}</p>
                     {creditState.error !== undefined && (
@@ -1671,6 +1737,9 @@ export function Channels() {
                                       {account.remaining ?? '—'}
                                       {account.remaining !== undefined && account.unit === 'token' && (
                                         <span className="text-muted-foreground"> token</span>
+                                      )}
+                                      {account.remaining !== undefined && account.unit === 'percent' && (
+                                        <span className="text-muted-foreground">%</span>
                                       )}
                                     </span>
                                   )}
@@ -1801,7 +1870,7 @@ export function Channels() {
                     <div className="space-y-2">
                       {connected && sourceNotice !== null && (
                         <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-2 text-xs text-amber-700">
-                          {t(sourceNotice)}
+                          {sourceNotice}
                         </p>
                       )}
                       {modelState === 'loading'
@@ -2290,6 +2359,9 @@ export function Channels() {
               <p className="text-destructive">{credentialAdd.error}</p>
             )}
             <p className="text-xs text-muted-foreground">{t('channels.credential.anonymousHint')}</p>
+            {credentialAdd?.channel.id === 'doubao' && (
+              <p className="text-xs text-muted-foreground">{t('channels.credential.autoLoginHint')}</p>
+            )}
           </div>
 
           <DialogFooter className="gap-2">
@@ -2300,6 +2372,16 @@ export function Channels() {
             >
               {t('common.cancel')}
             </Button>
+            {credentialAdd?.channel.id === 'doubao' && (
+              <Button
+                variant="secondary"
+                disabled={credentialAdd.busy === true}
+                onClick={() => void submitDoubaoBrowserLogin()}
+              >
+                {credentialAdd.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {t('channels.credential.autoLogin')}
+              </Button>
+            )}
             <Button
               variant="secondary"
               disabled={credentialAdd?.busy === true || credentialAdd?.channel.credentialAdd?.anonymous === undefined}

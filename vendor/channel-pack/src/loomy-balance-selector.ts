@@ -22,7 +22,7 @@
 
 import type { LoomyCredential } from './loomy.js'
 import type { LoomyProduct } from './loomy-product.js'
-import { fetchLoomyCreditDetail } from './loomy-credits.js'
+import { fetchLoomyCreditDetailResult } from './loomy-credits.js'
 import {
   loomyBalanceTier,
   loomyTierUsable,
@@ -154,14 +154,15 @@ export class LoomyBalanceSelector {
       return { id: account.id, ok: false, error: '凭据未配置或已失效' }
     }
 
-    const detail = await fetchLoomyCreditDetail(
-      credential,
-      this.deps.product,
-      this.deps.fetcher ?? fetch,
+    // 选号器只需要「能不能用」，但失败原因仍要写进日志/诊断：
+    // 会话失效与网络抖动是两种完全不同的故障，不能用一句笼统文案掩盖。
+    const result = await fetchLoomyCreditDetailResult(
+      credential, this.deps.product, this.deps.fetcher ?? fetch,
     )
-    if (detail === null) {
-      return { id: account.id, ok: false, error: '余额查询失败（凭据失效或响应异常）' }
+    if (!result.ok) {
+      return { id: account.id, ok: false, error: result.message }
     }
+    const detail = result.detail
     return {
       id: account.id,
       ok: true,

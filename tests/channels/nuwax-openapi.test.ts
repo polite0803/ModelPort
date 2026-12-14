@@ -1,0 +1,284 @@
+/**
+ * Nuwax OpenApi 无头渠道（v1）回归测试。
+ *
+ * 钉住 2026-12 的通道实测结论：
+ *   - 推理走 user key（ak-…）+ 云端 ChatAgent，`conversation/add` → `chat/{cid}`（POST 回 SSE）；
+ *   - 平台把无头 agent 钉死默认模型 DeepSeek，v1 只公布单模型目录；
+ *   - `fetchModels` 仅当凭据已自举（api_key + agent_id）才非空，否则 [] 让宿主如实停用渠道；
+ *   - `stream()` 把 Nuwax `MESSAGE`（增量正文）/ `FINAL_RESULT`（成功 + token）转成最简
+ *     `StreamChunk`；空 / 失败 / 缺资源各有明确处置（不吞异常、不编造 usage）。
+ *
+ * vendor 源码不能直接 import（虚拟 `@deepseek-ai/*` 模块 + `.js`→`.ts` 解析），
+ * 按 `scripts/build-channel-pack.mjs` 的别名打临时 bundle 再加载（同 minimax-refresh 范式），
+ * 模块级缓存使全部测试只构建一次。
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const ROOT = process.cwd()
+const VENDOR_SRC = join(ROOT, 'vendor', 'channel-pack', 'src')
+const COMPAT = join(ROOT, 'src', 'main', 'channelPack', 'compat')
+
+interface NuwaxBundle {
+  NuwaxAuth: new (ctx: unknown, options: { fetcher: typeof fetch }) => {
+    fetchModels(pool?: unknown): Promise<unknown[]>
+  }
+  NuwaxAdapter: new (options: Record<string, unknown>) => {
+    stream(options: unknown): AsyncIterable<Record<string, unknown>>
+  }
+  extractConversationId(payload: Record<string, unknown>): number | undefined
+  safeJson(text: string): Record<string, unknown>
+}
+
+let nuwaxBundle: Promise<NuwaxBundle> | undefined
+async function loadNuwax(): Promise<NuwaxBundle> {
+  if (nuwaxBundle === undefined) {
+    const esbuild = await import('esbuild')
+    const dir = mkdtempSync(join(tmpdir(), 'nuwax-openapi-'))
+    process.on('beforeExit', () => rmSync(dir, { recursive: true, force: true }))
+    const outfile = join(dir, 'bundle.mjs')
+    await esbuild.build({
+      stdin: {
+        contents: [
+          `export { NuwaxAuth, extractConversationId, safeJson } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-auth.ts'))}`,
+          `export { NuwaxAdapter } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-adapter.ts'))}`,
+        ].join('\n'),
+        resolveDir: ROOT,
+        loader: 'ts',
+      },
+      outfile,
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      target: ['node20'],
+      logLevel: 'silent',
+      alias: {
+        '@deepseek-ai/cordis': join(COMPAT, 'cordis.ts'),
+        '@deepseek-ai/dsh-credentials': join(COMPAT, 'dshCredentials.ts'),
+        '@deepseek-ai/dsh-llm': join(COMPAT, 'dshLlm.ts'),
+        '@deepseek-ai/schemastery': join(COMPAT, 'schemastery.ts'),
+        '@deepseek-ai/dsh-agent': join(COMPAT, 'dshAgent.ts'),
+      },
+      // 与 build-channel-pack.mjs 一致：vendor 越界导入的 `undici` / `image-pricing`
+      // 分别换成 compat 垫片；CJS 依赖（undici）需要 banner 提供 `require`。
+      plugins: [
+        {
+          name: 'channel-pack-compat',
+          setup(build: {
+            onResolve(opts: { filter: RegExp }, cb: (args: { importer: string; import: string }) => { path: string }): void
+          }): void {
+            const vendorRoot = join(ROOT, 'vendor')
+            build.onResolve({ filter: /^undici$/ }, (args) => {
+              if (!args.importer.startsWith(vendorRoot)) return undefined
+              return { path: join(COMPAT, 'undici.ts') }
+            })
+            build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/src\/image-pricing\.js$/ }, (args) => {
+              if (!args.importer.startsWith(vendorRoot)) return undefined
+              return { path: join(COMPAT, 'imagePricing.ts') }
+            })
+          },
+        },
+      ],
+      banner: {
+        js: [
+          "import { createRequire as __channelPackCreateRequire } from 'node:module'",
+          'const require = __channelPackCreateRequire(import.meta.url)',
+        ].join('\n'),
+      },
+    })
+    nuwaxBundle = import(pathToFileURL(outfile).href) as Promise<NuwaxBundle>
+  }
+  return nuwaxBundle
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+/** body 为给定 SSE 行的 `text/event-stream` Response（Nuwax 帧：`data:{...}` 每行一条）。 */
+function sseResponse(frames: Array<Record<string, unknown>>): Response {
+  const text = frames.map((frame) => `data:${JSON.stringify(frame)}\n`).join('')
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text))
+      controller.close()
+    },
+  })
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+}
+
+/** 最小 ctx.credentials stub：`resolve(ref)` 返回固定凭据，`set` 记录写入。 */
+function stubCtx(credential: Record<string, unknown> | undefined) {
+  const ctx = {
+    credentials: {
+      resolve: async () => (credential === undefined ? undefined : { value: JSON.stringify(credential) }),
+      set: async () => {},
+    },
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+  }
+  return ctx
+}
+
+async function collect(iter: AsyncIterable<unknown>): Promise<unknown[]> {
+  const out: unknown[] = []
+  for await (const item of iter) out.push(item)
+  return out
+}
+
+function baseGenerateOptions() {
+  return {
+    model: 'deepseek-flash',
+    system: '你是助手',
+    messages: [{ role: 'user', content: '只回一个字：好' }],
+  }
+}
+
+async function adapterWith(resolved: Record<string, unknown> | undefined, fetchImpl: typeof fetch, refreshed?: Record<string, unknown>) {
+  const { NuwaxAdapter } = await loadNuwax()
+  return new NuwaxAdapter({
+    credentialRef: 'NUWAX_ACCESS_TOKEN',
+    resolveCredential: async () => resolved,
+    refresh: async () => refreshed,
+    fetchImpl,
+  })
+}
+
+test('fetchModels：凭据已自举（api_key + agent_id）→ 返回单模型目录', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  const auth = new NuwaxAuth(stubCtx({ access_token: 't', api_key: 'ak-1', agent_id: 33307191 }), { fetcher: fetch })
+  const models = (await auth.fetchModels(undefined)) as Array<Record<string, unknown>>
+  assert.equal(models.length, 1)
+  assert.equal(models[0].id, 'deepseek-flash')
+  assert.equal(models[0].name, 'DeepSeek Flash')
+  assert.equal(models[0].contextWindow, 256_000)
+  assert.equal(models[0].supportsImage, false)
+  assert.equal(models[0].supportsThinking, false)
+})
+
+test('fetchModels：凭据缺 OpenApi 资源 → 返回空（宿主据此停用渠道）', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  const auth = new NuwaxAuth(stubCtx({ access_token: 't' }), { fetcher: fetch })
+  assert.deepEqual(await auth.fetchModels(undefined), [])
+})
+
+test('fetchModels：凭据缺失（未登录）→ 返回空', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  const auth = new NuwaxAuth(stubCtx(undefined), { fetcher: fetch })
+  assert.deepEqual(await auth.fetchModels(undefined), [])
+})
+
+test('extractConversationId：兼容数字 / 字符串 / 对象 / 失败码', async () => {
+  const { extractConversationId, safeJson } = await loadNuwax()
+  assert.equal(extractConversationId(safeJson(JSON.stringify({ code: '0000', data: 1769231 }))), 1769231)
+  assert.equal(extractConversationId(safeJson(JSON.stringify({ code: '0000', data: '1769231' }))), 1769231)
+  assert.equal(extractConversationId(safeJson(JSON.stringify({ code: '0000', data: { id: 42 } }))), 42)
+  assert.equal(extractConversationId(safeJson(JSON.stringify({ code: '0000', data: { conversationId: 43 } }))), 43)
+  assert.equal(extractConversationId(safeJson(JSON.stringify({ code: '4030', message: '缺少 API Key', data: null }))), undefined)
+})
+
+test('safeJson：非 JSON / 空正文 → {}，不抛', async () => {
+  const { safeJson } = await loadNuwax()
+  assert.deepEqual(safeJson(''), {})
+  assert.deepEqual(safeJson('not-json'), {})
+  assert.deepEqual(safeJson(JSON.stringify({ code: '0000' })), { code: '0000' })
+})
+
+test('stream：MESSAGE 增量 + FINAL_RESULT → text-delta + usage + finish(stop)', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
+    if (/\/api\/v1\/chat\/\d+$/.test(u)) {
+      return sseResponse([
+        { requestId: 'r1', eventType: 'MESSAGE', data: { role: 'ASSISTANT', type: 'CHAT', text: '好', finished: false }, completed: false },
+        { requestId: 'r1', eventType: 'MESSAGE', data: { role: 'ASSISTANT', type: 'CHAT', text: '，', finished: true }, completed: false },
+        { eventType: 'FINAL_RESULT', data: { success: true, error: null, promptTokens: 193, completionTokens: 1, totalTokens: 194, outputText: '好，' }, completed: true },
+      ])
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith(resolved, fetchImpl)
+  const chunks = await collect(adapter.stream(baseGenerateOptions()))
+  const types = (chunks as Array<Record<string, unknown>>).map((c) => c.type)
+  assert.deepEqual(types, ['block-start', 'text-delta', 'text-delta', 'block-end', 'usage', 'finish'])
+  const usage = (chunks[4] as { usage: Record<string, number> }).usage
+  assert.equal(usage.inputTokens, 193)
+  assert.equal(usage.outputTokens, 1)
+  assert.equal(usage.totalTokens, 194)
+  assert.equal((chunks[5] as { reason: { kind: string } }).reason.kind, 'stop')
+})
+
+test('stream：缺 OpenApi 资源且 refresh 补不齐 → MISSING_CREDENTIAL', async () => {
+  const fetchImpl: typeof fetch = async () => jsonResponse({})
+  const adapter = await adapterWith({ access_token: 't' }, fetchImpl, undefined) // refresh 返回 undefined
+  await assert.rejects(
+    collect(adapter.stream(baseGenerateOptions())),
+    (error: unknown) => /OpenApi 资源未就绪/.test((error as { message?: string })?.message ?? ''),
+  )
+})
+
+test('stream：FINAL_RESULT success=false → 抛服务端错误（不吞、不报 finish）', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
+    if (/\/api\/v1\/chat\/\d+$/.test(u)) {
+      return sseResponse([{ eventType: 'FINAL_RESULT', data: { success: false, error: 'quota exhausted' } }])
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith(resolved, fetchImpl)
+  await assert.rejects(
+    collect(adapter.stream(baseGenerateOptions())),
+    (error: unknown) => /上游推理失败：quota exhausted/.test((error as { message?: string })?.message ?? ''),
+  )
+})
+
+test('stream：无帧无内容 → 空响应报错（不静默 finish）', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
+    if (/\/api\/v1\/chat\/\d+$/.test(u)) return sseResponse([])
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith(resolved, fetchImpl)
+  await assert.rejects(
+    collect(adapter.stream(baseGenerateOptions())),
+    (error: unknown) => /空响应/.test((error as { message?: string })?.message ?? ''),
+  )
+})
+
+test('stream：conversation/add 401 → refresh 补齐资源后重试成功', async () => {
+  const refreshed = { access_token: 't', api_key: 'ak-2', agent_id: 33307191 }
+  let convCalls = 0
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) {
+      convCalls += 1
+      if (convCalls === 1) return jsonResponse({ code: '4030', message: '缺少 API Key' }, 401)
+      return jsonResponse({ code: '0000', data: 1769231 })
+    }
+    if (/\/api\/v1\/chat\/\d+$/.test(u)) {
+      return sseResponse([
+        { eventType: 'MESSAGE', data: { text: '好' } },
+        { eventType: 'FINAL_RESULT', data: { success: true, error: null, promptTokens: 10, completionTokens: 1, totalTokens: 11 } },
+      ])
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith({ access_token: 't', api_key: 'ak-1', agent_id: 33307191 }, fetchImpl, refreshed)
+  const chunks = await collect(adapter.stream(baseGenerateOptions()))
+  assert.equal(convCalls, 2)
+  assert.deepEqual(
+    (chunks as Array<Record<string, unknown>>).map((c) => c.type),
+    ['block-start', 'text-delta', 'block-end', 'usage', 'finish'],
+  )
+})

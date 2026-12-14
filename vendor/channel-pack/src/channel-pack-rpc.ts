@@ -72,6 +72,7 @@ import { doubaoIdentityOf, type DoubaoCredential } from './doubao.js'
 import { COMATE } from './comate-product.js'
 import { parseComateCredential, readComateFreeQuota } from './comate.js'
 import { LOOMY } from './loomy-product.js'
+import { fetchLoomyCreditDetailResult } from './loomy-credits.js'
 import { creditExpiringWindowDays } from './credit-expiry-window.js'
 import type { LoomyAuth } from './loomy-auth.js'
 import type { LoomyCredential } from './loomy.js'
@@ -1309,6 +1310,16 @@ export interface ModelCatalogSource {
    * `model.list` 会原样透传到宿主，界面据此显示来源提醒。
    */
   catalogSource?(): 'upstream' | 'official-cache' | 'static-fallback'
+  /**
+   * 现取准入表（可选）。
+   *
+   * `model.list` 在 `force: true` 时调它，绕过适配器自己的 TTL；只有实现这一
+   * 能力的渠道（当前是 Gemini / 反重力）才需要。失败由适配器自己降级并留原因，
+   * 绝不因目录刷新失败让 `model.list` 整体 `ok:false`。
+   */
+  refreshCatalog?(signal?: AbortSignal, force?: boolean): Promise<void>
+  /** 最近一次目录刷新失败的原因（有值时说明当前列表不是现取结果）。 */
+  catalogFailure?(): string | undefined
 }
 
 /**
@@ -2836,27 +2847,34 @@ function registerChannelPackEndpoints(
         const accounts = await pool.listAllAccounts()
         const entry = accounts.find((a) => a.id === req.accountId)
         if (!entry) return { ok: true, value: { done: false } }
-        // 检查凭据是否已实际写入（占位条目没有凭据）。
-        //
-        // ⚠ **不能只判「resolve 出了非空字符串」**（审查发现）：占位条目被
-        //   `credentials.set` 写入过一段**残缺 JSON** 时（例如只有 `zcode_jwt`、
-        //   没有 `device_mid`），`resolve` 照样返回字符串，UI 就会弹「账号已添加」
-        //   而实际上该账号一发请求就 `凭据无效`。这里对 zcode 追加**形状校验**。
         const ref = credentialRef(entry.credentialRef)
-        const resolved = await ctx.credentials.resolve(ref)
-        if (!resolved) return { ok: true, value: { done: false } }
-        if (entry.provider === ZCODE.id) {
-          let parsed: unknown
-          try {
-            parsed = JSON.parse(resolved.value)
-          } catch {
-            return { ok: true, value: { done: false } }
-          }
-          if (!isUsableZcodeCredential(parsed)) return { ok: true, value: { done: false } }
-        }
+        // 千问办公设备码登录：占位账号在**首次 poll 成功前没有凭据**（`account.create`
+        // 明确不落盘，凭据由本分支 poll 成功后才写入）。必须放在下面通用的「凭据已
+        // 写入」闸门**之前**处理 —— 闸门排在前会把设备码轮询挡成死代码（早退
+        // done:false）：浏览器侧登录成功、应用侧却永远等到前端 5 分钟超时
+        // （2026-12-14 用户实测「一直等待」的根因）。
         if (entry.provider === QWENWORK.id) {
+          // 真值判断与下方通用闸门一致：缺凭据（undefined/null/空串）都走设备码路径。
+          if (await ctx.credentials.resolve(ref)) {
+            // 已登录的普通账号：没有待完成的登录，直接报完成。
+            return { ok: true, value: { done: true, success: true } }
+          }
           const challenge = pendingQwenworkChallenges.get(entry.id)
-          if (challenge === undefined) return { ok: true, value: { done: false } }
+          if (challenge === undefined) {
+            if ((await ctx.credentials.describe(ref)).configured) {
+              // 凭据已落盘但解不开（如系统密钥库变化，vault 已记应用日志）：
+              // 如实报失败，**不删账号**（凭据本体还在，修复密钥库后可恢复）。
+              const message = '账号凭据无法解密（系统密钥库可能已变化）。请重新登录。'
+              pendingLoginFailures.set(entry.id, message)
+              return { ok: true, value: { done: true, success: false, error: message } }
+            }
+            // worker 重启 / challenge 丢失：浏览器侧的登录已无法关联回本账号。
+            // 明确报失败（人话），不让 UI 傻等到前端超时。
+            const message = '登录会话已失效（应用重启过）。请重新添加账号登录。'
+            pendingLoginFailures.set(entry.id, message)
+            void pool.removeAccount(entry.id).catch(() => {})
+            return { ok: true, value: { done: true, success: false, error: message } }
+          }
           let payload: Record<string, unknown>
           try {
             payload = await qwenworkPollDeviceTokenOnce({
@@ -2899,6 +2917,23 @@ function registerChannelPackEndpoints(
             await pool.updateAccount(entry.id, patch)
           }
           return { ok: true, value: { done: true, success: true } }
+        }
+        // 检查凭据是否已实际写入（占位条目没有凭据）。
+        //
+        // ⚠ **不能只判「resolve 出了非空字符串」**（审查发现）：占位条目被
+        //   `credentials.set` 写入过一段**残缺 JSON** 时（例如只有 `zcode_jwt`、
+        //   没有 `device_mid`），`resolve` 照样返回字符串，UI 就会弹「账号已添加」
+        //   而实际上该账号一发请求就 `凭据无效`。这里对 zcode 追加**形状校验**。
+        const resolved = await ctx.credentials.resolve(ref)
+        if (!resolved) return { ok: true, value: { done: false } }
+        if (entry.provider === ZCODE.id) {
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(resolved.value)
+          } catch {
+            return { ok: true, value: { done: false } }
+          }
+          if (!isUsableZcodeCredential(parsed)) return { ok: true, value: { done: false } }
         }
         return { ok: true, value: { done: true, success: true } }
       }
@@ -3888,19 +3923,20 @@ function registerChannelPackEndpoints(
             }
             try {
               const percent = await mimo.fetchBalance(credential)
+              // 小米是积分制，但账号会话里的 `/api/user/usage` 只给「额度剩余
+              // 百分比」，不是积分个数。旧实现把 percent 标成 `unit:'credit'`，
+              // 面板于是把它累加成「剩余积分 85.5」（2026-12-15 用户指正）。
+              // 百分比照常展示，语义独立，不折算、不进积分总额。
               values.push({
                 accountId: entry.id,
                 nickname: entry.nickname,
-                // 读不出来就报 null + 原因，绝不写 0 冒充「余额为零」。
-                balance: percent === undefined
-                  ? null
-                  : {
-                      total: percent,
-                      packages: [],
-                      expiredTotal: 0,
-                      unit: 'credit',
-                    },
-                error: percent === undefined ? '余额读取失败' : undefined,
+                balance: null,
+                remainingPercent: percent,
+                status: percent === undefined ? 'unknown' : undefined,
+                note: percent === undefined
+                  ? '额度百分比读取失败；请到小米 Token Plan 控制台查看积分'
+                  : '小米按积分计费；这是额度剩余百分比，不是积分数量，精确积分请到 Token Plan 控制台查看',
+                error: percent === undefined ? '额度读取失败' : undefined,
               })
             } catch (error) {
               values.push({
@@ -3911,7 +3947,13 @@ function registerChannelPackEndpoints(
               })
             }
           }
-          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+          return {
+            ok: true,
+            value: {
+              accounts: values,
+              note: '小米按积分计费；当前账号会话只能读到额度剩余百分比，精确积分请到小米 Token Plan 控制台查看。',
+            } satisfies RpcCreditsBalancesResponse,
+          }
         }
         if (req.provider === DOUBAO.id) {
           const values: RpcCreditsBalanceAccount[] = []
@@ -3949,14 +3991,28 @@ function registerChannelPackEndpoints(
           return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
         }
         if (req.provider === QWENWORK.id) {
-          // 千问办公没有余额端点：所有账号如实返回 null，绝不臆造 0。
+          // 千问办公按**积分**计费（生成内容 / 处理文档 / 制作 PPT 等消耗积分），
+          // 而且有免费积分可领取 —— 之前那句「没有可用的余额查询端点」把计费
+          // 口径说成不存在，是错的（2026-12-15 用户指正）。
+          //
+          // 渠道包确实没有该积分数的查询端点：不臆造 0、不冒充额度已用尽，
+          // 只如实报无法判定，并把「积分制 + 免费积分」的口径直接写在卡片上。
           const values: RpcCreditsBalanceAccount[] = accounts.map((entry) => ({
             accountId: entry.id,
             nickname: entry.nickname,
+            enabled: entry.enabled,
             balance: null,
-            error: '千问办公没有可用的余额查询端点',
+            status: 'unknown',
+            note: '积分制，可领取免费积分；积分数请到千问办公官方客户端/网页查看',
           }))
-          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+          return {
+            ok: true,
+            value: {
+              accounts: values,
+              status: 'unknown',
+              note: '千问办公按积分计费，支持领取免费积分；当前没有积分余额查询接口，面板不显示猜测数字。',
+            } satisfies RpcCreditsBalancesResponse,
+          }
         }
         if (req.provider === CODEBUDDY.id || req.provider === WORKBUDDY.id) {
           // 两个产品共用同一套积分口径：`get-user-resource` 两边都实现。
@@ -4338,7 +4394,7 @@ function registerChannelPackEndpoints(
           return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
         }
         if (req.provider === LOOMY.id) {
-          // 余额来自 `GET /points/records`（**只读**，无副作用）。
+          // 余额来自工作区 `GET /auth/points-summary`（**只读**，无副作用）。
           // ⚠️ 刻意不用 `first-login`：那是**写**端点，在「打开面板」这种
           // 高频路径上调用会意外触发签到。
           const values: RpcCreditsBalancesResponse['accounts'] = []
@@ -4361,13 +4417,34 @@ function registerChannelPackEndpoints(
               })
               continue
             }
-            const balance = await loomy.fetchCreditBalance(credential)
+            // 带原因查询：原实现只拿到 null，面板只能显示笼统的
+            // 「凭据失效或响应异常」，用户分不清该重新登录还是等网络恢复。
+            const result = await fetchLoomyCreditDetailResult(
+              credential,
+              LOOMY,
+              config.fetchFor?.(LOOMY.id) ?? config.fetchImpl,
+            )
+            if (!result.ok) {
+              values.push({
+                accountId: account.id,
+                nickname: account.nickname,
+                balance: null,
+                error: result.message,
+              })
+              continue
+            }
+            const detail = result.detail
             values.push({
               accountId: account.id,
               nickname: account.nickname,
-              balance,
-              // 查不到时带原因（不显示成 0，0 是「已用光」的语义）。
-              ...balance === null ? { error: '积分查询失败（凭据失效或响应异常）' } : {},
+              balance: {
+                total: detail.total,
+                packages: [
+                  { name: '永久积分', unit: '积分', remaining: detail.permanent, total: detail.permanent, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '' },
+                  { name: '每日赠送', unit: '积分', remaining: detail.daily, total: detail.daily, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '' },
+                ],
+                expiredTotal: 0,
+              },
             })
           }
           return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
@@ -4637,6 +4714,13 @@ function registerChannelPackEndpoints(
         if (llm === undefined) {
           return { ok: false, error: { code: 'bad-request', message: 'llm 服务不可用' } }
         }
+        // 手动「在线更新模型」必须绕过适配器 TTL：反重力的目录是**按当前账号**
+        // 从上游拉的，TTL 内直接返回旧快照会让界面长期停在上一份清单/静态兜底。
+        // 放在 listModels 之前，后面同步 listAllModels 取到的才是刚刷新的目录。
+        const catalogRefresher = modelAdapters?.[req.provider]
+        if (req.force === true && catalogRefresher?.refreshCatalog !== undefined) {
+          await catalogRefresher.refreshCatalog(undefined, true).catch(() => undefined)
+        }
         let models: Array<{ id: string; name: string }>
         try {
           models = await llm.listModels(req.provider)
@@ -4713,8 +4797,12 @@ function registerChannelPackEndpoints(
           }
         }
         const catalogOrigin = catalogSource?.catalogSource?.()
+        const catalogFailure = catalogSource?.catalogFailure?.()
         const value: RpcModelListResponse = {
           ...catalogOrigin === undefined ? {} : { source: catalogOrigin },
+          ...catalogFailure === undefined || catalogFailure === ''
+            ? {}
+            : { note: catalogFailure },
           models: catalog.map((model) => ({
             id: model.id,
             name: model.name,

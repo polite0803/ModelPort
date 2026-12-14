@@ -103,10 +103,17 @@ import type { AggregateEntry } from '../../../shared/aggregate'
  * arrive through `modelsUrl` after the user saves a key.
  *
  * `ctyun_token` was added on 2026-12-14: 天翼云星辰 TokenHub 的在线推理网关，
- * 官方「如何调用 API」给出 https://ai.ctaigw.cn/v1 与 Bearer 服务组 APIKey，
+ * 官方「如何调用 API」文档示例给出 https://ai.ctaigw.cn/v1；用户核对的官方
+ * baseUrl 为 https://api-maas.teleai.com.cn/v1，2026-12-15 起本条目采用后者
+ *（两者都要求 Bearer 服务组 APIKey / AppKey），
  * OpenAI 兼容 Chat Completions；每个主账号每模型可领一次 14 天免费量包。
  * 编程 Token Plan 使用另一套 /coding/v1 地址与 cp_ 专属 Key，不与此条目混用。
  * 基线模型 id 留空，保存 Key 后由 modelsUrl 同步真实 id（官方 id 即模型名）。
+ * 官方模型列表 API 文档（https://www.ctyun.cn/document/11061839/11062357）
+ * 逐字给出 `Authorization: Bearer AppKey`；`AppKey` 就是控制台「API Key 管理」
+ * 里服务组上的 API Key，不是编程 Token Plan 的 cp_ 专属 Key。旧文档示例的
+ * `https://ai.ctaigw.cn/v1/models` 与用户核对的 `api-maas.teleai.com.cn/v1/models`
+ * 不可混用凭据；本条目默认后者。
  *
  * The array now carries 104 entries / 642 models (2026-11-12 header said 94 / 641:
  * that line predates the 2026-11-10..12 batches; 2026-12-02 refreshed opencode_go).
@@ -3801,13 +3808,14 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "name": "天翼云星辰 TokenHub",
     "category": "apikey",
     "authKind": "apiKey",
-    "baseUrl": "https://ai.ctaigw.cn/v1",
+    "baseUrl": "https://api-maas.teleai.com.cn/v1",
     "wire": "openai-chat",
     "models": [],
-    "authUrl": "https://ctxirang.ctyun.cn/maas/experienceCenter",
+    "authUrl": "https://ctxirang.ctyun.cn/maas/apiKeyManage",
     "envVar": "CTYUN_TOKENHUB_API_KEY",
-    "modelsUrl": "https://ai.ctaigw.cn/v1/models",
-    "notes": "天翼云星辰 TokenHub 在线推理网关。官方「如何调用 API」给出国内算力 https://ai.ctaigw.cn/v1、鉴权 Bearer 服务组 APIKey；OpenAI 兼容 Chat Completions 支持 stream、tool_calls 与 Anthropic 兼容 Messages。免费量包需在控制台「在线推理」对支持模型手动领取（0 元支付），同一主账号每模型限领一次、有效期 14 天，仅抵扣在线实时推理；编程 Token Plan 走 /coding/v1 与 cp_ 专属 Key，与本条目隔离。官方模型列表 API 的模型 id 即模型名且动态变化，基线留空，保存 Key 后由 modelsUrl 同步。",
+    "modelsUrl": "https://api-maas.teleai.com.cn/v1/models",
+    "headers": { "Accept": "application/json" },
+    "notes": "天翼云星辰 TokenHub 在线推理网关。按用户核对的官方地址，baseUrl 与模型清单端点均为 https://api-maas.teleai.com.cn/v1[/models]（旧文档示例里的 https://ai.ctaigw.cn/v1 已不作为本条目默认值）；官方另一份模型列表 API 文档示例仍写 ai.ctaigw.cn/v1/models、鉴权为 Authorization: Bearer AppKey。两者都要求控制台左侧「API Key 管理」创建服务组并开启模型服务后，在服务组上复制 API Key（AppKey），不是编程 Token Plan 的 cp_ 专属 Key。401 api_key_not_found / ApiKey不正确通常是 Key 类型用错、服务组/模型服务未生效，或地址与凭据不属于同一套端点——请改用在线推理服务组的 API Key，不要填 cp_ 专属 Key。OpenAI 兼容 Chat Completions 支持 stream、tool_calls；免费量包需在控制台「在线推理」对支持模型手动领取（0 元支付），同一主账号每模型限领一次、有效期 14 天，仅抵扣在线实时推理；编程 Token Plan 走 /coding/v1 与 cp_ 专属 Key，与本条目隔离。模型 id 从模型详情页取得且动态变化，基线留空，保存 Key 后由 modelsUrl 同步。",
     "website": "https://www.ctyun.cn/products/maas"
   },
 ]

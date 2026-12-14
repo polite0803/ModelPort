@@ -77,6 +77,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveChannelPackHome } from './channel-pack-store.js'
 import { formatClaimGains } from './credits.js'
+import { LOBSTERAI } from './lobsterai-product.js'
 import { ZCODE } from './zcode-product.js'
 import type { BadgeRpcResult } from './usage-badge.js'
 import type { RpcCreditsClaimAllResponse, RpcUsageAutoCheckinState } from './types.js'
@@ -433,8 +434,19 @@ export function isUnsupportedCheckin(message: string): boolean {
  * - 用户仍可在面板里**手动**点 zcode 的「一键领取积分」—— 那是有意行为，
  *   浏览器弹出来是用户自己能理解的交互。
  */
+/**
+ * 无人值守签到排除表。
+ *
+ * LobsterAI 与 zcode 同属「以消费者账号直连官方接口」的渠道：一旦上游按
+ * 非官方客户端处置账号，自动签到是唯一完全可避免的那部分请求 —— 它在没有
+ * 任何用户输入的时候，拿全部账号去敲同一个活动端点。已有两个账号被禁用，
+ * 自动签到是唯一能在无人操作时持续制造这类流量的路径，故这里默认排除，
+ * 保留面板里的手动「一键领取」给用户显式触发。
+ *
+ * 用户打开「自动签到」时，本渠道只显示「需手动签到」，不会自动发任何请求。
+ */
 export function isAutoCheckinExcluded(provider: string): boolean {
-  return provider === ZCODE.id
+  return provider === ZCODE.id || provider === LOBSTERAI.id
 }
 
 /** 把一轮结果拼成一句中文摘要（给状态灯提示与日志用）。 */

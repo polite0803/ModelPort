@@ -83,19 +83,25 @@ export function quotaEndpointHost(endpoint: string): string {
 /**
  * 所有端点都失败时的一句话。
  *
- * 优先报 401/403（凭据或授权层面，用户最该处理的那类），否则报最后一个端点。
- * 括号里点名 **host**：只说「被拒」会让人以为账号坏了，而实际可能只是某个
- * host 不服务这个账号（2026-12-10 的 sandbox 403 就是这样）。
+ * ⚠️ 不再「第一个 401/403 命中就收口」（2026-12-15 用户报障）：沙箱端点对
+ * 没有沙箱授权的账号先回 403 + HTML，旧实现把这一枪当成整次查询的结论，
+ * 后续 daily / prod 的结果全被吞掉。这里把每个端点的结果都列出来，用户才能
+ * 看出「只是 sandbox 不服务这个账号」还是「所有端点都拒了」。
+ *
+ * 401/403 只决定开头的措辞（「被拒」比「失败」更需要用户留意），不决定
+ * 只报哪一个 host。每条仍然点名 host，且不把整页 HTML 贴进来。
  */
 export function describeQuotaFailures(failures: readonly QuotaAttemptFailure[]): string {
-  const rejected = failures.find((item) => item.status === 401 || item.status === 403)
-  if (rejected !== undefined) {
-    return `配额查询被拒（HTTP ${rejected.status}，${rejected.host}）${rejected.hint}`
-  }
-  const last = failures[failures.length - 1]
-  if (last === undefined) return '配额查询失败：没有可用的端点'
-  if (last.status === undefined) return `配额查询网络失败（${last.host}）${last.hint}`
-  return `配额查询失败（HTTP ${last.status}，${last.host}）${last.hint}`
+  if (failures.length === 0) return '配额查询失败：没有可用的端点'
+  const rejected = failures.some((item) => item.status === 401 || item.status === 403)
+  const prefix = rejected ? '配额查询被拒' : '配额查询失败'
+  const details = failures
+    .map((item) => {
+      const status = item.status === undefined ? '网络失败' : `HTTP ${item.status}`
+      return `${item.host}（${status}）${item.hint}`
+    })
+    .join('；')
+  return `${prefix}：${details}`
 }
 
 /**

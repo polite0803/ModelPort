@@ -780,6 +780,8 @@ interface ChannelsAPI {
   list: () => Promise<{ success: boolean; reason?: string; channels: ChannelView[] }>
   accountCounts: () => Promise<Record<string, { total: number; enabled: number }>>
   rpc: (method: string, payload?: unknown) => Promise<ChannelRpcResult>
+  /** 豆包工作一键登录：桌面主进程开临时窗口抓 Cookie，再复用 doubao.addAccount 落盘。 */
+  doubaoBrowserLogin: (nickname?: string) => Promise<ChannelRpcResult>
   credits: (id: string) => Promise<ChannelCredits>
   /** 一次问完多家渠道的积分：远程 UI 上是 1 笔管理面请求，不是每家 1 笔。 */
   creditsAll: (ids: string[]) => Promise<Record<string, ChannelCredits>>

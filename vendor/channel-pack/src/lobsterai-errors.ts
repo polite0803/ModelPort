@@ -35,10 +35,15 @@ export type LobsteraiErrorKind =
   /** 会话终止：refresh_token 被拒（40100 / 40101），只能重新登录。 */
   | 'session-dead'
   /**
-   * Upstream stopped serving **this account** and told us why: use the official
-   * client. Terminal - retrying, rotating or re-logging in cannot recover it.
+   * 上游明确表示不再为**这个账号**服务（要求走官方客户端）。终态：重试、换号
+   * 或重新登录都无法恢复，必须停在当前账号。
    */
   | 'service-stopped'
+  /**
+   * 账号级风控处置（异常 / 违规 / 审核中）。与 `service-stopped` 同样不换号：
+   * 再发一遍请求只会把这批账号一起拖进处置范围。
+   */
+  | 'account-risk'
   /** 上游偶发 404。Go 侧短冷却且**不累计** errCount（防雪崩）。 */
   | 'not-found'
   /** 5xx 上游故障。 */
@@ -100,6 +105,21 @@ export const LOBSTERAI_SERVICE_STOPPED_MARKERS: readonly string[] = [
   'official channel', 'official app', 'account suspended', 'account disabled',
 ]
 
+/**
+ * 账号级风控标记：上游在封禁前通常先回「违规 / 异常 / 风控」这类处置文案。
+ *
+ * 单独成表、且**只在确认是账号级措辞时命中**，是为了不把按请求的内容审核也
+ * 误判成封号（`内容违规` 这类字眼既有账号级也有单条消息级，不能裸匹配）。
+ * 命中的处理与 `service-stopped` 相同：停在当前账号，不把同一段对话重放到
+ * 池里的下一个账号 —— 重放正是把一个已被盯上的账号扩散成多个的常见放大器。
+ */
+export const LOBSTERAI_ACCOUNT_RISK_MARKERS: readonly string[] = [
+  '账号异常', '账号违规', '账号存在风险', '账号风险', '账号异常行为', '账号风险行为', '账号存在异常行为',
+  '违反用户协议', '账号违规操作', '账号已被限制', '账号被限制',
+  'account at risk', 'account under review', 'suspicious activity',
+  'unusual activity detected on this account', 'unusual activity on this account', 'terms of service violation',
+]
+
 /** HTTP 402 Payment Required：最直接的「余额不足」信号。 */
 const HTTP_PAYMENT_REQUIRED = 402
 const HTTP_TOO_MANY_REQUESTS = 429
@@ -140,6 +160,11 @@ export function classifyLobsteraiError(status: number, body: string): LobsteraiE
   // the identical conversation body onto the next accounts.
   for (const marker of LOBSTERAI_SERVICE_STOPPED_MARKERS) {
     if (lower.includes(marker.toLowerCase()) || body.includes(marker)) return 'service-stopped'
+  }
+  // 账号级风控先于余额/状态码：同一条封禁理由可能同时带积分措辞，先判额度会把
+  // 终态降级成「可换号的暂时失败」。
+  for (const marker of LOBSTERAI_ACCOUNT_RISK_MARKERS) {
+    if (lower.includes(marker.toLowerCase()) || body.includes(marker)) return 'account-risk'
   }
 
   if (status === HTTP_PAYMENT_REQUIRED) return 'hard-credit'
@@ -197,9 +222,19 @@ export function classifyLobsteraiStreamError(message: string): LobsteraiErrorKin
 }
 
 /**
+ * 该类别是否属于账号级终态：收到这类信号后再敲别的号只会加速扩散。
+ *
+ * 用于适配器的「不换号、尽快停车」判定；与「凭据过期」不同，这两类都不是
+ * 重新登录能解决的，必须在池里留下明确标记，并停止任何自动请求。
+ */
+export function isLobsteraiAccountTerminal(kind: LobsteraiErrorKind): boolean {
+  return kind === 'service-stopped' || kind === 'account-risk'
+}
+
+/**
  * 该类别是否应当触发「换下一个账号」（而不是直接把错误抛给用户）。
  *
- * **除成功与 `service-stopped` 外的每一类都换号**，严格对齐 Go 的 `handler.go:218-243`：
+ * **除成功与账号级终态外的每一类都换号**，严格对齐 Go 的 `handler.go:218-243`：
  * 那个 switch 的**每一个分支都以 `continue` 结尾**（`ErrHardCredit`、
  * `ErrSoftRate`、`ErrSessionDead`、`ErrNotFound`、default 全是），
  * 也就是「任何非 2xx 都轮转到下一个账号」，最多换 `MaxRotate`(3) 次，
@@ -217,11 +252,10 @@ export function classifyLobsteraiStreamError(message: string): LobsteraiErrorKin
  * 本插件采纳前者（对齐 Go），不用后者（复用已有的 `modelRateLimits`）。
  */
 export function shouldRotateLobsteraiAccount(kind: LobsteraiErrorKind): boolean {
-  // `service-stopped` is the one class that must NOT rotate: the next account
-  // would receive the same conversation body, and if the upstream is enforcing
-  // client identity rather than accounting, that is how one flagged account
-  // turns into several.
-  return kind !== 'none' && kind !== 'service-stopped'
+  // 账号级终态（`service-stopped` / `account-risk`）绝不能换号：下一个账号会
+  // 收到同一段对话正文，而上游若盯的是客户端身份或行为模式，重放就是把一个
+  // 被处置的账号扩散成好几个。
+  return kind !== 'none' && !isLobsteraiAccountTerminal(kind)
 }
 
 /**
@@ -239,7 +273,10 @@ export function shouldRotateLobsteraiAccount(kind: LobsteraiErrorKind): boolean 
  * 「这个模型受限」，而不是「这个账号出过错」。
  */
 export function recordsLobsteraiRateLimit(kind: LobsteraiErrorKind): boolean {
-  return kind === 'hard-credit' || kind === 'soft-rate' || kind === 'not-found'
+  // 账号级终态会被 parkStoppedAccount 以 `enabled:false` 永久移出选号，
+  // 再写限流徽章毫无意义（且会把「封号」伪装成「稍后恢复」）。
+  return !isLobsteraiAccountTerminal(kind)
+    && (kind === 'hard-credit' || kind === 'soft-rate' || kind === 'not-found')
 }
 
 /**
@@ -251,7 +288,8 @@ export function recordsLobsteraiRateLimit(kind: LobsteraiErrorKind): boolean {
  * 把网络抖动也当成了终态。
  */
 export function isLobsteraiTerminalError(kind: LobsteraiErrorKind): boolean {
-  return kind === 'session-dead'
+  // 账号级终态也不能再走「刷新后重试」：accounts are parked, not re-login recoverable.
+  return kind === 'session-dead' || isLobsteraiAccountTerminal(kind)
 }
 
 /**

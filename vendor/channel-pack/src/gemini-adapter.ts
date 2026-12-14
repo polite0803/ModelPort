@@ -339,6 +339,17 @@ export class GeminiAdapter extends LlmAdapter {
       : 'static-fallback'
   }
 
+  /**
+   * 最近一次目录拉取失败的原因，供 `model.list` 上抛给渠道页。
+   *
+   * ⚠️ 只返回本次进程里的**真实失败记录**：成功后清空、没失败过就 undefined。
+   * 失败文案可能含上游原文，RPC 层写入的是独立 `note` 字段，绝不拼进展示名
+   * 或模型请求体（网关不向模型对话注入自造文本）。
+   */
+  catalogFailure(): string | undefined {
+    return this.catalogFailure
+  }
+
   /** 记下失败原因；日志按分钟节流（目录在失败时会随每次页面打开重试）。 */
   private recordCatalogFailure(reason: string): void {
     this.catalogFailure = reason

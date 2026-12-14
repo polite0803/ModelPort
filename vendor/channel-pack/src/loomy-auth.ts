@@ -38,7 +38,12 @@ import {
   startLoomyWechatLoginFlow,
   type StartedLoomyWechatLoginFlow,
 } from './loomy-wechat-login.js'
-import { claimLoomyDailyQuota, fetchLoomyCreditBalance, fetchLoomyCreditDetail } from './loomy-credits.js'
+import {
+  claimLoomyDailyQuota,
+  fetchLoomyCreditBalance,
+  fetchLoomyCreditDetail,
+  fetchLoomyCreditDetailResult,
+} from './loomy-credits.js'
 import {
   claimAllLoomyOnboardingTasks,
   fetchLoomyOnboardingTasks,
@@ -508,6 +513,11 @@ export class LoomyAuth extends Service {
   /** 查询积分余额（只读，两池映射成 CreditBalance）。 */
   async fetchCreditBalance(credential: LoomyCredential) {
     return fetchLoomyCreditBalance(credential, this.product, this.fetchImpl)
+  }
+
+  /** 查询积分余额并保留失败原因（面板用）；与 fetchCreditBalance 同一端点。 */
+  async fetchCreditBalanceDetailed(credential: LoomyCredential) {
+    return fetchLoomyCreditDetailResult(credential, this.product, this.fetchImpl)
   }
 
   /** 查询积分两池明细（只读）。 */

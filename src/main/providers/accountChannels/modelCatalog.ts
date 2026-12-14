@@ -150,6 +150,14 @@ export function readModelListSource(value: unknown): ChannelModelSource | undefi
     : undefined
 }
 
+/** 读渠道包上抛的目录失败原因；只认非空字符串，避免外部数据撑爆面板。 */
+export function readModelListNote(value: unknown): { note?: string } {
+  const note = (value as { note?: unknown } | undefined)?.note
+  return typeof note === 'string' && note.trim() !== ''
+    ? { note: note.slice(0, 600) }
+    : {}
+}
+
 function positiveInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : undefined
 }

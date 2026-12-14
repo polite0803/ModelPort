@@ -1,25 +1,21 @@
 import { withQueueAccountRotation } from './queue-rotation.js'
-import { checkQueuedResponse } from './model-queue.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
-import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { AccountPool, providerCatalogVisible } from './account-pool.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
-import { settingsNamespaceFor } from './settings-compat.js'
-import { isNuwaxExpired, nuwaxChatHeaders, nuwaxBusinessHeaders, type NuwaxCredential, type NuwaxRemoteModel, type NuwaxFallbackModel } from './nuwax.js'
-import { product } from './nuwax-product.js'
+import { nuwaxOpenApiHeaders, type NuwaxCredential, type NuwaxRemoteModel, type NuwaxFallbackModel } from './nuwax.js'
+import { chatPath, openApiPaths, product } from './nuwax-product.js'
+import { extractConversationId, safeJson } from './nuwax-auth.js'
 import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
 import {
-  collectImages,
-  consumeOpenAiSse,
+  contentToText,
   errorDetail,
   httpErrorCode,
   isTransportError,
-  requiredArgsToolsOption,
-  serializeMessages,
 } from './openai-compat.js'
 
 export const PROVIDER = 'nuwax'
@@ -40,9 +36,11 @@ export class NuwaxAdapter extends LlmAdapter {
   private readonly fallbackIndex: ReadonlyMap<string, NuwaxFallbackModel>
   private remoteModels: NuwaxRemoteModel[] | undefined
   private readonly catalogGate = new RemoteCatalogGate()
+  private readonly options: NuwaxAdapterOptions
 
-  constructor(private readonly options: NuwaxAdapterOptions) {
+  constructor(options: NuwaxAdapterOptions) {
     super()
+    this.options = options
     this.fetchImpl = options.fetchImpl ?? fetch
     this.fallbackIndex = new Map(this.product.fallbackModels.map((m) => [m.id, m]))
   }
@@ -120,123 +118,235 @@ export class NuwaxAdapter extends LlmAdapter {
     }
   }
 
+  /**
+   * 无头推理（v1，单模型）：OpenApi 通道，用 user key + 云端 agent。
+   *
+   * 流程：`conversation/add`（建会话）→ `chat/{cid}`（该 POST 本身回 SSE）→
+   * 逐帧解析 Nuwax `MESSAGE`（正文增量）/ `FINAL_RESULT`（成功 + token）。
+   *
+   * v1 是**纯文本**模型：不支持工具 / 图片 / 思考，故直接产最简
+   * `StreamChunk` 序列（block-start → text-delta* → block-end → usage? →
+   * finish），不套 `consumeOpenAiSse` 的完整 OpenAI 机器（见 zcode-anthropic.ts
+   * 的同款手写范式）。
+   *
+   * ⚠️ 会话是**服务端有状态**（按 cid），但 v1 每发都新建会话（`conversation/add`），
+   * 上下文靠**把整段历史折叠进单个 `message` 字符串**带过去，不靠持久 cid ——
+   * 这是 v1 的显式取舍（多轮上下文「在内容里」而非「在服务端」）。
+   */
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    const imageRefs = new Map<string, unknown>()
-    for (const message of options.messages) {
-      if (Array.isArray(message.content)) collectImages(message.content, imageRefs)
-    }
-    const all = await this.loadModels()
-    const entry = all.find((item) => item.id === options.model)
-    let imageUrls: Map<string, string> | undefined
-    if (imageRefs.size > 0) {
-      if (entry?.supportsImage !== true) {
-        throw new LlmError(`nuwax: 模型 "${options.model}" 不支持图片输入`, 'UNSUPPORTED_CONTENT')
-      }
-      if (this.options.readImage === undefined) {
-        throw new LlmError('nuwax: 图片输入需要附件服务', 'UNSUPPORTED_CONTENT')
-      }
-      imageUrls = new Map()
-      for (const [id, ref] of imageRefs) {
-        const image = await this.options.readImage(ref)
-        if (image === undefined) continue
-        imageUrls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`)
-      }
-    }
-
+    // 资源就绪检查：推理只需 api_key + agent_id（ukey 稳定不过期，**不**要求 ticket 新鲜）。
     let credential = await this.options.resolveCredential(options.model)
-    let accountId = credential === undefined ? undefined
-      : await this.options.accountPool?.findAccountIdByCredential(this.product.id, credential.access_token)
-    if (credential === undefined || isNuwaxExpired(credential)) {
-      credential = await this.options.refresh(accountId || undefined) ?? await this.options.resolveCredential(options.model)
+    const hasResources = (c: NuwaxCredential | undefined): boolean =>
+      c !== undefined && c.api_key !== undefined && c.api_key.length > 0 && c.agent_id !== undefined
+    if (!hasResources(credential)) {
+      // 资源缺失（旧凭据 / 未自举）：让 refresh 补齐（ticket 有效时），补齐失败则如实报错。
+      const refreshed = await this.options.refresh()
+      if (refreshed !== undefined) credential = refreshed
     }
-    if (credential === undefined || credential.access_token.length === 0) {
-      throw new LlmError('nuwax: no usable credential; log in first', 'MISSING_CREDENTIAL')
+    if (!hasResources(credential)) {
+      throw new LlmError(
+        'nuwax: OpenApi 资源未就绪（缺 user key 或云端 agent），请先登录并完成自举',
+        'MISSING_CREDENTIAL',
+      )
+    }
+    let apiKey = credential!.api_key!
+    let agentId = credential!.agent_id!
+
+    // 1) 建会话（ukey）。
+    let cid: number
+    try {
+      cid = await this.openConversation(apiKey, agentId, options.signal)
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      if (!(error instanceof LlmError) || (error.status !== 401 && error.status !== 403)) throw error
+      // 鉴权失败（ukey 被服务端作废 / 失效）：换一次凭据（refresh 会重读 / 补齐），重试一次。
+      const refreshed = await this.options.refresh()
+      if (refreshed === undefined || !hasResources(refreshed)) throw error
+      apiKey = refreshed.api_key!
+      agentId = refreshed.agent_id!
+      cid = await this.openConversation(apiKey, agentId, options.signal)
     }
 
-    const messages = serializeMessages(options.messages, imageUrls)
-    const wireMessages = options.system !== undefined && options.system.length > 0
-      ? [{ role: 'system', content: options.system }, ...messages]
-      : messages
+    // 2) 发起推理（POST 本身回 SSE）并逐帧产出（用会话成功所用的 key）。
+    yield* this.consumeChatSse(apiKey, cid, buildNuwaxMessageText(options), options)
+  }
 
-    const buildBody = (): string => JSON.stringify({
-      model: options.model,
-      messages: wireMessages,
-      stream: true,
-      ...options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {},
-      ...options.temperature !== undefined ? { temperature: options.temperature } : {},
-      ...options.stop !== undefined && options.stop.length > 0 ? { stop: options.stop } : {},
-      ...options.tools !== undefined && options.tools.length > 0
-        ? { tools: options.tools.map((tool) => ({ type: 'function', function: { name: tool.name, ...tool.description.length > 0 ? { description: tool.description } : {}, ...tool.parameters === undefined ? {} : { parameters: tool.parameters } } })) }
-        : {},
-    })
-
-    const send = async (token: string): Promise<Response> => {
-      try {
-        return await this.fetchImpl(`${this.product.apiBase}/api/v1/chat/completions`, {
-          method: 'POST',
-          headers: nuwaxChatHeaders(token),
-          body: buildBody(),
-          signal: options.signal,
-        }).then(checkQueuedResponse)
-      } catch (error) {
-        if (options.signal?.aborted) throw error
-        if (isTransportError(error)) {
-          throw new LlmError(`nuwax: transport error: ${error instanceof Error ? error.message : String(error)}`, 'TRANSPORT', { cause: error as Error })
-        }
-        throw error
+  /** `conversation/add`（ukey）→ cid。401/403 抛带 status 的 LlmError（供调用方重试）。 */
+  private async openConversation(apiKey: string, agentId: number, signal?: AbortSignal): Promise<number> {
+    let resp: Response
+    try {
+      resp = await this.fetchImpl(`${this.product.apiBase}${openApiPaths.conversationAdd}`, {
+        method: 'POST',
+        headers: nuwaxOpenApiHeaders(apiKey),
+        body: JSON.stringify({ agentId }),
+        ...signal !== undefined ? { signal } : {},
+      })
+    } catch (error) {
+      if (signal?.aborted) throw error
+      if (isTransportError(error)) {
+        throw new LlmError(`nuwax: 创建会话传输错误：${error instanceof Error ? error.message : String(error)}`, 'TRANSPORT', { cause: error as Error })
       }
+      throw error
+    }
+    const text = await resp.text().catch(() => '')
+    if (resp.status === 401 || resp.status === 403) {
+      throw new LlmError(`nuwax: 创建会话被拒（HTTP ${resp.status}）：${errorDetail(text)}`, httpErrorCode(resp.status), { status: resp.status })
+    }
+    if (!resp.ok) {
+      throw new LlmError(`nuwax: 创建会话失败（HTTP ${resp.status}）：${errorDetail(text)}`, httpErrorCode(resp.status), { status: resp.status })
+    }
+    const cid = extractConversationId(safeJson(text))
+    if (cid === undefined) {
+      throw new LlmError(`nuwax: 创建会话响应缺少 cid：${errorDetail(text)}`, 'SERVER', { status: resp.status })
+    }
+    return cid
+  }
+
+  /**
+   * `chat/{cid}`（ukey，POST 回 SSE）逐帧产出 `StreamChunk`。
+   *
+   * 帧语义（实测）：多条 `MESSAGE`（`data.text` 增量正文）+ 收尾 `FINAL_RESULT`
+   * （`success` / `error` / `promptTokens` / `completionTokens` / `totalTokens`）。
+   */
+  private async *consumeChatSse(
+    apiKey: string,
+    cid: number,
+    messageText: string,
+    options: GenerateOptions,
+  ): AsyncIterable<StreamChunk> {
+    let resp: Response
+    try {
+      resp = await this.fetchImpl(`${this.product.apiBase}${chatPath(cid)}`, {
+        method: 'POST',
+        headers: nuwaxOpenApiHeaders(apiKey),
+        body: JSON.stringify({ conversationId: cid, message: messageText, agentMode: 'yolo' }),
+        ...options.signal !== undefined ? { signal: options.signal } : {},
+      })
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      if (isTransportError(error)) {
+        throw new LlmError(`nuwax: 推理传输错误：${error instanceof Error ? error.message : String(error)}`, 'TRANSPORT', { cause: error as Error })
+      }
+      throw error
+    }
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '')
+      throw new LlmError(`nuwax: 推理失败（HTTP ${resp.status}）：${errorDetail(text)}`, httpErrorCode(resp.status), { status: resp.status })
+    }
+    const reader = resp.body?.getReader()
+    if (reader === undefined) {
+      throw new LlmError('nuwax: 推理响应没有 body', 'EMPTY_RESPONSE')
     }
 
-    const tried = new Set<string>()
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (accountId) tried.add(accountId)
-      let emitted = false
-      try {
-        let response = await send(credential.access_token)
-        if (response.status === 401 || response.status === 403) {
-          await response.body?.cancel()
-          credential = await this.options.refresh(accountId || undefined) ?? await this.options.resolveCredential(options.model)
-          if (credential === undefined || credential.access_token.length === 0) {
-            throw new LlmError('nuwax: credential expired and refresh failed', 'AUTH', { status: response.status })
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let textBlock = '' // 累积正文（block-end 的权威文本）
+    let textStarted = false
+    let finalResult: NuwaxFinalResult | undefined
+    let sawFrame = false
+    const processLine = (line: string): StreamChunk[] => {
+      if (!line.startsWith('data:')) return []
+      const payload = line.slice(5).trim()
+      let frame: Record<string, unknown>
+      try { frame = JSON.parse(payload) } catch { return [] }
+      sawFrame = true
+      const chunks: StreamChunk[] = []
+      const data = (typeof frame.data === 'object' && frame.data !== null ? frame.data : undefined) as Record<string, unknown> | undefined
+      if (frame.eventType === 'MESSAGE') {
+        const text = data?.text
+        if (typeof text === 'string' && text.length > 0) {
+          if (!textStarted) {
+            textStarted = true
+            chunks.push({ type: 'block-start', index: 0, blockType: 'text' })
           }
-          response = await send(credential.access_token)
+          textBlock += text
+          chunks.push({ type: 'text-delta', index: 0, text })
         }
-        if (!response.ok) {
-          const errorText = await response.text().catch(() => '')
-          throw new LlmError(`nuwax: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
-        }
-        for await (const chunk of consumeOpenAiSse(response, { signal: options.signal }, {
-          label: 'nuwax',
-          firstTokenTimeoutMs: 120_000,
-          chunkTimeoutMs: 120_000,
-          ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
-          ...requiredArgsToolsOption(options.tools),
-        })) {
-          emitted = true
-          yield chunk
-        }
-        return
-      } catch (error) {
-        if (options.signal?.aborted || !(error instanceof LlmError) || error.code !== 'QUOTA_EXCEEDED') throw error
-        if (emitted || attempt === 2 || this.options.nextAccount === undefined) throw error
-        const next = await (this.options.nextAccount?.(options.model, tried))
-        if (next === undefined || tried.has(next.accountId)) throw error
-        accountId = next.accountId
-        credential = next.credential
-        if (isNuwaxExpired(credential)) credential = await this.options.refresh(accountId) ?? credential
+      } else if (frame.eventType === 'FINAL_RESULT') {
+        finalResult = data as NuwaxFinalResult | undefined
       }
+      return chunks
+    }
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let newline: number
+        while ((newline = buffer.indexOf('\n')) !== -1) {
+          for (const chunk of processLine(buffer.slice(0, newline).trim())) yield chunk
+          buffer = buffer.slice(newline + 1)
+          if (finalResult !== undefined) break
+        }
+        if (finalResult !== undefined) break
+      }
+      // flush：上游若省略末尾换行，最后一行仍要解析（Nuwax 实测每行 data: 自带 \n，此处纯防御）。
+      for (const chunk of processLine(buffer.trim())) yield chunk
+    } finally {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+
+    // 正文 block-end（权威文本；空则不发，避免污染会话）。
+    if (textBlock.trim().length > 0) {
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: textBlock } }
+    }
+
+    // usage：只在拿到任一 token 时发（缺则省略，绝不写 0 冒充「无数据」）。
+    const fin = finalResult
+    const inputTokens = fin?.promptTokens
+    const outputTokens = fin?.completionTokens
+    const totalTokens = fin?.totalTokens
+    if (typeof inputTokens === 'number' || typeof outputTokens === 'number' || typeof totalTokens === 'number') {
+      const usage: TokenUsage = { inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0 }
+      if (typeof totalTokens === 'number') usage.totalTokens = totalTokens
+      yield { type: 'usage', usage }
+    }
+
+    if (finalResult !== undefined) {
+      if (finalResult.success === false) {
+        const detail = typeof finalResult.error === 'string' && finalResult.error.length > 0
+          ? finalResult.error
+          : '（上游未给出错误详情）'
+        throw new LlmError(`nuwax: 上游推理失败：${detail}`, 'SERVER')
+      }
+      // success === true（或 success 缺省但已出字 / 出过 FINAL_RESULT）→ 正常收场。
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } else if (sawFrame || textBlock.length > 0) {
+      // 收到过帧但没有 FINAL_RESULT → 流被掐断，报不完整（harness 可重试）。
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    } else {
+      // 完全没有帧 / 没有内容 → 空响应，显式报错（harness 会重试）。
+      throw new LlmError('nuwax: 模型返回了空响应（无任何推理帧）', 'EMPTY_RESPONSE')
     }
   }
 }
 
-function errorDetail(text: string): string {
-  try {
-    const data = JSON.parse(text) as Record<string, unknown>
-    const error = typeof data.error === 'object' && data.error !== null ? data.error as Record<string, unknown> : data
-    return String(error.message ?? error.msg ?? text)
-  } catch {
-    return text || 'unknown error'
+/** Nuwax `FINAL_RESULT.data`（只声明本层读取的字段）。 */
+interface NuwaxFinalResult {
+  success?: boolean
+  error?: string | null
+  outputText?: string
+  promptTokens?: number
+  completionTokens?: number
+  totalTokens?: number
+  startTime?: number
+  endTime?: number
+}
+
+/**
+ * 把整段会话折叠成 Nuwax 期望的**单个** `message` 字符串（v1 不靠持久 cid 带上下文，
+ * 靠把系统 + 全部历史塞进这一发）。`contentToText` 展平字符串 / 块数组两种 content。
+ */
+function buildNuwaxMessageText(options: GenerateOptions): string {
+  const lines: string[] = []
+  if (typeof options.system === 'string' && options.system.length > 0) {
+    lines.push(`system: ${options.system}`)
   }
+  for (const message of options.messages) {
+    lines.push(`${message.role}: ${contentToText(message.content)}`)
+  }
+  return lines.join('\n')
 }
 
 export function registerNuwaxLlm(ctx: Context, options: NuwaxAdapterOptions): NuwaxAdapter {

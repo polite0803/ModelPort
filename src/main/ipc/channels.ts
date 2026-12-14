@@ -169,6 +169,9 @@ export const IpcChannels = {
   CHANNELS_SET_MODEL_DISABLED: 'channels:setModelDisabled',
   CHANNELS_CLEAR_DEAD_MODELS: 'channels:clearDeadModels',
   CHANNELS_CHANGED: 'channels:changed',
+  // 豆包工作：桌面端开临时登录窗口、自动抓 Cookie 并写回渠道包凭据库。
+  // 无头宿主没有窗口能力，保留原手工粘贴表单。
+  DOUBAO_BROWSER_LOGIN: 'doubao:browserLogin',
 
   ACCOUNTS_GET_ALL: 'accounts:getAll',
   ACCOUNTS_GET_BY_ID: 'accounts:getById',

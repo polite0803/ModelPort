@@ -54,6 +54,8 @@ export interface DesktopCapabilities extends SystemCapabilities {
   quitAndInstall(): void
   /** Window buttons, including the hide-or-quit decision the close button makes. */
   window(action: WindowAction, theme?: string): void
+  /** Open an isolated third-party login window and hand back its session cookies. */
+  openBrowserLogin(options: { url: string; partition: string; timeoutMs?: number }): BrowserLoginSession
 }
 
 export type WindowAction =
@@ -129,6 +131,24 @@ export function isHostBound(): boolean {
  */
 export function hostResourceRoot(): string | undefined {
   return host ? host.getResourceRoot() : undefined
+}
+
+/**
+ * Electron Cookie 的最小形状（浏览器登录只需要这几项，避免 gateway closure
+ * 为了一个类型去 import electron）。
+ */
+export interface BrowserCookie {
+  name: string
+  value: string
+  domain?: string
+}
+
+/** 一次性的浏览器登录会话：桌面端用隔离的 BrowserWindow 实现。 */
+export interface BrowserLoginSession {
+  /** 等用户在窗口里完成登录，返回 doubao.com 域的 Cookie；关窗 / 超时以 Error 拒绝。 */
+  waitForSession(): Promise<{ cookies: BrowserCookie[] }>
+  /** 关闭窗口、清空内存 partition；无论成功、取消还是超时都必须调用。 */
+  dispose(): Promise<void>
 }
 
 /** Raised by a desktop-only action on a headless host; carried into both IPC and RPC. */

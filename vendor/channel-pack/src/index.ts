@@ -2340,7 +2340,12 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
       return adapter
     }
   }
-  const modelAdapters: Record<string, { listAllModels(): readonly { id: string; name: string }[] }> = {
+  const modelAdapters: Record<string, {
+    listAllModels(): readonly { id: string; name: string }[]
+    catalogSource?(): 'upstream' | 'official-cache' | 'static-fallback'
+    refreshCatalog?(signal?: AbortSignal, force?: boolean): Promise<void>
+    catalogFailure?(): string | undefined
+  }> = {
 
     codearts: pruned(CODEARTS_PROVIDER, codeartsAdapter),
     comate: pruned(COMATE_PROVIDER, comateAdapter),

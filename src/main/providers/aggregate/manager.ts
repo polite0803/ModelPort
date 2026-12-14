@@ -1266,11 +1266,15 @@ class AggregateProviderManager {
         timeout: PROBE_TIMEOUT_MS,
         validateStatus: () => true,
       })
+      // 401/403 必须带上上游原文（先脱敏再拼）：天翼网关会回
+      // `api_key_not_found`「ApiKey不正确，请使用正确的ApiKey」，只显示
+      // 「HTTP 401」用户无法区分是 Key 填错、服务未开启还是用错了端点。
+      const detail = redactSecrets(`HTTP ${response.status}${errorMessageOf(response.data)}`, [credentials.apiKey])
       if (response.status === 401 || response.status === 403) {
-        return { kind: 'auth', detail: `HTTP ${response.status}` }
+        return { kind: 'auth', detail }
       }
       if (response.status >= 400) {
-        return { kind: 'http', detail: `HTTP ${response.status}` }
+        return { kind: 'http', detail }
       }
       return { kind: 'ok' }
     } catch (error) {

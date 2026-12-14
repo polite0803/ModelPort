@@ -1986,13 +1986,15 @@
     "statModels": "模型",
     "statCredits": "剩余积分",
     "statCreditsToken": "剩余 token",
+    "statCreditsPercent": "额度剩余百分比",
+    "creditsPercentNote": "这是额度剩余百分比，不是积分数量；单位不折算，精确积分请到对应厂商控制台查看。",
     "systemProxy": {
       "label": "走系统代理",
       "hint": "关闭后该渠道直连，不使用应用已配置的系统或宿主机代理",
       "saveFailed": "保存失败"
     },
     "creditsQuota": "额度读数",
-    "creditsMixedNote": "积分与 token 是两种计量口径：不折算、不相加，分行各自显示",
+    "creditsMixedNote": "积分、token 与百分比是不同计量口径：不折算、不相加，分行各自显示",
     "creditsReadAtNote": "读数是查询时刻的快照，不是厂商额度的重置或作废时间；单位不折算。",
     "creditsReported": "{{reported}}/{{total}} 个账号有读数",
     "creditsUnsupported": "不适用",
@@ -2202,7 +2204,10 @@
       "addKey": "用这把 key 添加",
       "keyLabelDoubao": "Cookie（必须含 sessionid）",
       "keyPlaceholderDoubao": "sessionid=…; ttwid=…; s_v_web_id=…; msToken=…",
-      "addKeyDoubao": "用这串 Cookie 添加"
+      "addKeyDoubao": "用这串 Cookie 添加",
+      "autoLogin": "自动登录（打开豆包窗口）",
+      "autoLoginHint": "也可点「自动登录」：在弹出的窗口里扫码或手机号登录，应用会自动抓取登录态，无需手动复制 Cookie。",
+      "autoLoginSuccess": "豆包账号已添加"
     },
     "proxy": {
       "button": "出口代理",

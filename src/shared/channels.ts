@@ -225,7 +225,7 @@ export interface ChannelCredits {  /**
    */
   remaining?: number
   /** `remaining` 的口径；缺省 `'credit'`（表头写「剩余积分」）。只在整渠道都是 token 计量时给出。 */
-  remainingUnit?: 'token' | 'credit'
+  remainingUnit?: 'token' | 'credit' | 'percent'
   /** Accounts that answered with a usable balance. */
   reported: number
   /** The channel does not expose a balance endpoint at all. */
@@ -258,8 +258,8 @@ export interface ChannelCredits {  /**
     /** `false` when the account is parked; its reading is shown but not summed into `remaining`. */
     enabled?: boolean
     remaining?: number
-    /** `remaining` 的口径；缺省 `'credit'`。`'token'` 的行不参与渠道总额相加。 */
-    unit?: 'token' | 'credit'
+    /** `remaining` 的口径；缺省 `'credit'`。`'token'`/`'percent'` 的行不参与积分总额相加。 */
+    unit?: 'token' | 'credit' | 'percent'
     /** 无数字余额时的额度状态（目前用于 Comate 的免费额度）。 */
     status?: 'limited' | 'available' | 'unknown'
     /** 状态说明（上游文案 / 最近一次请求结果），用于明细行与 tooltip。 */
@@ -277,6 +277,8 @@ export interface CreditsBalanceRow {
   nickname?: string
   enabled?: boolean
   balance?: { total?: number; unit?: string } | null
+  /** 非积分数字的额度百分比读数（`0..100`），与 `balance` 语义不同，永不折算。 */
+  remainingPercent?: unknown
   status?: unknown
   note?: unknown
   lastAt?: unknown
@@ -310,16 +312,33 @@ export function summarizeChannelCredits(
   let tokenTotal = 0
   let creditCount = 0
   let tokenCount = 0
+  let percentCount = 0
+  let percentTotal = 0
   let reported = 0
   const accounts = rows.map(row => {
-    const remaining = typeof row.balance?.total === 'number' ? row.balance.total : undefined
-    const unit: 'token' | 'credit' = row.balance?.unit === 'token' ? 'token' : 'credit'
+    const rawPercent = typeof row.remainingPercent === 'number'
+      && Number.isFinite(row.remainingPercent)
+      && row.remainingPercent >= 0
+      && row.remainingPercent <= 100
+      ? row.remainingPercent
+      : undefined
+    const remaining = rawPercent === undefined && typeof row.balance?.total === 'number'
+      ? row.balance.total
+      : rawPercent
+    const unit: 'token' | 'credit' | 'percent' = row.balance?.unit === 'token'
+      ? 'token'
+      : rawPercent !== undefined ? 'percent' : 'credit'
     if (remaining !== undefined) {
       reported += 1
       if (row.enabled !== false) {
         if (unit === 'token') {
           tokenTotal += remaining
           tokenCount += 1
+        } else if (unit === 'percent') {
+          // 百分比不是积分，也不是 token：不进积分/token 总额。
+          // 多账号时取最小剩余比例，不把百分比累加成 >100。
+          percentTotal = percentCount === 0 ? remaining : Math.min(percentTotal, remaining)
+          percentCount += 1
         } else {
           creditTotal += remaining
           creditCount += 1
@@ -340,17 +359,19 @@ export function summarizeChannelCredits(
     }
   })
   const status = quotaStatusOf(channel?.status)
-  // 表头写的是「剩余积分」，故积分桶优先；整渠道只有 token 时改报 token 并带单位，
-  // 两桶都有时另一桶只出现在明细行里（`mixedUnits` 让界面把这件事说明白）。
-  const tokenOnly = creditCount === 0 && tokenCount > 0
+  // 表头写的是「剩余积分」，故积分桶优先；整渠道只有 token/百分比时改表头并带单位，
+  // 多种口径并存时其余只出现在明细行里（`mixedUnits` 让界面把这件事说明白）。
+  const tokenOnly = creditCount === 0 && tokenCount > 0 && percentCount === 0
+  const percentOnly = creditCount === 0 && tokenCount === 0 && percentCount > 0
   return {
     reported,
     accounts,
-    ...(creditCount > 0 || tokenCount > 0
-      ? { remaining: Math.round((creditCount > 0 ? creditTotal : tokenTotal) * 100) / 100 }
+    ...(creditCount > 0 || tokenCount > 0 || percentCount > 0
+      ? { remaining: Math.round((creditCount > 0 ? creditTotal : tokenCount > 0 ? tokenTotal : percentTotal) * 100) / 100 }
       : {}),
+    ...percentOnly ? { remainingUnit: 'percent' as const } : {},
     ...tokenOnly ? { remainingUnit: 'token' as const } : {},
-    ...creditCount > 0 && tokenCount > 0 ? { mixedUnits: true } : {},
+    ...creditCount > 0 && tokenCount + percentCount > 0 ? { mixedUnits: true } : {},
     ...status !== undefined ? { status } : {},
     ...typeof channel?.note === 'string' && channel.note.length > 0 ? { note: channel.note } : {},
   }
@@ -546,6 +567,8 @@ export interface ChannelModelsResult {
   models: ChannelModelInfo[]
   /** 缺省 = 该渠道没有来源概念（旧宿主 / 未接入），按正常路径展示。 */
   source?: ChannelModelSource
+  /** 目录没现取成功时的简短原因（仅用于界面提醒）。 */
+  note?: string
   reason?: string
 }
 
@@ -572,6 +595,8 @@ export interface ChannelRefreshResult {
   count?: number
   /** 见 {@link ChannelModelSource}；非 `upstream` 时界面要提醒目录来源。 */
   source?: ChannelModelSource
+  /** 目录没现取成功时的简短原因；成功但降级时也要带回，供 toast 说明。 */
+  note?: string
   reason?: string
 }
 

@@ -8,15 +8,105 @@
  * save dialogs, window buttons and the OS link handler only exist in a desktop install,
  * so a headless host leaves it absent and the shared handlers answer `desktop-only`.
  */
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron'
 import { join } from 'node:path'
-import { setHost, type SystemCapabilities, type WindowAction } from './host'
+import {
+  setHost,
+  type BrowserLoginSession,
+  type SystemCapabilities,
+  type WindowAction,
+} from './host'
 import { setIpcTransport } from '../ipc/registry'
 import { installTrustedSenderGuard } from '../ipc/trustedSender'
 import { syncAutoStart } from '../autostartHost'
 import { TrayManager } from '../tray/TrayManager'
 import { UpdaterManager } from '../updater'
 import { setTitleBarTheme } from '../window/manager'
+
+/**
+ * 一次性浏览器登录会话：内存 partition，不注入 preload / Node，
+ * 只把 Cookie 交回调用方，结束时销毁窗口并清空该 partition 的 Cookie。
+ */
+function openBrowserLogin(options: {
+  url: string
+  partition: string
+  timeoutMs?: number
+}): BrowserLoginSession {
+  const ses = session.fromPartition(options.partition)
+  const timeoutMs = options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS
+  let window: BrowserWindow | undefined
+
+  const dispose = async (): Promise<void> => {
+    if (window && !window.isDestroyed()) window.destroy()
+    try {
+      await ses.clearStorageData({ storages: ['cookies'] })
+    } catch {
+      // 窗口已关闭时 session 可能一并失效；清理失败不能盖掉登录结果。
+    }
+  }
+
+  return {
+    async waitForSession() {
+      // 每次启动都清干净：上一次取消若留下 sessionid，本次一进页面就会误判为已登录。
+      await ses.clearStorageData({ storages: ['cookies'] })
+      window = new BrowserWindow({
+        width: 1_024,
+        height: 768,
+        minWidth: 800,
+        minHeight: 600,
+        title: '第三方账号登录',
+        webPreferences: {
+          partition: options.partition,
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+        },
+      })
+      // 第三方登录页里点外部链接可能想开新窗；一律拒绝，避免留下无法回收的窗口。
+      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      try {
+        await window.loadURL(options.url)
+        const cookies = await new Promise<Awaited<ReturnType<typeof ses.cookies.get>>>((resolve, reject) => {
+          let settled = false
+          const finish = (error?: Error, value?: Awaited<ReturnType<typeof ses.cookies.get>>): void => {
+            if (settled) return
+            settled = true
+            clearInterval(poller)
+            clearTimeout(timer)
+            current.off('closed', onClosed)
+            if (error !== undefined) reject(error)
+            else resolve(value ?? [])
+          }
+          const current = window!
+          const onClosed = (): void => finish(new Error('登录窗口已关闭，未获取到登录态'))
+          current.on('closed', onClosed)
+          const timer = setTimeout(() => finish(new Error('登录超时，请重试')), timeoutMs)
+          timer.unref?.()
+
+          const poller = setInterval(() => {
+            void (async () => {
+              if (current.isDestroyed()) return
+              const found = await ses.cookies.get({ domain: 'doubao.com' })
+              if (!found.some(item => ['sessionid', 'sessionid_ss'].includes(item.name) && item.value !== '')) return
+              // 等辅助 Cookie 落定，避免刚抓到 sessionid 时 msToken 还没写进来。
+              await new Promise(done => setTimeout(done, 600))
+              finish(undefined, await ses.cookies.get({ domain: 'doubao.com' }))
+            })().catch(() => {
+              // 单次读取失败（进程关闭等）不算登录失败；下一轮再来。
+            })
+          }, 1_000)
+          poller.unref?.()
+        })
+        return { cookies }
+      } finally {
+        await dispose()
+      }
+    },
+    dispose,
+  }
+}
+
+const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1_000
 
 export function bindElectronHost(): void {
   // Sender validation must wrap `ipcMain.handle` before any handler is registered,
@@ -134,6 +224,7 @@ export function bindElectronHost(): void {
             return
         }
       },
+      openBrowserLogin,
     },
   })
 }

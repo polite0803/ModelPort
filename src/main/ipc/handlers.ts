@@ -1,6 +1,7 @@
 import type { RendererSink } from './logBroadcast'
 import { registerMainHandler } from './registry'
 import { getHost, requireDesktop, requireSystem } from '../runtime/host'
+import { runDoubaoBrowserLogin } from '../runtime/doubaoLogin'
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import axios from 'axios'
@@ -1835,6 +1836,43 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
         error: { code: 'host_error', message: error instanceof Error ? error.message : '渠道调用失败' },
       }
     }
+  })
+
+  // 豆包工作「一键登录」：桌面端才有 BrowserWindow。先在当前宿主开临时窗口
+  // 抓 Cookie，再把结果交给渠道包既有的 `doubao.addAccount` RPC —— 校验、
+  // uid 推导、凭据落盘和去重都复用那一处，不在 IPC 层重写一遍。
+  registerMainHandler(IpcChannels.DOUBAO_BROWSER_LOGIN, async (_, nickname?: string) => {
+    // 无头 daemon 的 HTTP 管理面也能调到这条通道；`requireDesktop` 在那里会抛
+    // DesktopOnlyError，转成与渠道包同形状的 `{ok:false}` 让 UI 显示人话。
+    let desktop
+    try {
+      desktop = requireDesktop('doubao-browser-login')
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: 'desktop-only',
+          message: error instanceof Error ? error.message : '当前宿主没有登录窗口能力，请改用手工粘贴 Cookie',
+        },
+      }
+    }
+    void desktop
+    let login
+    try {
+      login = await runDoubaoBrowserLogin()
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: 'login_failed',
+          message: error instanceof Error ? error.message : '豆包登录失败',
+        },
+      }
+    }
+    return accountChannelManager.rpc('doubao.addAccount', {
+      cookie: login.cookieHeader,
+      ...(typeof nickname === 'string' && nickname.trim() !== '' ? { nickname: nickname.trim() } : {}),
+    })
   })
 
   registerMainHandler(IpcChannels.CHANNELS_CREDITS, async (_, id: string) => {

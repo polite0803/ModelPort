@@ -210,8 +210,8 @@ test('RPC 分支：主数字一个口径 + 另一口径走 note，且读数判�
 
 test('宿主侧：note 一路带到界面，且 token 行不进积分总额', () => {
   const shared = readFileSync(join(ROOT, 'src', 'shared', 'channels.ts'), 'utf8')
-  assert.match(shared, /const unit: 'token' \| 'credit' = row\.balance\?\.unit === 'token'/)
+  assert.match(shared, /const unit: 'token' \| 'credit' \| 'percent'/)
   assert.match(shared, /\.\.\.typeof row\.note === 'string' && row\.note\.length > 0 \? \{ note: row\.note \} : \{\}/,
     '说明行必须转发给界面')
-  assert.match(shared, /creditCount > 0 \|\| tokenCount > 0/, '两个口径分桶，各自才可能进总额')
+  assert.match(shared, /creditCount > 0 \|\| tokenCount > 0 \|\| percentCount > 0/, '两个口径分桶，各自才可能进总额')
 })

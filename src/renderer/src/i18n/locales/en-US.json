@@ -1986,13 +1986,15 @@
     "statModels": "Models",
     "statCredits": "Credits",
     "statCreditsToken": "Tokens left",
+    "statCreditsPercent": "Quota left (%)",
+    "creditsPercentNote": "This is the remaining quota percentage, not a credit amount; units are never converted. See the provider console for exact credits.",
     "systemProxy": {
       "label": "Use system proxy",
       "hint": "Turn off to connect this channel directly, ignoring the system or host proxy the app already uses",
       "saveFailed": "Save failed"
     },
     "creditsQuota": "Quota readings",
-    "creditsMixedNote": "Credits and tokens are two metering domains: never converted, never summed - listed per account",
+    "creditsMixedNote": "Credits, tokens, and percentages are separate metering domains: never converted, never summed - listed per account",
     "creditsReadAtNote": "Readings are snapshots from query time, not a vendor quota reset or expiry; units are never converted.",
     "creditsReported": "{{reported}}/{{total}} accounts answered",
     "creditsUnsupported": "N/A",
@@ -2202,7 +2204,10 @@
       "addKey": "Add with this key",
       "keyLabelDoubao": "Cookie (must include sessionid)",
       "keyPlaceholderDoubao": "sessionid=…; ttwid=…; s_v_web_id=…; msToken=…",
-      "addKeyDoubao": "Add with this cookie"
+      "addKeyDoubao": "Add with this cookie",
+      "autoLogin": "Auto login (open Doubao window)",
+      "autoLoginHint": "Or click “Auto login”: scan the QR code or sign in with your phone in the window that opens; the app captures the session automatically — no need to copy cookies by hand.",
+      "autoLoginSuccess": "Doubao account added"
     },
     "proxy": {
       "button": "Egress proxy",

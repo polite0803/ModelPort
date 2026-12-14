@@ -70,7 +70,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     // 前缀缓存：适配器不发 prompt_cache_key，但上游隐式缓存实测有效
     // （GLM-5.3-Flash 2026-11-15/16 两天 98.9% / 98.4% 命中，来自 usage 上报）。
     promptCache: { mode: 'implicit-prefix' },
-    name: 'Loomy (讯飞)',
+    name: '讯飞',
     vendor: '科大讯飞',
     loginKind: 'browser',
     dailyCheckin: true,
@@ -216,7 +216,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     loginKind: 'browser',
     dailyCheckin: false,
     growthTasks: false,
-    description: '小米 MiMo：使用官方客户端登录态中的 passToken/cUserId/userId 请求 OpenAI 兼容接口；短期 serviceToken 在进程内铸造，没有签到端点。',
+    description: '小米 MiMo：使用官方客户端登录态中的 passToken/cUserId/userId 请求 OpenAI 兼容接口；按积分计费，账号会话只能读到额度剩余百分比（不是积分数量），精确积分请到 Token Plan 控制台查看；短期 serviceToken 在进程内铸造，没有签到端点。',
   },
   {
     id: 'doubao',
@@ -239,7 +239,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     loginKind: 'device-code',
     dailyCheckin: false,
     growthTasks: false,
-    description: '设备码登录千问办公，网关按官方 Cosy 协议签名转发；模型目录 5 分钟缓存，没有签到端点。',
+    description: '设备码登录千问办公，网关按官方 Cosy 协议签名转发；按积分计费（生成内容、处理文档、制作 PPT 等），有免费积分可领取，但没有供网关查询积分数量的端点；模型目录 5 分钟缓存。',
   },
   {
     id: 'comate',

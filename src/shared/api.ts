@@ -1099,6 +1099,11 @@ const channelsAPI = {
   rpc: (method: string, payload?: unknown): Promise<ChannelRpcResult> =>
     wire.invoke(IpcChannels.CHANNELS_RPC, method, payload),
 
+  // 豆包工作一键登录：桌面主进程开临时窗口抓 Cookie，再复用渠道包
+  // `doubao.addAccount` 落盘。无头宿主返回 {ok:false,error:{code:'desktop-only'}}。
+  doubaoBrowserLogin: (nickname?: string): Promise<ChannelRpcResult> =>
+    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN, nickname),
+
   credits: (id: string): Promise<ChannelCredits> =>
     wire.invoke(IpcChannels.CHANNELS_CREDITS, id),
 

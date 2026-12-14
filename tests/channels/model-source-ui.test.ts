@@ -23,6 +23,45 @@ test('渠道页对 official-cache / static-fallback 渲染来源提醒', () => {
   assert.match(page, /channels\.models\.source\.badgeFallback/)
   // 刷新成功的提示必须把来源一起说出来，不能只报数量。
   assert.match(page, /result\.source/)
+  // 反重力目录拉取失败时，来源三态之外还要把具体原因带到面板/toast。
+  assert.match(page, /modelSourceNoticeText/)
+  assert.match(page, /result\.note/)
+  assert.match(page, /setModelNotes/)
+})
+
+test('model.list 在强制刷新时绕过适配器 TTL，并把目录失败原因上抛', () => {
+  const rpc = read('vendor/channel-pack/src/channel-pack-rpc.ts')
+  const types = read('vendor/channel-pack/src/types.ts')
+  const index = read('vendor/channel-pack/src/index.ts')
+  const adapter = read('vendor/channel-pack/src/gemini-adapter.ts')
+  assert.match(types, /interface RpcModelListRequest[\s\S]*?force\?: boolean/)
+  assert.match(types, /interface RpcModelListResponse[\s\S]*?note\?: string/)
+  assert.match(rpc, /refreshCatalog\?\(signal\?: AbortSignal, force\?: boolean\): Promise<void>/)
+  assert.match(rpc, /req\.force === true && catalogRefresher\?\.refreshCatalog !== undefined/)
+  assert.match(rpc, /catalogRefresher\.refreshCatalog\(undefined, true\)/)
+  assert.match(rpc, /catalogFailure\?\(\): string \| undefined/)
+  assert.match(index, /refreshCatalog\?\(signal\?: AbortSignal, force\?: boolean\): Promise<void>/)
+  assert.match(adapter, /catalogFailure\(\): string \| undefined/)
+  assert.match(adapter, /async refreshCatalog\(signal\?: AbortSignal, force = false\)/)
+})
+
+test('宿主手动刷新给 model.list 传 force，并把 note 一路带到界面结果', () => {
+  const manager = read('src/main/providers/accountChannels/manager.ts')
+  const catalog = read('src/main/providers/accountChannels/modelCatalog.ts')
+  const shared = read('src/shared/channels.ts')
+  assert.match(manager, /bridge\.rpc\('model\.list', \{ provider: id, force: true \}\)/)
+  assert.match(manager, /noteByChannel/)
+  assert.match(manager, /readModelListNote\(result\.value\)/)
+  assert.match(catalog, /export function readModelListNote/)
+  assert.match(shared, /interface ChannelRefreshResult[\s\S]*?note\?: string/)
+  assert.match(shared, /interface ChannelModelsResult[\s\S]*?note\?: string/)
+})
+
+test('非上游目录的原因来自真实失败记录，成功刷新后必须清空', () => {
+  const source = read('vendor/channel-pack/src/gemini-adapter.ts')
+  assert.match(source, /catalogFailure\(\): string \| undefined \{\n    return this\.catalogFailure\n  \}/)
+  assert.match(source, /this\.catalog = \{ at: Date\.now\(\), entries \}\n\s+this\.catalogFailure = undefined/)
+  assert.match(source, /recordCatalogFailure\(/)
 })
 
 test('两个语言包都带来源提醒的完整文案', () => {

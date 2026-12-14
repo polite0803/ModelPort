@@ -79,6 +79,11 @@ export interface LoomyCreditDetail {
   dailyCycleDate?: string
 }
 
+/** 带原因的余额查询结果：失败原因要原样透到卡片，不能压成一句「查询失败」。 */
+export type LoomyCreditDetailResult =
+  | { ok: true; detail: LoomyCreditDetail }
+  | { ok: false; message: string }
+
 /** 请求落到哪个域：业务域（`loomyad`）还是工作区域（`loomy.xunfei.cn`）。 */
 type LoomyScope = 'business' | 'workspace'
 
@@ -153,13 +158,40 @@ export async function fetchLoomyCreditDetail(
   product: LoomyProduct,
   fetcher: typeof fetch = fetch,
 ): Promise<LoomyCreditDetail | null> {
+  const result = await fetchLoomyCreditDetailResult(credential, product, fetcher)
+  return result.ok ? result.detail : null
+}
+
+/**
+ * 与 {@link fetchLoomyCreditDetail} 同一次只读请求，但保留失败原因。
+ *
+ * 用户报障「积分查询失败（凭据失效或响应异常）」时，原实现只回 null，调用方
+ * 只能给出一个笼统文案：到底是会话过期（需重新登录）、网络不通还是响应格式
+ * 变了完全看不出来。这里把三类原因分开，供渠道余额卡片显示。
+ */
+export async function fetchLoomyCreditDetailResult(
+  credential: LoomyCredential,
+  product: LoomyProduct,
+  fetcher: typeof fetch = fetch,
+): Promise<LoomyCreditDetailResult> {
   const result = await tryRequestLoomy<Record<string, unknown>>(
     credential, product, '/auth/points-summary', { method: 'GET' }, fetcher, 'workspace',
   )
-  if (!result.ok) return null
+  if (!result.ok) {
+    return {
+      ok: false,
+      message: result.code === LOOMY_AUTH_ERROR_CODE
+        ? '凭据已失效，请重新登录讯飞账号'
+        : `积分查询失败：${result.message}`,
+    }
+  }
 
   // 字段名与业务域不同：`permanentBalance` / `currentBalance`（非 `balance` / `availableBalance`）。
-  return readLoomyWorkspaceCredit(result.data)
+  const detail = readLoomyWorkspaceCredit(result.data)
+  if (detail === null) {
+    return { ok: false, message: '积分查询失败：工作区返回的积分格式无法识别' }
+  }
+  return { ok: true, detail }
 }
 
 /** 构造一个资源包条目（两池各一个）。 */
@@ -190,8 +222,9 @@ export async function fetchLoomyCreditBalance(
   product: LoomyProduct,
   fetcher: typeof fetch = fetch,
 ): Promise<CreditBalance | null> {
-  const detail = await fetchLoomyCreditDetail(credential, product, fetcher)
-  if (detail === null) return null
+  const result = await fetchLoomyCreditDetailResult(credential, product, fetcher)
+  if (!result.ok) return null
+  const detail = result.detail
   return {
     total: detail.total,
     packages: [

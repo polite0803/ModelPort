@@ -86,26 +86,30 @@ test('JSON 错误体仍按 reason 透出（回归：SUBSCRIPTION_REQUIRED 不能
   assert.equal(quotaRejectionHint(''), '')
 })
 
-test('多端点全失败时优先报 401/403，并点名是哪个 host 拒的', () => {
+test('多端点全失败时列全每个 host，不再把首个 sandbox 403 当结论', () => {
   const message = describeQuotaFailures([
     { host: 'daily-cloudcode-pa.sandbox.googleapis.com', status: 403, hint: '：上游返回 HTML 页面而不是 JSON 错误体（403 Forbidden）' },
     { host: 'daily-cloudcode-pa.googleapis.com', status: 500, hint: '：boom' },
+    { host: 'cloudcode-pa.googleapis.com', status: 401, hint: '（UNAUTHENTICATED）：bad token' },
   ])
-  assert.match(message, /^配额查询被拒（HTTP 403，daily-cloudcode-pa\.sandbox\.googleapis\.com）/)
+  assert.match(message, /^配额查询被拒：/)
+  assert.match(message, /daily-cloudcode-pa\.sandbox\.googleapis\.com（HTTP 403）/)
+  assert.match(message, /daily-cloudcode-pa\.googleapis\.com（HTTP 500）/)
+  assert.match(message, /cloudcode-pa\.googleapis\.com（HTTP 401）/)
   assert.match(message, /HTML/)
 })
 
-test('没有 401/403 时报最后一个端点；纯网络失败用「网络失败」措辞', () => {
+test('没有 401/403 时仍列全失败端点；纯网络失败用「网络失败」措辞', () => {
   assert.equal(
     describeQuotaFailures([
       { host: 'a', status: 404, hint: '：nope' },
       { host: 'b', status: 200, hint: '：配额响应里没有 Gemini 配额桶' },
     ]),
-    '配额查询失败（HTTP 200，b）：配额响应里没有 Gemini 配额桶',
+    '配额查询失败：a（HTTP 404）：nope；b（HTTP 200）：配额响应里没有 Gemini 配额桶',
   )
   assert.equal(
     describeQuotaFailures([{ host: 'c', hint: '：fetch failed' }]),
-    '配额查询网络失败（c）：fetch failed',
+    '配额查询失败：c（网络失败）：fetch failed',
   )
   assert.equal(describeQuotaFailures([]), '配额查询失败：没有可用的端点')
 })

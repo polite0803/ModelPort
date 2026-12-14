@@ -41,7 +41,7 @@ import { channelModelDisplayName, summarizeChannelCredits } from '../../../share
 import type { ModelCapabilityHint } from '../../../shared/types'
 import { ACCOUNT_CHANNELS, getChannelDefinition } from './catalogue'
 import { accountRuntime } from '../../proxy/accountRuntime'
-import { attachContextWindows, bareChannelModelId, capabilityHintOf, qualifyChannelModel, readModelList, readModelListSource } from './modelCatalog'
+import { attachContextWindows, bareChannelModelId, capabilityHintOf, qualifyChannelModel, readModelList, readModelListNote, readModelListSource } from './modelCatalog'
 import { channelRuntimeState } from './runtimeState'
 import { resyncsAfterChannelRpc } from './rpcSync'
 import { SingleFlight } from './singleFlight'
@@ -86,6 +86,8 @@ interface ModelsCache {
   byChannel: Map<string, ChannelModelInfo[]>
   /** 每渠道目录的来源；只在 pack 明确上报时写入。 */
   sourceByChannel: Map<string, ChannelModelSource>
+  /** 每渠道目录没有现取成功时的原因（仅用于面板提醒）。 */
+  noteByChannel: Map<string, string>
 }
 
 /**
@@ -961,10 +963,12 @@ class AccountChannelManager {
     const bridge = await this.bridgeOrThrow()
     const byChannel = await this.models(bridge)
     const source = this.modelsCache?.sourceByChannel.get(id)
+    const note = this.modelsCache?.noteByChannel.get(id)
     return {
       success: true,
       models: byChannel.get(id) ?? [],
       ...source === undefined ? {} : { source },
+      ...note === undefined ? {} : { note },
     }
   }
 
@@ -978,18 +982,29 @@ class AccountChannelManager {
    */
   async refreshModels(id: string): Promise<ChannelRefreshResult> {
     if (getChannelDefinition(id) === undefined) return { success: false, reason: 'unknown_channel' }
-    await this.bridgeOrThrow()
+    const bridge = await this.bridgeOrThrow()
+    // 手动刷新必须明确要求渠道包绕过适配器 TTL：只清宿主 30 秒缓存仍会拿回
+    // 反重力 5 分钟内的旧准入表（用户报障「模型列表一直是错误的」）。
+    const forced = await bridge.rpc('model.list', { provider: id, force: true })
     await this.resync()
     const count = this.cachedModels(id).length
     const source = this.modelsCache?.sourceByChannel.get(id)
+    const note = this.modelsCache?.noteByChannel.get(id)
     if (count === 0) {
       // 没账号、远端目录拉取失败或返回空：保留旧记录，只报告空结果。
-      return { success: false, count: 0, reason: 'empty' }
+      return {
+        success: false,
+        count: 0,
+        reason: !forced.ok
+          ? forced.error?.message ?? 'refresh_failed'
+          : note ?? 'empty',
+      }
     }
     return {
       success: true,
       count,
       ...source === undefined ? {} : { source },
+      ...note === undefined ? {} : { note },
     }
   }
 
@@ -1353,16 +1368,18 @@ class AccountChannelManager {
       const view = await this.modelView(bridge)
       const byChannel = new Map<string, ChannelModelInfo[]>()
       const sourceByChannel = new Map<string, ChannelModelSource>()
+      const noteByChannel = new Map<string, string>()
       await Promise.all(ACCOUNT_CHANNELS.map(async channel => {
         const fetched = await this.fetchModels(bridge, channel.id, view ?? [])
         byChannel.set(channel.id, fetched.models)
         if (fetched.source !== undefined) sourceByChannel.set(channel.id, fetched.source)
+        if (fetched.note !== undefined) noteByChannel.set(channel.id, fetched.note)
       }))
       // 途中被作废（账号池/目录刚变）：这一轮只把结果交给等它的调用方，
       // 不回写缓存、也不再打一行诊断 —— 否则旧轮次会覆盖新一轮的扫描结果。
       if (version === this.modelsSweep.version) {
         const at = Date.now()
-        this.modelsCache = { at, byChannel, sourceByChannel }
+        this.modelsCache = { at, byChannel, sourceByChannel, noteByChannel }
         // 同一次视图读取顺手填服务清单缓存：视图拿不到（`modelView` 返回 null）就**不填**，
         // 让 `packServedIds` 落到「未知 → 不剔除」，而不是把一次目录故障读成「整家没模型」。
         if (view !== null) this.seedPackServedCache(view, at)
@@ -1435,7 +1452,7 @@ class AccountChannelManager {
     bridge: ChannelBridge,
     id: string,
     view: ReadonlyArray<Record<string, unknown>>,
-  ): Promise<{ models: ChannelModelInfo[]; source?: ChannelModelSource }> {
+  ): Promise<{ models: ChannelModelInfo[]; source?: ChannelModelSource; note?: string }> {
     try {
       const result = await bridge.rpc('model.list', { provider: id })
       if (!result.ok) return { models: [] }
@@ -1443,6 +1460,7 @@ class AccountChannelManager {
         // 视图为空时 `attachContextWindows` 只是原样复制一份，不会把已有字段抹掉。
         models: attachContextWindows(readModelList(result.value), view),
         source: readModelListSource(result.value),
+        ...readModelListNote(result.value),
       }
     } catch (error) {
       console.warn(

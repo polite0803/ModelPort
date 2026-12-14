@@ -32,6 +32,30 @@ async function loadErrors() {
 /** 用户报障的上游原文（截到给出的那半句为止）。 */
 const UPSTREAM_TEXT = '账号已停止提供服务。请通过官方渠道使用有道龙虾；如有异议，请联'
 
+test('账号级风控文案判为 account-risk，和停服一样不换号、不记限流徽章', async () => {
+  const m = await loadErrors()
+  const samples = [
+    '账号存在异常行为，已被限制使用',
+    '{"msg":"unusual activity detected on this account"}',
+    'account under review, suspicious activity',
+  ]
+  for (const sample of samples) {
+    const kind = m.classifyLobsteraiError(403, sample)
+    assert.equal(kind, 'account-risk', `应判账号风控: ${sample}`)
+    assert.equal(m.shouldRotateLobsteraiAccount(kind), false, '账号级风控不得换号重放正文')
+    assert.equal(m.isLobsteraiAccountTerminal(kind), true)
+    assert.equal(m.recordsLobsteraiRateLimit(kind), false, '封控不是限流徽章')
+  }
+  // 流内错误同样分类
+  assert.equal(m.classifyLobsteraiStreamError('账号违规，已被限制'), 'account-risk')
+
+  // 负控：普通单条内容拦截不得被误判成账号级终态
+  for (const sample of ['请求被安全审核拦截', 'content policy violation', 'invalid token']) {
+    const kind = m.classifyLobsteraiError(403, sample)
+    assert.equal(m.isLobsteraiAccountTerminal(kind), false, `不得误判账号终态: ${sample}`)
+  }
+})
+
 test('该文案判为 service-stopped，且先于状态码分支', async () => {
   const { classifyLobsteraiError } = await loadErrors()
   // 对话车道：HTTP 403 + 该文案。

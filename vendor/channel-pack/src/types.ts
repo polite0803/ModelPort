@@ -523,6 +523,14 @@ export interface RpcCreditsBalanceAccount {
   enabled?: boolean
   /** 余额查询失败（网络/凭据/响应异常）时为 null —— 与「余额为 0」严格区分。 */
   balance: import('./credits.js').CreditBalance | null
+  /**
+   * 非积分数字的**额度百分比**读数（`0..100`），与 `balance` 互斥。
+   *
+   * 用于小米这类只暴露「还剩百分之几」、但计费单位确实是积分的渠道：
+   * 百分比不是积分数量，绝不能塞进 `balance.total` 再标 `unit:'credit'` ——
+   * 面板会把它汇总成「剩余积分 85.5」，而用户无从知道那其实是百分比。
+   */
+  remainingPercent?: number
   /** 无数字余额时的额度状态（目前用于 Comate 免费额度）。 */
   status?: 'limited' | 'available' | 'unknown'
   /** 状态说明（上游文案 / 最近一次请求结果）。 */
@@ -936,6 +944,14 @@ export interface RpcOnboardingClaimResponse {
 /** RPC: 列出某 provider 的模型请求 */
 export interface RpcModelListRequest {
   provider: string
+  /**
+   * 用户点了「在线更新模型」：允许适配器绕过自己那层目录 TTL 现取上游。
+   *
+   * 缺省是普通展示路径（读 TTL 内缓存），避免打开面板就为每个渠道打上游。
+   * `model.list` 的实现只在适配器明确提供 `refreshCatalog(force)` 时才透传，
+   * 其余渠道保持历史行为。
+   */
+  force?: boolean
 }
 
 /**
@@ -1059,6 +1075,11 @@ export interface RpcModelListResponse {
    * 宿主据此在界面提醒「这份清单不是上游现取的」。
    */
   source?: 'upstream' | 'official-cache' | 'static-fallback'
+  /**
+   * 目录没有现取成功时的简短原因（仅用于界面提醒，不是路由判据）。
+   * 缺失 = 没有可说的；有值时 `source` 一般是 `static-fallback`。
+   */
+  note?: string
 }
 
 /** RPC: 打开/关闭某个模型请求 */

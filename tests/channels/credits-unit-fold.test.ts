@@ -94,3 +94,49 @@ test('旧 worker 不带 unit 时按积分处理（向后兼容）', () => {
   assert.equal(summary.remaining, 8856.38, '同口径才允许相加')
   assert.equal(summary.mixedUnits, undefined)
 })
+
+const percentRow = {
+  accountId: 'mimo-1',
+  nickname: '小米',
+  balance: null,
+  remainingPercent: 85.5,
+  note: '小米按积分计费；这是额度剩余百分比，不是积分数量',
+}
+
+test('小米额度百分比单独显示，绝不汇总成剩余积分', () => {
+  const summary = summarizeChannelCredits([percentRow, creditRow])
+  assert.equal(summary.reported, 2)
+  assert.equal(summary.remaining, 4428.19, '百分比不能进积分总额')
+  assert.equal(summary.remainingUnit, undefined, '仍有真实积分时表头不该变成百分比')
+  assert.equal(summary.mixedUnits, true, '两种口径并存时必须说明不折算')
+  assert.equal(summary.accounts[0].unit, 'percent')
+  assert.equal(summary.accounts[0].remaining, 85.5)
+  assert.match(summary.accounts[0].note ?? '', /积分/)
+})
+
+test('整渠道只有百分比：表头改口径，数字不冒充积分', () => {
+  const summary = summarizeChannelCredits([percentRow])
+  assert.equal(summary.remaining, 85.5)
+  assert.equal(summary.remainingUnit, 'percent')
+  assert.equal(summary.mixedUnits, undefined)
+})
+
+test('越界百分比不进读数；缺省百分比行仍按余额口径兼容', () => {
+  const summary = summarizeChannelCredits([
+    { ...percentRow, remainingPercent: 101 },
+    { ...percentRow, accountId: 'mimo-2', balance: { total: 12 }, remainingPercent: undefined },
+  ])
+  assert.equal(summary.reported, 1)
+  assert.equal(summary.remaining, 12)
+  assert.equal(summary.accounts[0].remaining, undefined)
+  assert.equal(summary.accounts[0].unit, undefined)
+})
+
+test('两个小米账号的百分比取最小值，不相加成 200%', () => {
+  const summary = summarizeChannelCredits([
+    percentRow,
+    { ...percentRow, accountId: 'mimo-2', remainingPercent: 35 },
+  ])
+  assert.equal(summary.remaining, 35)
+  assert.equal(summary.remainingUnit, 'percent')
+})

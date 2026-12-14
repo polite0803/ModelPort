@@ -37,7 +37,7 @@ import { projectRequestImage, type ImageRequestTarget } from './image-budget.js'
 import {
   classifyLobsteraiError,
   classifyLobsteraiStreamError,
-  isLobsteraiServiceStopped,
+  isLobsteraiAccountTerminal,
   recordsLobsteraiRateLimit,
   shouldRotateLobsteraiAccount,
   type LobsteraiErrorKind,
@@ -91,6 +91,50 @@ const LOBSTERAI_RATE_LIMIT_FALLBACK_MS = 3_600_000
  * N 个上游请求，既放大延迟也放大额度消耗。
  */
 const LOBSTERAI_MAX_ROTATE = 3
+
+/**
+ * 账号级终态之后，同一账号的冷却时长（毫秒）。
+ *
+ * 上游给出停服/风控信号时，本请求立即结束并停用账号；此后即使有人在 UI 里手动
+ * 重新启用，短时间内也不该再次把对话正文打到这个号上。冷却只在内存里生效，
+ * 到期后作为「用户显式重试」放行一次，再命中终态就继续停用。
+ */
+const LOBSTERAI_TERMINAL_COOLDOWN_MS = 30 * 60_000
+
+/** 进程内的账号级终态冷却表（只记被上游处置过的账号）。 */
+const terminalAccountCooldowns = new Map<string, number>()
+
+/** 该账号是否仍在终态冷却窗口内；到期记录会被顺手清掉。 */
+function inTerminalCooldown(accountId: string): boolean {
+  const until = terminalAccountCooldowns.get(accountId)
+  if (until === undefined) return false
+  if (Date.now() < until) return true
+  terminalAccountCooldowns.delete(accountId)
+  return false
+}
+
+/** 记录账号级终态；空账号 id 无法在后续请求里识别，只能跳过。 */
+function markTerminalCooldown(accountId: string | undefined): void {
+  if (accountId === undefined || accountId === '') return
+  terminalAccountCooldowns.set(accountId, Date.now() + LOBSTERAI_TERMINAL_COOLDOWN_MS)
+}
+
+/** 换号前的限速：给上游留下可辨识的人类操作间隔，避免突发多连击。 */
+function rotateDelayMs(): number {
+  const configured = Number.parseInt(process.env.DSH_LOBSTERAI_ROTATE_DELAY_MS ?? '', 10)
+  return Number.isFinite(configured) && configured >= 0 ? configured : 1500
+}
+
+/** 在换号之间等待一段可配置间隔；AbortSignal 取消时不继续派发。 */
+async function pauseBeforeRotation(signal?: AbortSignal): Promise<void> {
+  const ms = rotateDelayMs()
+  if (ms === 0 || signal?.aborted) return
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
+    const onAbort = () => { clearTimeout(timer); resolve() }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 /**
  * 远端 `thinkingConfig.options[]` 中的一档。
@@ -614,9 +658,10 @@ function buildLobsteraiFailure(input: LobsteraiFailureInput): LlmError {
   // Terminal and account-level: not a quota, not a dead session, and nothing a
   // retry, a wait or a re-login recovers. The wording has to carry that, because
   // every other branch here reads like a transient upstream failure.
-  if (kind === 'service-stopped') {
+  if (isLobsteraiAccountTerminal(kind)) {
+    const summary = kind === 'service-stopped' ? '上游已停止为该账号服务' : '上游对该账号触发账号级风控'
     return new LlmError(
-      `lobsterai: 上游已停止为该账号服务（${detail}）；该账号已退出选号，`
+      `lobsterai: ${summary}（${detail}）；该账号已退出选号，`
       + '重试、等待重置或重新登录都不会恢复它，请在官方客户端处理该账号或改用其他渠道。',
       'AUTH',
       { status: status >= 400 ? status : 403 },
@@ -970,9 +1015,29 @@ export class LobsteraiAdapter extends LlmAdapter {
           // 此时限流无法归属到具体账号，UI 上也显示不出标记。
           console.warn('[lobsterai] 当前凭据未匹配到账号池条目，限流记录将被跳过')
         }
+        // 终态冷却内的账号不得作为首发：`resolveCredential` 由宿主提供，
+        // 它可能仍按用户调整后的池顺序返回刚被停用的那个号。这里在发请求前
+        // 再拦一道，直接从池里换一个未在冷却中的账号。
+        if (currentAccountId !== '' && inTerminalCooldown(currentAccountId)) {
+          const next = await this.options.accountPool.getAvailableAccount(
+            this.product.id,
+            options.model,
+            new Set([currentAccountId]),
+          )
+          if (next === null || inTerminalCooldown(next.entry.id)) {
+            throw new LlmError(
+              'lobsterai: 账号池内暂无可用的非封控账号，请稍后再试',
+              'AUTH',
+              { status: 403 },
+            )
+          }
+          credential = next.credential as LobsteraiCredential
+          currentAccountId = next.entry.id
+        }
         // Token 账本（第 2 期）：回报「本笔请求解析出的账号」（空串不回报）。
         if (currentAccountId !== '') reportLedgerAccount(this.product.id, currentAccountId)
       } catch (error) {
+        if (error instanceof LlmError) throw error
         console.warn('[lobsterai] 账号匹配失败（不影响本次请求）:', error)
       }
     }
@@ -1022,10 +1087,12 @@ export class LobsteraiAdapter extends LlmAdapter {
       // account" - plus a refresh call on top of it - is more traffic against an
       // account that is already under review.
       const earlyBody = await response.text().catch(() => '')
-      if (classifyLobsteraiError(response.status, earlyBody) === 'service-stopped') {
+      const earlyKind = classifyLobsteraiError(response.status, earlyBody)
+      if (isLobsteraiAccountTerminal(earlyKind)) {
+        markTerminalCooldown(currentAccountId)
         await this.markAccountServiceStopped(currentAccountId, earlyBody)
         throw buildLobsteraiFailure({
-          kind: 'service-stopped', status: response.status, text: earlyBody,
+          kind: earlyKind, status: response.status, text: earlyBody,
           model: options.model, fromStream: false, exhausted: false,
         })
       }
@@ -1130,12 +1197,10 @@ export class LobsteraiAdapter extends LlmAdapter {
         )
       }
 
-      // Upstream said it will not serve this account at all. Park it durably and
-      // stop here. Before this class existed the signal left no trace: the pool
-      // kept ranking the stopped account first (nothing wrote a badge for a
-      // `client` kind), so every later client request poked it again - while the
-      // rotation below replayed the same conversation body onto other accounts.
-      if (isLobsteraiServiceStopped(lastKind)) {
+      // 账号级终态（停服 / 风控）：立即停车并结束本请求。绝不能继续换号 ——
+      // 同一段对话正文发到下一个账号，正是把一个被盯上的号扩成一批的主要放大器。
+      if (isLobsteraiAccountTerminal(lastKind)) {
+        markTerminalCooldown(currentAccountId)
         await this.markAccountServiceStopped(currentAccountId, lastText)
         throw buildLobsteraiFailure({
           kind: lastKind, status: lastStatus, text: lastText,
@@ -1179,7 +1244,19 @@ export class LobsteraiAdapter extends LlmAdapter {
           model: options.model, fromStream: lastFromStream, exhausted: true,
         })
       }
+      // 账号级终态冷却内的候选直接跳过（例如用户刚在 UI 里重新启用了被停的号）。
+      // 冷却只是「暂时不再敲它」，并不删除 `serviceStopped` 记录 —— 那一份记录是
+      // 用户能看到的证据，只有再次手动启用才会清除。
+      if (inTerminalCooldown(next.entry.id)) {
+        throw buildLobsteraiFailure({
+          kind: lastKind, status: lastStatus, text: lastText,
+          model: options.model, fromStream: lastFromStream, exhausted: true,
+        })
+      }
       tried.add(next.entry.id)
+      // 顺序换号之间加一个短间隔：避免同一次用户请求瞬间连打三四个账号，
+      // 让上游看到更接近真实客户端的请求节奏。
+      await pauseBeforeRotation(options.signal)
       credential = next.credential as LobsteraiCredential
       currentAccountId = next.entry.id
       response = await this.send(credential, body, options)
