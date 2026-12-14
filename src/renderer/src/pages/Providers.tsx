@@ -11,6 +11,7 @@ import {
   localAccountCounts,
   mergeChannelCounts,
 } from '@/lib/accountCounts'
+import { networkErrorText } from '@/lib/networkErrorText'
 import {
   ProviderCard,
   AddProviderDialog,
@@ -367,7 +368,8 @@ export function Providers() {
         http_status: t('providers.updateModelsHttpStatusDesc', { detail: result.detail ?? '' }),
         empty: t('providers.updateModelsEmptyDesc'),
         unrecognized_shape: t('providers.updateModelsShapeDesc', { detail: result.detail ?? '' }),
-        network_error: t('providers.updateModelsNetworkDesc', { detail: result.detail ?? '' }),
+        // 网络层有归层结果（errorKind）时出对应人话一句话；否则退回裸 detail。
+        network_error: networkErrorText(result.errorKind, t) ?? t('providers.updateModelsNetworkDesc', { detail: result.detail ?? '' }),
         // 聚合同步特有：端点拒绝全部 Key（401/403），细节里带尝试过的 Key 数
         invalid_api_key: t('providers.updateModelsInvalidKeyDesc', { detail: result.detail ?? '' }),
       }

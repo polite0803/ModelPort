@@ -38,6 +38,7 @@ import type {
   AggregateCreditSnapshot,
 } from '../../../../shared/aggregateCredit'
 import { CREDIT_SNAPSHOT_TTL_MS, creditSnapshotLive } from '../../../../shared/aggregateCredit'
+import { networkErrorText } from '@/lib/networkErrorText'
 import { aggregateEstimateRows } from '../../../../shared/aggregateEstimateView'
 import { describeDelay } from '../../../../shared/routeQuotaView'
 import type {
@@ -1562,7 +1563,9 @@ function ModelsCard(props: {
     const result = await window.electronAPI.aggregate.syncModels(entry.id)
     setSyncing(false)
     if (!result.success) {
-      toast({ title: t('common.error'), description: reasonText(result.reason), variant: 'destructive' })
+      // 网络层失败（如连接被拒）出对应人话一句话；其余原因照旧走 reasonText。
+      const description = networkErrorText(result.errorKind, t) ?? reasonText(result.reason)
+      toast({ title: t('common.error'), description, variant: 'destructive' })
       return
     }
 
@@ -1907,7 +1910,11 @@ function ModelsCard(props: {
                         {result && (
                           <span
                             className={result.success ? 'text-[11px] text-emerald-600 dark:text-emerald-400' : 'max-w-[12rem] truncate text-[11px] text-destructive'}
-                            title={result.detail ?? ''}
+                            title={
+                              result.errorKind !== undefined
+                                ? networkErrorText(result.errorKind, t) ?? result.detail
+                                : (result.detail ?? '')
+                            }
                           >
                             {result.success
                               ? t('aggregate.manage.models.testOk', { latency: result.latencyMs ?? 0 })

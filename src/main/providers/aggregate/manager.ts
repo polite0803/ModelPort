@@ -48,6 +48,7 @@ import {
   normalizeAggregateModelParams,
 } from '../../../shared/aggregate'
 import { resolveAggregateEndpoint, aggregateEndpointMissingMessage } from './endpoint'
+import { classifyNetworkError, withTransientNetworkRetry } from './networkErrors'
 import type { AggregateQuotaProbe } from '../../../shared/aggregate'
 import type {
   AggregateCreditKeyRow,
@@ -918,11 +919,15 @@ class AggregateProviderManager {
           ? { model: raw, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
           : { model: raw, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false }
 
-        const response = await axios.post(url, body, {
-          headers,
-          timeout: MODEL_TEST_TIMEOUT_MS,
-          validateStatus: () => true,
-        })
+        const response = await withTransientNetworkRetry(
+          () =>
+            axios.post(url, body, {
+              headers,
+              timeout: MODEL_TEST_TIMEOUT_MS,
+              validateStatus: () => true,
+            }),
+          url,
+        )
         const latencyMs = Date.now() - startedAt
 
         if (response.status >= 200 && response.status < 300) {
@@ -938,10 +943,20 @@ class AggregateProviderManager {
         if (response.status === 401 || response.status === 403 || response.status === 429) continue
         return lastFailure
       } catch (error) {
+        // 瞬时失败（连接被拒 / DNS / 被重置）已在上面自动重试过一次；到这里就是真实失败。
+        // 归层 + 补实际目标给界面出人话，同时落一条 app 日志——网络错误此前只进 UI、不落盘，
+        // 事后无从查「当时连的到底是什么地址」。
+        const { kind, detail } = classifyNetworkError(error, url)
+        storeManager.addLog(
+          'warn',
+          `聚合上游模型测试失败 ${entry.id} ${url}：${kind} ${error instanceof Error ? error.message : String(error)}`,
+          { data: { entryId: entry.id, url, kind } },
+        )
         return {
           success: false,
           reason: 'network_error',
-          detail: error instanceof Error ? error.message : String(error),
+          detail,
+          errorKind: kind,
           latencyMs: Date.now() - startedAt,
         }
       }
@@ -1308,11 +1323,15 @@ class AggregateProviderManager {
         ? modelsPath
         : `${trimmed(endpoint.url)}${modelsPath.startsWith('/') ? '' : '/'}${modelsPath}`
       try {
-        const response = await axios.get(url, {
-          headers: this.buildProbeHeaders(entry, provider, account?.credentials.apiKey),
-          timeout: PROBE_TIMEOUT_MS,
-          validateStatus: () => true,
-        })
+        const response = await withTransientNetworkRetry(
+          () =>
+            axios.get(url, {
+              headers: this.buildProbeHeaders(entry, provider, account?.credentials.apiKey),
+              timeout: PROBE_TIMEOUT_MS,
+              validateStatus: () => true,
+            }),
+          url,
+        )
 
         if (response.status >= 400) {
           // 405/501：这条 URI 不接 GET —— 该上游根本没有模型清单（Cloudflare 的 OpenAI
@@ -1337,13 +1356,20 @@ class AggregateProviderManager {
         }
         return { ok: true, models: parsed.models }
       } catch (error) {
-        // 网络错误同样与 Key 无关，重试下一把只会重复等待。
+        // 网络错误同样与 Key 无关，重试下一把只会重复等待（同一发请求的瞬时重试已在上面做过）。
+        const { kind, detail } = classifyNetworkError(error, url)
+        storeManager.addLog(
+          'warn',
+          `聚合上游模型清单探测失败 ${entry.id} ${url}：${kind} ${error instanceof Error ? error.message : String(error)}`,
+          { data: { entryId: entry.id, url, kind } },
+        )
         return {
           ok: false,
           result: {
             success: false,
             reason: 'network_error',
-            detail: error instanceof Error ? error.message : String(error),
+            detail,
+            errorKind: kind,
           },
         }
       }

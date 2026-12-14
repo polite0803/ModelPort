@@ -96,6 +96,7 @@ import type {
   AggregateListResult,
   AggregateModelTestResult,
   AggregateMutationResult,
+  AggregateNetworkErrorKind,
   AggregateOperationResult,
   AggregateSaveInput,
 } from './aggregate'
@@ -266,10 +267,11 @@ const providersAPI = {
     success: boolean
     reason?: ModelsFetchFailure
     detail?: string
+    errorKind?: AggregateNetworkErrorKind
     fetchedCount?: number
     addedCount?: number
     fetchedAt?: number
-  }> => 
+  }> =>
     wire.invoke(IpcChannels.PROVIDERS_UPDATE_MODELS, providerId),
 
   /**

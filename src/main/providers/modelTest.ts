@@ -105,6 +105,7 @@ export async function testProviderModel(input: {
       success: result.success,
       ...(result.latencyMs === undefined ? {} : { latencyMs: result.latencyMs }),
       ...(result.reason === undefined ? {} : { reason: result.reason }),
+      ...(result.errorKind === undefined ? {} : { errorKind: result.errorKind }),
       ...(truncate(result.detail) === undefined ? {} : { detail: truncate(result.detail) }),
     }
   }

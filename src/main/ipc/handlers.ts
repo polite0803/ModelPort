@@ -18,7 +18,7 @@ import { ProviderChecker, checkAllProviderStatuses } from '../providers/checker'
 import { CustomProviderManager } from '../providers/custom'
 import { aggregateProviderManager } from '../providers/aggregate'
 import { accountChannelManager } from '../providers/accountChannels/manager'
-import type { AggregateSaveInput } from '../../shared/aggregate'
+import type { AggregateNetworkErrorKind, AggregateSaveInput } from '../../shared/aggregate'
 import { getBuiltinProviders, getBuiltinProvider } from '../providers/builtin'
 import { oauthManager } from '../oauth/manager'
 import { fetchProviderModels } from '../providers/modelCatalog'
@@ -993,6 +993,7 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     success: boolean
     reason?: ModelsFetchFailure
     detail?: string
+    errorKind?: AggregateNetworkErrorKind
     fetchedCount?: number
     addedCount?: number
     fetchedAt?: number
@@ -1008,6 +1009,7 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
           success: false,
           reason: aggregateSyncFailureReason(synced.reason),
           detail: synced.detail,
+          ...(synced.errorKind === undefined ? {} : { errorKind: synced.errorKind }),
         }
       }
       return {
@@ -1117,6 +1119,7 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
             total: synced.modelCount ?? storeManager.getModelCatalogue(provider.id).length,
             ...(synced.reason === undefined ? {} : { reason: aggregateSyncFailureReason(synced.reason) }),
             ...(synced.detail === undefined ? {} : { detail: synced.detail }),
+            ...(synced.errorKind === undefined ? {} : { errorKind: synced.errorKind }),
             ...(synced.modelSource === undefined ? {} : { source: synced.modelSource }),
           })
         } catch (error) {

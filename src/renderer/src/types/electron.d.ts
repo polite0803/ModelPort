@@ -53,6 +53,7 @@ import type {
   AggregateListResult,
   AggregateModelTestResult,
   AggregateMutationResult,
+  AggregateNetworkErrorKind,
   AggregateOperationResult,
   AggregateSaveInput,
 } from '../../../shared/aggregate'
@@ -220,6 +221,7 @@ interface ProvidersAPI {
     success: boolean
     reason?: ModelsFetchFailure
     detail?: string
+    errorKind?: AggregateNetworkErrorKind
     fetchedCount?: number
     addedCount?: number
     fetchedAt?: number

@@ -300,12 +300,26 @@ export interface AggregateMutationResult {
   detail?: AggregateDetail
 }
 
+/**
+ * 网络层失败归到的层：界面拿它出对应人话文案（技术细节留在 `detail` 与 app 日志里）。
+ * 未归类的走 `unknown`，界面退回原始 detail。
+ */
+export type AggregateNetworkErrorKind =
+  | 'connection_refused'
+  | 'dns_failed'
+  | 'timeout'
+  | 'connection_reset'
+  | 'tls_failed'
+  | 'unknown'
+
 /** 单模型真实请求测试的结果。 */
 export interface AggregateModelTestResult {
   success: boolean
   latencyMs?: number
   detail?: string
   reason?: string
+  /** `reason` 为网络类失败时给出，见 {@link AggregateNetworkErrorKind}。 */
+  errorKind?: AggregateNetworkErrorKind
 }
 
 /** 本应用账本计量（不是上游账单）里的一家用量，按窗口。 */
@@ -469,6 +483,8 @@ export interface AggregateOperationResult {
   success: boolean
   reason?: string
   detail?: string
+  /** 网络类失败（`reason` 为 `network_error`）时归到的层，见 {@link AggregateNetworkErrorKind}。 */
+  errorKind?: AggregateNetworkErrorKind
   /** Models the provider record exposes after the operation. */
   modelCount?: number
   /** Models the upstream list endpoint answered (sync only). */

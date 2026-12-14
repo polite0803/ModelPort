@@ -25,6 +25,7 @@ import { useToast } from '@/hooks/use-toast'
 import { Search, Copy, CheckCircle2, XCircle, Cpu, Check, Square, Database, ChevronLeft, ChevronRight, Loader2, Ban, Wifi, RefreshCw, Star } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { weightTone } from '@/lib/costTone'
+import { networkErrorText } from '@/lib/networkErrorText'
 import { Switch } from '@/components/ui/switch'
 import type { Account, CatalogueModel } from '@/types/electron'
 import type { ProviderModelTestResult, ProviderModelSyncResult, ModelCapabilityHint, KeyModels } from '@shared/types'
@@ -173,6 +174,9 @@ function syncReasonText(
   result: ProviderModelSyncResult,
   t: (key: string, params?: Record<string, any>) => string
 ): string {
+  // 网络层有归层结果时出对应人话一句话（细节已落 app 日志），不走裸 detail。
+  const networkText = networkErrorText(result.errorKind, t)
+  if (networkText !== undefined) return networkText
   const key = result.reason === undefined ? undefined : MODEL_REASON_KEYS[result.reason]
   if (key !== undefined) return t(key)
   return result.detail ?? result.reason ?? t('models.testReasonUnsupported')
@@ -214,9 +218,11 @@ const ModelRow = memo(({
   // 别名行没有固定供应商时（映射表未指定 preferredProviderId）没有可测的落点。
   const testable = model.source !== undefined || model.providerId !== 'mapping'
   const testReasonKey = testResult?.reason === undefined ? undefined : MODEL_REASON_KEYS[testResult.reason]
+  const testNetworkText = testResult === undefined ? undefined : networkErrorText(testResult.errorKind, t)
   const testTitle = testResult === undefined
     ? t('models.testHint')
-    : [
+    : testNetworkText ??
+      [
         testReasonKey === undefined ? undefined : t(testReasonKey),
         testResult.detail,
       ].filter((part): part is string => typeof part === 'string' && part !== '').join(' · ')

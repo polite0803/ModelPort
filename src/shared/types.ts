@@ -1,4 +1,4 @@
-import type { AggregateWire } from './aggregate'
+import type { AggregateNetworkErrorKind, AggregateWire } from './aggregate'
 import { DEFAULT_PROMPT_CACHING_CONFIG, type PromptCachingConfig } from './promptCache.ts'
 import type { ChannelLoginKind, CostBucket } from './channels'
 import type { DiscountWindow } from './discountWindow.ts'
@@ -1671,6 +1671,8 @@ export interface ProviderModelTestResult {
   latencyMs?: number
   reason?: string
   detail?: string
+  /** 网络类失败归到的层；有值时界面出对应人话文案，技术细节留在 `detail`。 */
+  errorKind?: AggregateNetworkErrorKind
 }
 
 export interface OAuthResult {
@@ -2445,6 +2447,8 @@ export interface ProviderModelSyncResult {
   /** 机读原因；成功时缺省。见 `models.testReason*` 那套文案。 */
   reason?: string
   detail?: string
+  /** 网络类失败归到的层；有值时界面出对应人话文案（技术细节留在 `detail`）。 */
+  errorKind?: AggregateNetworkErrorKind
   added: number
   removed: number
   /** 同步后该供应商对外的模型数 */
