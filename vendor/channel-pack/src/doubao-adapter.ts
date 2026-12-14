@@ -131,6 +131,24 @@ export class DoubaoAdapter extends LlmAdapter {
     }))
   }
 
+  /**
+   * 完整目录（`listAllModels` 契约要求**同步**，故只读缓存，不触发远端拉取）。
+   *
+   * 已登录账号拉到过远端目录时读 `remoteModels`；冷缓存（尚未落地）退回静态
+   * `DOUBAO.fallbackModels`。豆包是纯文本（`listModels` 用 `inputModalities:
+   * ['text']`），不报 `supportsImage`。
+   *
+   * ⚠️ 外部基类 `LlmAdapter`（`@deepseek-ai/dsh-llm`）**不提供** `listAllModels`，
+   * Channel Pack 的「显示列表 / provider.status 全量目录」靠它；缺了会让宿主
+   * `provider.status`（一次问全部渠道）在遍历到本渠道时抛
+   * `listAllModels is not a function`，把整包 RPC 打成 `ok:false`（1.8.46/47
+   * 回归，全渠道账号被清空）。本方法补齐契约。
+   */
+  listAllModels(): readonly { id: string; name: string }[] {
+    const source = this.remoteModels ?? DOUBAO.fallbackModels
+    return source.map((model) => ({ id: model.id, name: model.name }))
+  }
+
   async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     const all = await this.loadModels()
     const entry = all.find((row) => row.id === model)

@@ -223,7 +223,7 @@ class AccountChannelManager {
     // 13 家并发，不是串行：单次 `account.list` 实测 0.1–0.5s，串起来就是首屏
     // 1.7–5.9s（2026-11-09 429 风暴里最慢的那一格）。worker 的 RPC 各自 await，
     // 并发不会互相挡；返回顺序仍按 `ACCOUNT_CHANNELS`。
-    const [status, listed] = await Promise.all([
+    const [pack, listed] = await Promise.all([
       this.packStatus(bridge),
       Promise.all(ACCOUNT_CHANNELS.map(channel => bridge.rpc('account.list', { provider: channel.id }))),
     ])
@@ -236,7 +236,8 @@ class AccountChannelManager {
         const value = result.value as { accounts?: PackAccount[] } | undefined
         accounts = Array.isArray(value?.accounts) ? value.accounts : []
       }
-      const packStatus = status[channel.id]
+      // 整包失败时 `pack` 为 null：回退到 `account.list` 的账号计数（下方 `?? accounts` 兜底）。
+      const packStatus = pack?.statuses[channel.id]
       views.push({
         id: channel.id,
         name: channel.name,
@@ -309,10 +310,14 @@ class AccountChannelManager {
    */
   async accountCounts(): Promise<Record<string, { total: number; enabled: number }>> {
     const bridge = await this.bridgeOrThrow()
-    const status = await this.packStatus(bridge)
+    const pack = await this.packStatus(bridge)
     const counts: Record<string, { total: number; enabled: number }> = {}
+    // null = 整包 RPC 失败：返回空，调用方保留本地计数（见上方 docstring，不把已连
+    // 账号的渠道显示成 0 个）。
+    if (pack === null) return counts
     for (const channel of ACCOUNT_CHANNELS) {
-      const pool = status[channel.id]?.accounts
+      // 本轮 `pack.failed` 的 provider 不在 statuses → pool undefined → 跳过，同样保留本地计数。
+      const pool = pack.statuses[channel.id]?.accounts
       if (pool === undefined) continue
       counts[channel.id] = {
         total: pool.total ?? 0,
@@ -1232,13 +1237,33 @@ class AccountChannelManager {
 
   /* ------------------------------------------------------------ 内部 */
 
-  private async packStatus(bridge: ChannelBridge): Promise<Record<string, PackProviderStatus>> {
+  /**
+   * 一次 `provider.status` 的宿主侧结果。
+   *
+   * - `null`：**整包 RPC 失败**（worker 崩溃 / 启动超时 / RPC 未成功）。调用方
+   *   必须「保留现状、不 drop 任何记录」，绝不能把「读不出」当成「0 个账号」。
+   * - `failed`：本轮 worker 内**逐 provider 隔离**后抛错被跳过的 provider（它们
+   *   不在 `statuses` 里）。宿主按「状态未知」保留，不得按 0 号 drop。
+   *
+   * 2026-12-14 1.8.46/47 回归正途：旧 `packStatus` 失败回 `{}`，`syncProviders`
+   * 对全渠道算出 `total = 0`，`applyChannel` 全量 `dropProvider` —— 用户几十号
+   * 账号记录被一次 RPC 失败清空。区分 null / failed / statuses 三层即为此。
+   */
+  private async packStatus(
+    bridge: ChannelBridge,
+  ): Promise<{ statuses: Record<string, PackProviderStatus>; failed: string[] } | null> {
     const result = await bridge.rpc('provider.status', {
       providers: ACCOUNT_CHANNELS.map(channel => channel.id),
     })
-    if (!result.ok) return {}
-    const value = result.value as { statuses?: Record<string, PackProviderStatus> } | undefined
-    return value?.statuses ?? {}
+    if (!result.ok) return null
+    const value = result.value as {
+      statuses?: Record<string, PackProviderStatus>
+      failed?: string[]
+    } | undefined
+    return {
+      statuses: value?.statuses ?? {},
+      failed: Array.isArray(value?.failed) ? value!.failed : [],
+    }
   }
 
   /**
@@ -1254,11 +1279,21 @@ class AccountChannelManager {
       const bridge = this.bridge
       if (bridge === null) return
       try {
-        const [status, models] = await Promise.all([
+        const [pack, models] = await Promise.all([
           this.packStatus(bridge),
           this.models(bridge),
         ])
+        // 整包 provider.status 失败（null）：**本轮不做任何 applyChannel / dropProvider**，
+        // 保留全部渠道记录现状。把「读不出」当成「0 号全没」而清空用户账号记录，是
+        // 2026-12-14 1.8.46/47 回归（provider.status 一次失败 → 全渠道 dropProvider）
+        // 的直接成因。下一轮 pack changed / 开关拨动会重新同步，记录在此期间不丢。
+        if (pack === null) return
+        const status = pack.statuses
+        const failed = new Set(pack.failed)
         for (const channel of ACCOUNT_CHANNELS) {
+          // 本轮 worker 抛错被跳过的 provider（`failed`）：状态未知，保留现状
+          // （不 drop、不 flip enabled、不清 supportedModels）。
+          if (failed.has(channel.id)) continue
           const total = status[channel.id]?.accounts?.total ?? 0
           // `model.list` 刻意把「用户关闭」与「已失效」的模型也列出来（否则界面
           // 上再也找不到它们、无法重新打开），但它们**不能参与路由**：写进

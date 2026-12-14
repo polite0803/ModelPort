@@ -1182,6 +1182,13 @@ export interface RpcProviderStatusRequest {
 export interface RpcProviderStatusResponse {
   /** provider id → 状态。请求里未识别的 id 不出现在结果中。 */
   statuses: Record<string, ProviderStatus>
+  /**
+   * 本轮查询中**抛错被跳过**的 provider id（不在 `statuses` 里）。
+   *
+   * 宿主必须把它们当作「状态未知」保留现状，**不得**按 `accounts.total === 0`
+   * 理解成「账号全没了」而去 drop 记录（2026-12-14 1.8.46/47 回归防护）。
+   */
+  failed?: string[]
 }
 
 /** 单个模型的限流状态（供宿主在选路前判断「该模型现在必败吗」）。 */

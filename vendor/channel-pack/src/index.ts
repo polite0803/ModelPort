@@ -1287,13 +1287,30 @@ export function apply(ctx: Context, config: {
       }
       return doubao.refresh()
     },
+    // ⚠️ 加一个有界总超时（25s）：`doubao.current()`（凭据读取）本身**没有**超时，
+    // 若它或 `doubao.fetchModels()` 挂起，`llm.listModels` → `loadModels` 会一路等
+    // 下去，而宿主 `syncProviders` 的 `models()` 用 `Promise.all` 等**全部**渠道——
+    // 单渠道挂死会把整轮渠道同步（含用户几十号账号的恢复）拖到 bridge 的 120s 超时。
+    // 超时就回退静态兜底表，绝不无限挂起。`fetchModels` 内部已有 20s 网络超时，这里
+    // 再兜一层，专门覆盖 `current()` 那条无超时的路径。
     fetchRemoteModels: async () => {
-      const credential = await doubao.current()
-      if (credential === undefined) return []
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const guard = new Promise<DoubaoRemoteModel[]>(resolve => {
+        timer = setTimeout(() => resolve([]), 25_000)
+      })
+      const work = (async () => {
+        const credential = await doubao.current()
+        if (credential === undefined) return []
+        try {
+          return await doubao.fetchModels(credential)
+        } catch {
+          return []
+        }
+      })()
       try {
-        return await doubao.fetchModels(credential)
-      } catch {
-        return []
+        return await Promise.race([work, guard])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
       }
     },
   })

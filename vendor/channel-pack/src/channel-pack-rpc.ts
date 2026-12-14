@@ -1360,7 +1360,7 @@ async function fullCatalogIds(
   modelAdapters: Readonly<Record<string, ModelCatalogSource>> | undefined,
   provider: string,
 ): Promise<{ ids: string[] } | { error: string }> {
-  const all = modelAdapters?.[provider]?.listAllModels()
+  const all = modelAdapters?.[provider]?.listAllModels?.()
   if (all !== undefined) return { ids: all.map((model) => model.id) }
   const llm = llmServiceOf(ctx)
   if (llm === undefined) return { error: 'llm 服务不可用' }
@@ -4620,7 +4620,7 @@ function registerChannelPackEndpoints(
         // （DSH 的 `ctx.llm` 只保证 `listModels`，不透传自定义方法）。
         // 对话框模型选择器读的仍是过滤后的 `listModels`，可见性行为完全不变。
         const catalogSource = modelAdapters?.[req.provider]
-        const all = catalogSource?.listAllModels()
+        const all = catalogSource?.listAllModels?.()
         // `discount` 必须在这一路里原样透传：它是宿主推算「此刻生效价」的唯一
         // 依据（见 `RpcModelDiscount`）。丢掉它，宿主就只剩展示名里那个采集时刻
         // 的价格，跨窗口边界的请求会按错的一侧计分。
@@ -4875,34 +4875,46 @@ function registerChannelPackEndpoints(
           return { ok: false, error: { code: 'bad-request', message: 'providers 必须是字符串数组' } }
         }
         const statuses: Record<string, ProviderStatus> = {}
+        const failed: string[] = []
         for (const provider of req.providers) {
           // 空 id 不进结果：它不可能对应任何 provider，留着只会让前端多一个
           // 无意义的键（前端按 PROVIDERS 取，多出来的键会被忽略，但脏数据不该产生）。
           if (provider.length === 0 || !isSupportedProvider(provider)) continue
-          const catalog = modelAdapters?.[provider]?.listAllModels()
-          const total = catalog?.length ?? 0
-          // ⚠️ `listAllModels()` **不带 disabled 字段**，故必须另取黑名单再按 id 计数。
-          const disabledMap = pool.listDisabledModels(provider)
-          let disabled = 0
-          if (catalog !== undefined) {
-            for (const model of catalog) {
-              // 与 `disabledModelsFor` 的判定对齐：只有显式 true 才算已关闭。
-              if (disabledMap[model.id] === true) disabled++
+          // 逐 provider 隔离：任何一个 provider 的查询抛错（适配器缺陷、池数据异常）
+          // 只跳过它自己，不能把整包 provider.status 打成 ok:false —— 宿主按「整包
+          // 失败=保留现状、不 drop 任何记录」处理，单点炸掉全渠道记录是 2026-12-14
+          // 1.8.46/47 回归（doubao/qwenwork 缺 listAllModels → TypeError → 全渠道清空）
+          // 的直接成因。
+          try {
+            const catalog = modelAdapters?.[provider]?.listAllModels?.()
+            const total = catalog?.length ?? 0
+            // ⚠️ `listAllModels()` **不带 disabled 字段**，故必须另取黑名单再按 id 计数。
+            const disabledMap = pool.listDisabledModels(provider)
+            let disabled = 0
+            if (catalog !== undefined) {
+              for (const model of catalog) {
+                // 与 `disabledModelsFor` 的判定对齐：只有显式 true 才算已关闭。
+                if (disabledMap[model.id] === true) disabled++
+              }
             }
-          }
-          const entries = pool.listAccountsByProvider(provider)
-          statuses[provider] = {
-            models: { total, disabled },
-            accounts: {
-              total: entries.length,
-              // 与适配器一致的判据：`enabled !== false` 视为启用
-              //（老文档可能缺该字段，缺省语义等同启用）。
-              enabled: entries.filter((entry) => entry.enabled !== false).length,
-            },
-            closed: total > 0 && disabled === total,
+            const entries = pool.listAccountsByProvider(provider)
+            statuses[provider] = {
+              models: { total, disabled },
+              accounts: {
+                total: entries.length,
+                // 与适配器一致的判据：`enabled !== false` 视为启用
+                //（老文档可能缺该字段，缺省语义等同启用）。
+                enabled: entries.filter((entry) => entry.enabled !== false).length,
+              },
+              closed: total > 0 && disabled === total,
+            }
+          } catch (error) {
+            failed.push(provider)
+            ctx.logger.warn(`[channel-pack] provider.status 查询 ${provider} 失败，已跳过：${String(error)}`)
           }
         }
         const value: RpcProviderStatusResponse = { statuses }
+        if (failed.length > 0) value.failed = failed
         return { ok: true, value }
       }
 

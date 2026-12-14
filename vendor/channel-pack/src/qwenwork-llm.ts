@@ -135,6 +135,26 @@ export class QwenworkLlmAdapter extends LlmAdapter {
     }))
   }
 
+  /**
+   * 完整目录（`listAllModels` 契约要求**同步**，故只读目录缓存，不触发网络）。
+   *
+   * ⚠️ 外部基类 `LlmAdapter`（`@deepseek-ai/dsh-llm`）**不提供** `listAllModels`，
+   * Channel Pack 的「显示列表 / provider.status 全量目录」靠它；缺了会让宿主
+   * `provider.status`（一次问全部渠道）在遍历到本渠道时抛
+   * `listAllModels is not a function`，把整包 RPC 打成 `ok:false`（1.8.46/47
+   * 回归，全渠道账号被清空）。本方法补齐契约。
+   *
+   * `supportsImages` 是内部实测字段：有值就报（映射到契约的单数 `supportsImage`），
+   * 没测过保持 `undefined`（宿主记未知，不编造 false）。
+   */
+  listAllModels(): readonly { id: string; name: string; supportsImage?: boolean }[] {
+    return this.models().map((model) => ({
+      id: model.id,
+      name: model.name,
+      ...(model.supportsImages === undefined ? {} : { supportsImage: model.supportsImages }),
+    }))
+  }
+
   async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     const entry = this.models().find((row) => row.id === model)
     const resolved: LlmResolvedModelInfo = {
