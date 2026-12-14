@@ -531,8 +531,8 @@ export interface RpcCreditsBalanceAccount {
    * 面板会把它汇总成「剩余积分 85.5」，而用户无从知道那其实是百分比。
    */
   remainingPercent?: number
-  /** 无数字余额时的额度状态（目前用于 Comate 免费额度）。 */
-  status?: 'limited' | 'available' | 'unknown'
+  /** 无数字余额时的额度状态（`no-endpoint`：该渠道没有可查询的余额端点，面板不显示猜测数字）。 */
+  status?: 'limited' | 'available' | 'unknown' | 'no-endpoint'
   /** 状态说明（上游文案 / 最近一次请求结果）。 */
   note?: string
   /** 最近一次能证明该状态的请求时刻（毫秒）。 */
@@ -569,8 +569,8 @@ export interface RpcCreditsBalanceExtra {
 /** RPC: 查询积分余额响应 */
 export interface RpcCreditsBalancesResponse {
   accounts: RpcCreditsBalanceAccount[]
-  /** 无数字余额时的渠道级额度状态（目前用于 Comate 免费额度）。 */
-  status?: 'limited' | 'available' | 'unknown'
+  /** 无数字余额时的渠道级额度状态（`no-endpoint`：该渠道没有可查询的余额端点）。 */
+  status?: 'limited' | 'available' | 'unknown' | 'no-endpoint'
   /** 渠道级状态说明（上游文案 / 最近一次请求结果）。 */
   note?: string
   /**

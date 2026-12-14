@@ -5,18 +5,28 @@
  * 由 `doubao.addAccount` RPC 校验并写入凭据库。手工作业容易漏字段、
  * Cookie 过期后还要重来一遍。
  *
- * 新流程：点「自动登录」→ 主进程开一个**临时、非持久化**的 Electron 窗口
- * 加载豆包网页 → 用户在窗口里扫码 / 手机号登录（仍然是用户自己的账号操作，
- * 网关不代替用户认证）→ 主进程轮询该窗口 session 的 Cookie，发现 `sessionid`
- * 或 `sessionid_ss` 后把整串 doubao.com Cookie 交给调用方写凭据库 → 关闭窗口、
- * 清空临时 session。
+ * 新流程：点「扫码登录」→ 主进程开一个**隐藏、临时、非持久化**的 Electron
+ * 窗口加载豆包官方网页，让官方 JS 自己生成二维码并完成轮询；二维码 data URL
+ * 经进度事件送到界面显示，用户用抖音 APP 扫码确认（或点「打开网页登录」
+ * 走短信等官方交互分支）→ 主进程只在该窗口 session 出现 `sessionid` 后把
+ * doubao.com Cookie 交给调用方写凭据库 → 关闭窗口、清空临时 session。
+ *
+ * 没有安装豆包桌面客户端的前提；这里只有官方网页。网关也不代替用户认证，
+ * 不重实现 passport 的签名/轮询协议。
  *
  * 窗口本身由 `runtime/electronHost.ts` 通过 host 能力提供，本文件处于共享 handler
  * 闭包内，绝不直接 import electron —— 无头 daemon 仍可加载本模块。
  *
  * 不写任何 gateway-authored text：这里所有字符串都是 UI / 日志文案，不进模型对话。
  */
-import { requireDesktop, type BrowserCookie } from './host'
+import {
+  getHost,
+  requireDesktop,
+  type BrowserCookie,
+  type BrowserLoginProgress,
+  type BrowserLoginSession,
+} from './host'
+import { IpcChannels } from '../ipc/channels'
 
 /** 豆包聊天页：未登录时会自动重定向到登录页，登录后回到聊天页。 */
 const DOUBAO_LOGIN_URL = 'https://www.doubao.com/chat/'
@@ -29,6 +39,20 @@ export interface DoubaoLoginResult {
   /** 完整的 `name=value; ...` Cookie 头，可直接交给 `normalizeDoubaoCredential`。 */
   cookieHeader: string
 }
+
+/** 登录进度事件的载荷。只含状态与二维码图片，绝不携带 Cookie。 */
+export interface DoubaoLoginProgress extends BrowserLoginProgress {
+  jobId: string
+}
+
+interface LoginJob {
+  session: BrowserLoginSession
+  /** 唯一的 waitForSession 调用，start 时就启动；finish 只 await 这一份结果。 */
+  result: Promise<DoubaoLoginResult>
+}
+
+/** 当前在等的登录任务；一个时刻只允许一个豆包登录对话框。 */
+const activeJobs = new Map<string, LoginJob>()
 
 /** 把 Cookie 列表拼成 HTTP Cookie 头；只收 doubao.com 域下的项。 */
 export function buildDoubaoCookieHeader(cookies: readonly BrowserCookie[]): string {
@@ -48,23 +72,55 @@ export function hasDoubaoSessionCookie(cookies: readonly BrowserCookie[]): boole
 }
 
 /**
- * 打开豆包登录窗口并等待登录成功，返回可直接写库的 Cookie 头。
+ * 启动豆包官方网页登录。返回的 jobId 用来收进度和取消。
  *
- * 用户主动关窗 = 取消；超时 = 失败；两者都以 Error 拒绝，由 IPC 层翻成人话。
- * 成功路径只返回字符串，不碰凭据库（写库由调用方走 `doubao.addAccount` RPC，
- * 复用渠道包已有的校验 / 去重逻辑）。
+ * 桌面专用，`requireDesktop` 在无头宿主直接抛错；进程外不持有 Cookie。
  */
-export async function runDoubaoBrowserLogin(): Promise<DoubaoLoginResult> {
+export function startDoubaoBrowserLogin(): string {
   const desktop = requireDesktop('doubao-browser-login')
+  const jobId = `doubao-login-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const publish = (event: BrowserLoginProgress): void => {
+    // push 在没有窗口/没有 SSE 订阅者时是 no-op，不能让它阻断登录流程。
+    getHost().push(IpcChannels.DOUBAO_LOGIN_PROGRESS, { jobId, ...event } satisfies DoubaoLoginProgress)
+  }
   const session = desktop.openBrowserLogin({
     url: DOUBAO_LOGIN_URL,
     partition: DOUBAO_LOGIN_PARTITION,
+    hidden: true,
+    onProgress: publish,
   })
-  try {
-    const { cookies } = await session.waitForSession()
-    return { cookieHeader: buildDoubaoCookieHeader(cookies) }
-  } finally {
-    // waitForSession 内部已清理；这里是关窗 / 超时 / 拼装失败时的兜底，幂等。
-    await session.dispose()
-  }
+  const result = session.waitForSession()
+    .then(({ cookies }) => {
+      // Cookie 只存在这个 Promise 的结果里，不进进度事件，也不写日志。
+      return { cookieHeader: buildDoubaoCookieHeader(cookies) }
+    })
+    .catch((error: unknown) => {
+      // 防止 start 之后 UI 一直不 finish 时留下未处理 rejection。
+      throw error
+    })
+  activeJobs.set(jobId, { session, result })
+  void result.catch(() => undefined).finally(() => {
+    activeJobs.delete(jobId)
+  })
+  return jobId
+}
+
+/** 完成登录：await start 已经启动的那一次等待，成功后才把 Cookie 交给调用方。 */
+export async function finishDoubaoBrowserLogin(jobId: string): Promise<DoubaoLoginResult> {
+  const job = activeJobs.get(jobId)
+  if (job === undefined) throw new Error('登录任务不存在或已结束，请重新发起')
+  return job.result
+}
+
+/** 显示同一个官方网页窗口，供短信/滑块等必须交互的登录分支使用。 */
+export function revealDoubaoBrowserLogin(jobId: string): void {
+  activeJobs.get(jobId)?.session.reveal()
+}
+
+/** 取消登录：结束等待并销毁隐藏窗口，清掉内存 partition。 */
+export function cancelDoubaoBrowserLogin(jobId: string): void {
+  const job = activeJobs.get(jobId)
+  if (job === undefined) return
+  job.session.cancel()
+  void job.session.dispose()
 }

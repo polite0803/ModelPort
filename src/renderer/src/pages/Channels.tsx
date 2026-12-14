@@ -21,6 +21,7 @@ import {
   Undo2,
   UserMinus,
 } from 'lucide-react'
+import type { DoubaoLoginProgress } from '../../../shared/api'
 import type {
   ChannelAccountView,
   ChannelAutoCheckin,
@@ -174,6 +175,10 @@ interface CredentialAddState {
   apiKey: string
   nickname: string
   busy: boolean
+  /** 豆包官方网页登录任务；只在主进程持有 Cookie，这里只有 jobId/二维码图片。 */
+  loginJobId?: string
+  loginPhase?: DoubaoLoginProgress['phase']
+  qrDataUrl?: string
   error?: string
 }
 
@@ -524,6 +529,45 @@ export function Channels() {
     return unsubscribe
   }, [refresh, scheduleRefresh])
 
+  // 豆包官方网页登录进度：二维码 image data URL 只走这条事件进来，Cookie
+  // 永远不发给渲染层。只认当前对话框的 jobId，迟到的旧任务不能覆盖新二维码。
+  useEffect(() => window.electronAPI.channels.onDoubaoLoginProgress(payload => {
+    setCredentialAdd(current => {
+      if (current === null || current.channel.id !== 'doubao' || current.loginJobId !== payload.jobId) return current
+      if (payload.phase === 'success') {
+        // finish 在主进程拿 Cookie 并调用 addAccount；这里绝不接触 Cookie。
+        void window.electronAPI.channels.doubaoBrowserLoginFinish(current.loginJobId!, current.nickname)
+          .then(result => {
+            if (!result.ok) {
+              setCredentialAdd(prev => prev === null || prev.loginJobId !== current.loginJobId ? prev : {
+                ...prev, busy: false, error: result.error?.message ?? t('channels.credential.qrFailed'),
+              })
+              return
+            }
+            setCredentialAdd(null)
+            toast({ title: t('channels.credential.autoLoginSuccess') })
+            void refresh()
+          })
+          .catch(() => {
+            setCredentialAdd(prev => prev === null || prev.loginJobId !== current.loginJobId ? prev : {
+              ...prev, busy: false, error: t('channels.credential.qrFailed'),
+            })
+          })
+      }
+      return {
+        ...current,
+        loginPhase: payload.phase,
+        ...(payload.qrDataUrl !== undefined ? { qrDataUrl: payload.qrDataUrl } : {}),
+        ...(payload.phase === 'failed' || payload.phase === 'timeout' || payload.phase === 'cancelled'
+          ? {
+            busy: false,
+            error: t(`channels.credential.qr${payload.phase[0].toUpperCase()}${payload.phase.slice(1)}`),
+          }
+          : {}),
+      }
+    })
+  }), [t, toast, refresh])
+
   // 「走系统代理」是整份配置里的一格；写入走 `config.update`，其它窗口/管理 API
   // 改了同一格时靠 `CONFIG_CHANGED` 同步，不在这里维护第二份状态。
   useEffect(() => {
@@ -663,6 +707,14 @@ export function Channels() {
     setCredentialAdd({ channel, apiKey: '', nickname: '', busy: false })
   }
 
+  const closeCredentialAdd = () => {
+    const current = credentialAdd
+    if (current?.loginJobId !== undefined) {
+      void window.electronAPI.channels.doubaoBrowserLoginCancel(current.loginJobId)
+    }
+    setCredentialAdd(null)
+  }
+
   /**
    * 提交表单型登录。两种形态共用一个入口，靠 mode 选渠道包方法：
    * 匿名槽不需要 key，贴 key 那条必须给出形状正确的值（形状由渠道包再校验一次）。
@@ -705,29 +757,28 @@ export function Channels() {
     void refresh()
   }
 
-  /** 豆包自动登录：主进程开临时窗口抓 Cookie，复用渠道包校验与落盘。 */
-  const submitDoubaoBrowserLogin = async () => {
+  /** 豆包官方网页扫码登录：只拉起任务，二维码通过进度事件回到本页。 */
+  const startDoubaoQrLogin = async () => {
     const current = credentialAdd
     if (current === null || current.busy || current.channel.id !== 'doubao') return
-    setCredentialAdd({ ...current, busy: true, error: undefined })
+    setCredentialAdd({ ...current, busy: true, error: undefined, loginPhase: 'starting', qrDataUrl: undefined })
     try {
-      const result = await window.electronAPI.channels.doubaoBrowserLogin(current.nickname.trim() || undefined)
-      if (!result.ok) {
+      const result = await window.electronAPI.channels.doubaoBrowserLoginStart()
+      if (!result.ok || result.jobId === undefined) {
         setCredentialAdd(prev => prev === null ? null : {
           ...prev,
           busy: false,
-          error: result.error?.message ?? t('channels.credential.failed'),
+          error: result.error?.message ?? t('channels.credential.qrFailed'),
         })
         return
       }
-      setCredentialAdd(null)
-      toast({ title: t('channels.credential.autoLoginSuccess') })
-      void refresh()
+      setCredentialAdd(prev => prev === null ? null : { ...prev, loginJobId: result.jobId })
+      // 用户扫码确认由官方页面轮询完成；界面收到 success 事件后调用 finish 落库。
     } catch (error) {
       setCredentialAdd(prev => prev === null ? null : {
         ...prev,
         busy: false,
-        error: error instanceof Error ? error.message : t('channels.credential.failed'),
+        error: error instanceof Error ? error.message : t('channels.credential.qrFailed'),
       })
     }
   }
@@ -1645,11 +1696,13 @@ export function Channels() {
                             ? t('channels.creditsAvailable')
                             : creditState !== undefined && creditState.status === 'limited'
                               ? t('channels.creditsLimited')
-                              : creditState !== undefined && creditState.status === 'unknown'
-                                ? t('channels.creditsUnknown')
-                                : creditState !== undefined && creditState.unsupported === true
-                                  ? t('channels.creditsUnsupported')
-                                  : '—'}
+                              : creditState !== undefined && creditState.status === 'no-endpoint'
+                                ? t('channels.creditsNoEndpoint')
+                                : creditState !== undefined && creditState.status === 'unknown'
+                                  ? t('channels.creditsUnknown')
+                                  : creditState !== undefined && creditState.unsupported === true
+                                    ? t('channels.creditsUnsupported')
+                                    : '—'}
                     </div>
                   </div>
                 </div>
@@ -1701,9 +1754,11 @@ export function Channels() {
                           ? t('channels.creditsAvailable')
                           : account.status === 'limited'
                             ? t('channels.creditsLimited')
-                            : account.status === 'unknown'
-                              ? t('channels.creditsUnknown')
-                              : undefined
+                            : account.status === 'no-endpoint'
+                              ? t('channels.creditsNoEndpoint')
+                              : account.status === 'unknown'
+                                ? t('channels.creditsUnknown')
+                                : undefined
                         const at = account.lastAt !== undefined
                           ? new Date(account.lastAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                           : '—'
@@ -2308,7 +2363,7 @@ export function Channels() {
 
       <Dialog
         open={credentialAdd !== null}
-        onOpenChange={open => { if (!open && credentialAdd?.busy !== true) setCredentialAdd(null) }}
+        onOpenChange={open => { if (!open && credentialAdd?.busy !== true) closeCredentialAdd() }}
       >
         <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
@@ -2360,27 +2415,63 @@ export function Channels() {
             )}
             <p className="text-xs text-muted-foreground">{t('channels.credential.anonymousHint')}</p>
             {credentialAdd?.channel.id === 'doubao' && (
-              <p className="text-xs text-muted-foreground">{t('channels.credential.autoLoginHint')}</p>
+              <div className="space-y-2 rounded-md border bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">{t('channels.credential.qrLoginHint')}</p>
+                {credentialAdd.loginPhase !== undefined && credentialAdd.qrDataUrl === undefined && (
+                  <p className="text-xs">
+                    {t(credentialAdd.loginPhase === 'starting' ? 'channels.credential.qrStarting'
+                      : credentialAdd.loginPhase === 'browser' ? 'channels.credential.qrBrowser'
+                      : credentialAdd.loginPhase === 'success' ? 'channels.credential.qrSuccess'
+                      : credentialAdd.loginPhase === 'failed' ? 'channels.credential.qrFailed'
+                      : credentialAdd.loginPhase === 'timeout' ? 'channels.credential.qrTimeout'
+                      : 'channels.credential.qrStartingTitle')}
+                  </p>
+                )}
+                {credentialAdd.loginPhase === 'qr' && credentialAdd.qrDataUrl !== undefined && (
+                  <p className="text-xs">{t('channels.credential.qrReady')}</p>
+                )}
+                {credentialAdd.qrDataUrl !== undefined && (
+                  <img
+                    src={credentialAdd.qrDataUrl}
+                    alt={t('channels.credential.qrReady')}
+                    className="mx-auto h-48 w-48 rounded-md bg-white p-2"
+                  />
+                )}
+              </div>
             )}
           </div>
 
           <DialogFooter className="gap-2">
             <Button
               variant="outline"
-              disabled={credentialAdd?.busy === true}
-              onClick={() => setCredentialAdd(null)}
+              disabled={credentialAdd?.busy === true && credentialAdd?.channel.id !== 'doubao'}
+              onClick={() => closeCredentialAdd()}
             >
-              {t('common.cancel')}
+              {credentialAdd?.channel.id === 'doubao' && credentialAdd.busy === true
+                ? t('channels.credential.qrCancel')
+                : t('common.cancel')}
             </Button>
             {credentialAdd?.channel.id === 'doubao' && (
-              <Button
-                variant="secondary"
-                disabled={credentialAdd.busy === true}
-                onClick={() => void submitDoubaoBrowserLogin()}
-              >
-                {credentialAdd.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {t('channels.credential.autoLogin')}
-              </Button>
+              <>
+                <Button
+                  variant="secondary"
+                  disabled={credentialAdd.busy === true || credentialAdd.loginJobId === undefined}
+                  onClick={() => {
+                    if (credentialAdd.loginJobId !== undefined) {
+                      void window.electronAPI.channels.doubaoBrowserLoginReveal(credentialAdd.loginJobId)
+                    }
+                  }}
+                >
+                  {t('channels.credential.qrOpenBrowser')}
+                </Button>
+                <Button
+                  disabled={credentialAdd.busy === true}
+                  onClick={() => void startDoubaoQrLogin()}
+                >
+                  {credentialAdd.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {t('channels.credential.qrLogin')}
+                </Button>
+              </>
             )}
             <Button
               variant="secondary"

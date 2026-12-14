@@ -42,6 +42,12 @@ router.use(managementAuthMiddleware)
 const NOT_EXPOSED: readonly string[] = [
   IpcChannels.APP_INSTALL_UPDATE,
   IpcChannels.APP_DOWNLOAD_UPDATE,
+  // 二维码登录必须留在本地桌面窗口里：无头管理面能调到 start 也只会得到
+  // desktop-only，暴露 reveal/cancel/finish 则给了远端操作本地登录窗口的路径。
+  IpcChannels.DOUBAO_BROWSER_LOGIN_START,
+  IpcChannels.DOUBAO_BROWSER_LOGIN_REVEAL,
+  IpcChannels.DOUBAO_BROWSER_LOGIN_CANCEL,
+  IpcChannels.DOUBAO_BROWSER_LOGIN_FINISH,
 ]
 
 function fail(ctx: Context, status: number, code: string, message: string, channel: string): ManagementApiResponse {

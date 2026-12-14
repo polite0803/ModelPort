@@ -1481,12 +1481,39 @@ class AccountChannelManager {
     const existing = storeManager.getProviderById(id)
     const usable = accountTotal > 0 && models.length > 0
     if (!usable) {
-      // 账号为 0：这个渠道没连上，provider 记录不该存在；
-      // 有账号但模型为空：保留记录但关闭它。否则空模型列表会让
-      // 负载均衡把它当成「什么模型都支持」的通配供应商。
-      if (existing !== undefined && accountTotal === 0) {
-        this.dropProvider(id)
-      } else if (existing !== undefined && existing.enabled) {
+      // 账号为 0：这个渠道没连上，provider 记录不该存在。
+      if (accountTotal === 0) {
+        if (existing !== undefined) this.dropProvider(id)
+        return
+      }
+      // 有账号但模型为空：记录**必须存在且处于关闭态**。记录若被前一轮 drop 掉
+      // （那一轮瞬时的 total=0），这里要重建它——否则渠道行开关会永久灰掉：
+      // 「已连接」（池里有账号）却再没有任何可操作路径把渠道救回来。
+      // 否则空模型列表会让负载均衡把它当成「什么模型都支持」的通配供应商。
+      if (existing === undefined) {
+        storeManager.addProvider({
+          id,
+          name,
+          type: 'account',
+          authType: 'token',
+          // 早退分支也必须写 `loginKind`：登录方式与「上游目录是否拉得到模型」无关，
+          // 缺了它卡片会退回按 `authType` 显示成「API Key」。
+          loginKind: getChannelDefinition(id)?.loginKind,
+          apiEndpoint: `channel://${id}`,
+          headers: { 'Content-Type': 'application/json' },
+          enabled: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          description: getChannelDefinition(id)?.description,
+          supportedModels: [],
+          modelMappings: {},
+          modelCapabilities: {},
+          credentialFields: [],
+          supportsModelFetch: false,
+        })
+        return
+      }
+      if (existing.enabled) {
         storeManager.updateProvider(id, {
           supportedModels: [],
           modelMappings: {},

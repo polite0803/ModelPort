@@ -25,18 +25,25 @@ const UI = read('src/renderer/src/pages/Channels.tsx')
 const ZH = read('src/renderer/src/i18n/locales/zh-CN.json')
 const EN = read('src/renderer/src/i18n/locales/en-US.json')
 
-test('共享登录模块不 import electron，走 host 能力；daemon 边界保持', () => {
+test('官方网页登录链路：隐藏窗口抓二维码、进度不含 Cookie、可显示与取消', () => {
   assert.doesNotMatch(LOGIN, /from ['"]electron['"]/, '共享 handler 闭包不能 import electron')
   assert.match(HOST, /openBrowserLogin\(/)
-  assert.match(ELECTRON_HOST, /fromPartition\(/)
+  assert.match(HOST, /BrowserLoginProgress/)
+  assert.match(ELECTRON_HOST, /show:\s*options\.hidden !== true/, '默认隐藏，避免让用户自己找窗口登录')
+  assert.match(ELECTRON_HOST, /MutationObserver|executeJavaScript/, '二维码必须由官方页面 JS/DOM 生成')
+  assert.match(ELECTRON_HOST, /reveal\(\)/)
+  assert.match(ELECTRON_HOST, /cancel\(\)/)
+  assert.match(ELECTRON_HOST, /fromPartition\(options\.partition\)/)
   assert.doesNotMatch(
     ELECTRON_HOST,
-    /DOUBAO_LOGIN_PARTITION\s*=\s*['"][^'"]*persist:/,
+    /persist:/,
     'partition 一旦持久化，登录态会落盘',
   )
   assert.match(ELECTRON_HOST, /nodeIntegration:\s*false/)
   assert.match(ELECTRON_HOST, /contextIsolation:\s*true/)
   assert.doesNotMatch(ELECTRON_HOST, /preload:/, '第三方登录页绝不注入 preload')
+  assert.match(ELECTRON_HOST, /clearStorageData/, '成功后必须清空临时 session')
+  assert.match(ELECTRON_HOST, /登录超时/, '超时要有明确文案')
 })
 
 test('登录判定只认 doubao.com 域下的 sessionid / sessionid_ss，且值非空', () => {
@@ -44,47 +51,58 @@ test('登录判定只认 doubao.com 域下的 sessionid / sessionid_ss，且值�
   assert.match(LOGIN, /'sessionid'/)
   assert.match(LOGIN, /'sessionid_ss'/)
   assert.match(LOGIN, /doubao\\\.com/)
-  assert.match(ELECTRON_HOST, /item\.value\s*!==\s*''/, '空值不能算登录成功')
+  assert.match(ELECTRON_HOST, /item\.value !== ''/, '空值不能算登录成功')
 })
 
-test('成功后清空临时 Cookie、销毁窗口；取消和超时都以错误结束', () => {
-  assert.match(ELECTRON_HOST, /clearStorageData/, '成功后必须清空临时 session')
-  assert.match(ELECTRON_HOST, /window\.destroy\(\)/, '窗口必须销毁，不能留幽灵窗口')
-  assert.match(ELECTRON_HOST, /登录窗口已关闭/, '用户主动关窗 = 明确失败，不能一直等')
-  assert.match(ELECTRON_HOST, /登录超时/, '超时要有明确文案')
+test('进度事件只带二维码图片，不带 Cookie 或 token', () => {
+  assert.match(HOST, /qrDataUrl\?: string/)
+  assert.doesNotMatch(HOST, /qrDataUrl[^\n]*cookie/i)
+  assert.match(LOGIN, /DOUBAO_LOGIN_PROGRESS/)
+  assert.match(LOGIN, /const result = session\.waitForSession\(\)/, 'start 必须立即启动等待，二维码轮询与 Cookie 检测才会运行')
+  assert.match(API, /onDoubaoLoginProgress:/)
+  // 协议 token / Cookie 只留在主进程；进度事件类型里不存在这些字段。
+  assert.doesNotMatch(API.slice(API.indexOf('export interface DoubaoLoginProgress'), API.indexOf('export interface DoubaoLoginProgress') + 500), /cookie|token/i)
 })
 
-test('IPC 通道存在，处理器 desktop-only，并复用渠道包 doubao.addAccount', () => {
-  assert.match(CHANNELS, /DOUBAO_BROWSER_LOGIN:\s*'doubao:browserLogin'/)
-  const start = HANDLERS.indexOf('IpcChannels.DOUBAO_BROWSER_LOGIN')
+test('IPC 四段式：start/reveal/cancel/finish，无头 start 返回 desktop-only 且落盘复用 addAccount', () => {
+  for (const channel of [
+    'DOUBAO_BROWSER_LOGIN_START',
+    'DOUBAO_BROWSER_LOGIN_REVEAL',
+    'DOUBAO_BROWSER_LOGIN_CANCEL',
+    'DOUBAO_BROWSER_LOGIN_FINISH',
+    'DOUBAO_LOGIN_PROGRESS',
+  ]) assert.match(CHANNELS, new RegExp(channel))
+  const start = HANDLERS.indexOf('IpcChannels.DOUBAO_BROWSER_LOGIN_START')
   assert.ok(start > 0, '处理器必须注册')
-  const chunk = HANDLERS.slice(start, start + 1800)
-  assert.match(chunk, /requireDesktop\(/, '无窗口宿主必须拒绝')
+  const chunk = HANDLERS.slice(start, start + 5000)
+  assert.match(chunk, /code: error instanceof Error && error\.name === 'DesktopOnlyError' \? 'desktop-only'/)
   assert.match(chunk, /doubao\.addAccount/, '写凭据必须复用渠道包既有 RPC')
   assert.match(chunk, /cookie:\s*login\.cookieHeader/)
 })
 
-test('无头宿主返回 {ok:false}，且自动抓住 requireDesktop 的异常', () => {
-  const start = HANDLERS.indexOf('IpcChannels.DOUBAO_BROWSER_LOGIN')
-  const chunk = HANDLERS.slice(start, start + 1800)
-  assert.match(chunk, /try\s*\{[\s\S]*?requireDesktop[\s\S]*?\}\s*catch/, 'requireDesktop 必须在 try 里')
-  assert.match(chunk, /code:\s*'desktop-only'/)
+test('shared API 与渲染层暴露扫码登录：界面显示二维码、可打开网页与取消', () => {
+  for (const method of [
+    'doubaoBrowserLoginStart:',
+    'doubaoBrowserLoginReveal:',
+    'doubaoBrowserLoginCancel:',
+    'doubaoBrowserLoginFinish:',
+    'onDoubaoLoginProgress:',
+  ]) assert.ok(API.includes(method), method)
+  assert.match(UI, /startDoubaoQrLogin/)
+  assert.match(UI, /qrDataUrl/)
+  assert.match(UI, /doubaoBrowserLoginReveal/)
+  assert.match(UI, /doubaoBrowserLoginCancel/)
+  assert.match(UI, /credentialAdd\?\.channel\.id === 'doubao'/, '扫码入口只给豆包显示')
 })
 
-test('shared API 暴露方法，渲染层在豆包对话框里调用', () => {
-  assert.match(API, /doubaoBrowserLogin:/)
-  assert.match(API, /IpcChannels\.DOUBAO_BROWSER_LOGIN/)
-  assert.match(UI, /submitDoubaoBrowserLogin/)
-  assert.match(UI, /channels\.doubaoBrowserLogin\(/)
-  assert.match(UI, /credentialAdd\?\.channel\.id === 'doubao'/, '自动登录按钮只给豆包显示')
-})
-
-test('两份语言包都有自动登录文案', () => {
-  for (const json of [ZH, EN]) {
+test('两份语言包明确说明网页扫码，不再暗示安装客户端或手工复制凭据', () => {
+  for (const [locale, json] of [['zh-CN', ZH], ['en-US', EN]]) {
     const parsed = JSON.parse(json) as Record<string, any>
     const credential = parsed.channels.credential
-    assert.equal(typeof credential.autoLogin, 'string')
-    assert.equal(typeof credential.autoLoginHint, 'string')
-    assert.equal(typeof credential.autoLoginSuccess, 'string')
+    for (const key of ['qrLogin', 'qrLoginHint', 'qrStarting', 'qrReady', 'qrBrowser', 'qrSuccess', 'qrCancelled', 'qrTimeout', 'qrFailed', 'qrOpenBrowser', 'qrCancel']) {
+      assert.equal(typeof credential[key], 'string', `${locale}.${key}`)
+    }
+    assert.doesNotMatch(credential.hint, /官方客户端|official client/i)
+    assert.match(credential.qrLoginHint, /无需安装豆包客户端|no Doubao desktop client/i)
   }
 })

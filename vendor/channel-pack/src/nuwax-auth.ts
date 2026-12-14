@@ -155,11 +155,29 @@ export class NuwaxAuth {
     const ready = credential.api_key !== undefined && credential.api_key.length > 0
       && credential.agent_id !== undefined
     if (!ready) {
+      // 自动救援：资源缺失但 ticket 仍在有效期（旧形态凭据 / 上次自举没跑成），
+      // 就地补跑自举并写回凭据库。成功则本轮目录即非空，宿主据此把渠道启用——
+      // 用户不必重新登录；只有 ticket 真过期（或上游把会话踢掉）才需要重登。
+      if (!isNuwaxExpired(credential)) {
+        try {
+          const completed = await this.ensureOpenApiBootstrap(refName, credential)
+          await this.ctx.credentials.set(credentialRef(refName), JSON.stringify(completed))
+          return this.listCatalog()
+        } catch (error) {
+          this.ctx.logger?.warn?.(
+            `[channel-pack] nuwax 自动补齐 OpenApi 资源失败（推理暂不可用）：${errorMessage(error)}`,
+          )
+        }
+      }
       this.ctx.logger?.warn?.(
         `[channel-pack] nuwax 模型目录为空：凭据尚未自举 OpenApi 资源（缺 user key 或云端 agent），完成登录自举后渠道才会启用`,
       )
       return []
     }
+    return this.listCatalog()
+  }
+
+  private listCatalog(): NuwaxRemoteModel[] {
     return channelModels.map((model): NuwaxRemoteModel => ({
       id: model.id,
       name: model.name,
@@ -216,6 +234,11 @@ export class NuwaxAuth {
       throw new Error(`nuwax: 列 user key 失败（HTTP ${listResp.status}），请确认登录态有效`)
     }
     const listPayload = safeJson(await listResp.text())
+    // 软 200：HTTP 200 也可能是业务失败（4010 会话失效 / 4030 无权限），必须查 code。
+    const listCode = listPayload.code
+    if (listCode !== undefined && listCode !== '0000' && listCode !== 0 && listCode !== '0') {
+      throw new Error(`nuwax: 列 user key 失败（code=${String(listCode)}）：登录态失效或被服务端挤掉，请重新短信登录`)
+    }
     const rows = extractApiKeys(listPayload)
     const hit = rows.find((row) => row.name === NUWAX_CHANNEL_KEY_NAME)
     const hitKey = typeof hit?.accessKey === 'string' ? hit.accessKey : undefined
@@ -258,7 +281,13 @@ export class NuwaxAuth {
       const text = await resp.text().catch(() => '')
       throw new Error(`nuwax: 创建云端 agent 失败（HTTP ${resp.status}）：${errorDetail(text)}`)
     }
-    const agentId = extractAgentId(safeJson(await resp.text()))
+    const payload = safeJson(await resp.text())
+    const agentCode = payload.code
+    if (agentCode !== undefined && agentCode !== '0000' && agentCode !== 0 && agentCode !== '0') {
+      // 软 200：4030 = user key 无效 / 无权限，4040 = agent 不存在，5000 = 系统错误。
+      throw new Error(`nuwax: 创建云端 agent 失败（code=${String(agentCode)}）：user key 失效或无权限，请重新短信登录重发自举`)
+    }
+    const agentId = extractAgentId(payload)
     if (agentId === undefined) {
       throw new Error('nuwax: agent/add 响应缺少 agent id')
     }

@@ -12,6 +12,9 @@ import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from
 import { join } from 'node:path'
 import {
   setHost,
+  type BrowserCookie,
+  type BrowserLoginOptions,
+  type BrowserLoginProgress,
   type BrowserLoginSession,
   type SystemCapabilities,
   type WindowAction,
@@ -27,11 +30,7 @@ import { setTitleBarTheme } from '../window/manager'
  * 一次性浏览器登录会话：内存 partition，不注入 preload / Node，
  * 只把 Cookie 交回调用方，结束时销毁窗口并清空该 partition 的 Cookie。
  */
-function openBrowserLogin(options: {
-  url: string
-  partition: string
-  timeoutMs?: number
-}): BrowserLoginSession {
+function openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
   const ses = session.fromPartition(options.partition)
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS
   let window: BrowserWindow | undefined
@@ -45,15 +44,63 @@ function openBrowserLogin(options: {
     }
   }
 
+  let qrTimer: NodeJS.Timeout | undefined
+
+  const emit = (event: BrowserLoginProgress): void => {
+    options.onProgress?.(event)
+  }
+
+  const settle = (result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error }): void => {
+    if (result.ok) pendingResolve?.(result.value)
+    else pendingReject?.(result.error)
+  }
+
+  const finish = (
+    result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+    phase: 'success' | 'cancelled' | 'timeout' | 'failed',
+  ): void => {
+    emit({ phase, ...(!result.ok ? { message: result.error.message } : {}) })
+    settle(result)
+  }
+
+  let pendingResolve:
+    | ((cookies: BrowserCookie[]) => void)
+    | undefined
+  let pendingReject: ((error: Error) => void) | undefined
+  let timer: NodeJS.Timeout | undefined
+  let poller: NodeJS.Timeout | undefined
+  let onClosed: (() => void) | undefined
+
+  const clearWaiters = (): void => {
+    if (timer !== undefined) clearTimeout(timer)
+    if (poller !== undefined) clearInterval(poller)
+    if (qrTimer !== undefined) clearInterval(qrTimer)
+    if (window !== undefined && onClosed !== undefined) {
+      try {
+        window.off('closed', onClosed)
+      } catch {
+        // 窗口已销毁时 off 也可能抛；清理本身不能盖掉登录结果。
+      }
+    }
+    timer = undefined
+    poller = undefined
+    qrTimer = undefined
+    onClosed = undefined
+    pendingResolve = undefined
+    pendingReject = undefined
+  }
+
   return {
     async waitForSession() {
       // 每次启动都清干净：上一次取消若留下 sessionid，本次一进页面就会误判为已登录。
       await ses.clearStorageData({ storages: ['cookies'] })
-      window = new BrowserWindow({
+      emit({ phase: 'starting' })
+      const current = new BrowserWindow({
         width: 1_024,
         height: 768,
         minWidth: 800,
         minHeight: 600,
+        show: options.hidden !== true,
         title: '第三方账号登录',
         webPreferences: {
           partition: options.partition,
@@ -62,35 +109,62 @@ function openBrowserLogin(options: {
           sandbox: true,
         },
       })
-      // 第三方登录页里点外部链接可能想开新窗；一律拒绝，避免留下无法回收的窗口。
-      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      window = current
+      current.webContents.setWindowOpenHandler(({ url }) => {
+        // 第三方登录页的「手机号登录 / 切换账号」常开新窗；留在同一个隔离窗口里，
+        // 否则新窗不受本会话的关闭与 Cookie 清理管辖。
+        if (/^https?:\/\//i.test(url)) void current.loadURL(url)
+        return { action: 'deny' }
+      })
+      current.webContents.on('dom-ready', () => {
+        // 官方页面自己生成二维码；我们只从 DOM 里读 src，不重实现它的签名与轮询。
+        void current.webContents.executeJavaScript(QR_OBSERVER_SCRIPT).catch(() => undefined)
+      })
       try {
-        await window.loadURL(options.url)
-        const cookies = await new Promise<Awaited<ReturnType<typeof ses.cookies.get>>>((resolve, reject) => {
+        await current.loadURL(options.url)
+        const cookies = await new Promise<BrowserCookie[]>((resolve, reject) => {
           let settled = false
-          const finish = (error?: Error, value?: Awaited<ReturnType<typeof ses.cookies.get>>): void => {
+          pendingResolve = resolve
+          pendingReject = reject
+          const done = (
+            result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+            phase: 'success' | 'cancelled' | 'timeout' | 'failed',
+          ): void => {
             if (settled) return
             settled = true
-            clearInterval(poller)
-            clearTimeout(timer)
-            current.off('closed', onClosed)
-            if (error !== undefined) reject(error)
-            else resolve(value ?? [])
+            clearWaiters()
+            finish(result, phase)
           }
-          const current = window!
-          const onClosed = (): void => finish(new Error('登录窗口已关闭，未获取到登录态'))
+          const rejectWith = (error: Error, phase: 'cancelled' | 'timeout' | 'failed'): void => done({ ok: false, error }, phase)
+
+          onClosed = (): void => rejectWith(new Error('登录窗口已关闭，未获取到登录态'), 'cancelled')
           current.on('closed', onClosed)
-          const timer = setTimeout(() => finish(new Error('登录超时，请重试')), timeoutMs)
+          timer = setTimeout(() => rejectWith(new Error('登录超时，请重试'), 'timeout'), timeoutMs)
           timer.unref?.()
 
-          const poller = setInterval(() => {
+          // 抓官方页面渲染出来的二维码 data URL；只发图片，不发 token 或 Cookie。
+          let qrSent = false
+          qrTimer = setInterval(() => {
+            void current.webContents.executeJavaScript('window.__MODEL_PORT_QR__ || ""')
+              .then((src: unknown) => {
+                if (qrSent || typeof src !== 'string' || !src.startsWith('data:image/')) return
+                qrSent = true
+                emit({ phase: 'qr', qrDataUrl: src })
+                if (qrTimer !== undefined) clearInterval(qrTimer)
+                qrTimer = undefined
+              })
+              .catch(() => undefined)
+          }, 400)
+          qrTimer.unref?.()
+
+          poller = setInterval(() => {
             void (async () => {
               if (current.isDestroyed()) return
-              const found = await ses.cookies.get({ domain: 'doubao.com' })
-              if (!found.some(item => ['sessionid', 'sessionid_ss'].includes(item.name) && item.value !== '')) return
+              const found = await sessionCookies(options.partition)
+              if (!hasLoginCookie(found)) return
               // 等辅助 Cookie 落定，避免刚抓到 sessionid 时 msToken 还没写进来。
-              await new Promise(done => setTimeout(done, 600))
-              finish(undefined, await ses.cookies.get({ domain: 'doubao.com' }))
+              await new Promise(resolveDone => setTimeout(resolveDone, 600))
+              done({ ok: true, value: await sessionCookies(options.partition) }, 'success')
             })().catch(() => {
               // 单次读取失败（进程关闭等）不算登录失败；下一轮再来。
             })
@@ -99,12 +173,60 @@ function openBrowserLogin(options: {
         })
         return { cookies }
       } finally {
+        clearWaiters()
         await dispose()
       }
+    },
+    reveal() {
+      if (window !== undefined && !window.isDestroyed()) {
+        window.show()
+        window.focus()
+        emit({ phase: 'browser' })
+      }
+    },
+    cancel() {
+      // 主动取消与普通关窗走同一个 Promise settle 路径，避免 dispose() 触发
+      // `closed` 事件时再发一遍终态或把取消误报成“窗口已关闭”。
+      finish({ ok: false, error: new Error('已取消登录') }, 'cancelled')
+      clearWaiters()
+      void dispose()
     },
     dispose,
   }
 }
+
+async function sessionCookies(partition: string): Promise<BrowserCookie[]> {
+  const cookies = await session.fromPartition(partition).cookies.get({ domain: 'doubao.com' })
+  return cookies.map(({ name, value, domain }) => ({ name, value, domain }))
+}
+
+function hasLoginCookie(cookies: readonly BrowserCookie[]): boolean {
+  return cookies.some(item => LOGIN_COOKIE_NAMES.has(item.name) && item.value !== '')
+}
+
+const LOGIN_COOKIE_NAMES = new Set(['sessionid', 'sessionid_ss'])
+
+/** 在第三方页面里装一个只读 DOM 观察者，把官方二维码的 data URL 推给主进程。 */
+const QR_OBSERVER_SCRIPT = `(() => {
+  if (window.__MODEL_PORT_QR_OBSERVER__) return
+  window.__MODEL_PORT_QR_OBSERVER__ = true
+  const seen = new Set()
+  const publish = () => {
+    for (const node of document.querySelectorAll('img,canvas')) {
+      let src = ''
+      if (node.tagName === 'IMG') src = node.getAttribute('src') || ''
+      else if (node.tagName === 'CANVAS') { try { src = node.toDataURL('image/png') } catch {} }
+      if (!/^data:image\\/(png|svg\\+xml)/i.test(src) || src.length < 512) continue
+      if (seen.has(src)) continue
+      seen.add(src)
+      window.__MODEL_PORT_QR__ = src
+    }
+  }
+  const observer = new MutationObserver(publish)
+  observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] })
+  window.setInterval(publish, 300)
+  publish()
+})()`
 
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1_000
 

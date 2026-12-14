@@ -42,32 +42,32 @@ test('千问办公积分卡片不再显示「没有可用的余额查询端点�
 
 test('千问办公按积分制上报未知额度状态，并说明有免费积分', () => {
   const branch = qwenworkBalanceBranch()
-  assert.match(branch, /status:\s*'unknown'/, '账号行与渠道级都要用额度状态，不写余额错误')
+  assert.match(branch, /status:\s*'no-endpoint'/, '账号行与渠道级都要用额度状态，不写余额错误')
   assert.match(branch, /balance:\s*null/, '查不到积分数时绝不臆造 0')
   assert.match(branch, /enabled:\s*entry\.enabled/, '停用账号的启用状态要传给面板')
   assert.match(branch, /积分制/)
   assert.match(branch, /免费积分/)
 })
 
-test('面板把积分制说明作为未知状态呈现，不计入已用尽', () => {
+test('面板把积分制说明作为「无余额端点」呈现，不计入已用尽，不再渲染成「待确认」', () => {
   const summary = summarizeChannelCredits([
     {
       accountId: 'qwenwork-1',
       nickname: '千问办公',
       enabled: true,
       balance: null,
-      status: 'unknown',
-      note: '积分制，可领取免费积分；积分数请到千问办公官方客户端/网页查看',
+      status: 'no-endpoint',
+      note: '积分制，可领取免费积分；千问办公没有积分数查询接口，请到官方客户端/网页查看',
     },
   ], {
-    status: 'unknown',
-    note: '千问办公按积分计费，支持领取免费积分；当前没有积分余额查询接口，面板不显示猜测数字。',
+    status: 'no-endpoint',
+    note: '千问办公按积分计费，支持领取免费积分；没有积分数查询接口，面板不显示猜测数字。',
   })
   assert.equal(summary.reported, 0)
   assert.equal(summary.remaining, undefined)
-  assert.equal(summary.status, 'unknown')
+  assert.equal(summary.status, 'no-endpoint')
   assert.match(summary.note ?? '', /积分/)
-  assert.equal(summary.accounts[0]?.status, 'unknown')
+  assert.equal(summary.accounts[0]?.status, 'no-endpoint')
   assert.equal(summary.accounts[0]?.error, undefined)
 })
 

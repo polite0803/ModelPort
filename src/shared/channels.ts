@@ -235,11 +235,12 @@ export interface ChannelCredits {  /**
    *
    * - `limited`：当前套餐额度受限，服务端会回退到 `note` 里的 Auto 模型；
    * - `available`：额度可用，但上游不提供剩余数字；
-   * - `unknown`：状态不可判定（接口失败/账号未登录）。
+   * - `unknown`：状态不可判定（接口失败/账号未登录）；
+   * - `no-endpoint`：该渠道没有可查询的余额端点，面板不显示猜测数字。
    *
    * ⚠️ 与 `remaining` 互斥：有数字余额时不要设置 status。
    */
-  status?: 'limited' | 'available' | 'unknown'
+  status?: 'limited' | 'available' | 'unknown' | 'no-endpoint'
   /** 额度状态的说明文本（上游文案优先），用于面板 tooltip。 */
   note?: string
   /** Whole-call failure (network, credentials); per-account causes live on the rows. */
@@ -260,8 +261,8 @@ export interface ChannelCredits {  /**
     remaining?: number
     /** `remaining` 的口径；缺省 `'credit'`。`'token'`/`'percent'` 的行不参与积分总额相加。 */
     unit?: 'token' | 'credit' | 'percent'
-    /** 无数字余额时的额度状态（目前用于 Comate 的免费额度）。 */
-    status?: 'limited' | 'available' | 'unknown'
+    /** 无数字余额时的额度状态（`no-endpoint`：该账号所属渠道没有可查询的余额端点）。 */
+    status?: 'limited' | 'available' | 'unknown' | 'no-endpoint'
     /** 状态说明（上游文案 / 最近一次请求结果），用于明细行与 tooltip。 */
     note?: string
     /** 最近一次能证明该状态的 Auto 请求时刻（毫秒）；`unknown` 时可能缺失。 */
@@ -291,8 +292,12 @@ export interface CreditsChannelState {
   note?: unknown
 }
 
-const quotaStatusOf = (value: unknown): 'limited' | 'available' | 'unknown' | undefined =>
-  value === 'limited' || value === 'available' || value === 'unknown' ? value : undefined
+const quotaStatusOf = (
+  value: unknown,
+): 'limited' | 'available' | 'unknown' | 'no-endpoint' | undefined =>
+  value === 'limited' || value === 'available' || value === 'unknown' || value === 'no-endpoint'
+    ? value
+    : undefined
 
 /**
  * 把 `credits.balances` 的账号行折成面板用的 {@link ChannelCredits}。

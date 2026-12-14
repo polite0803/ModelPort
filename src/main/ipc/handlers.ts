@@ -1,7 +1,12 @@
 import type { RendererSink } from './logBroadcast'
 import { registerMainHandler } from './registry'
 import { getHost, requireDesktop, requireSystem } from '../runtime/host'
-import { runDoubaoBrowserLogin } from '../runtime/doubaoLogin'
+import {
+  cancelDoubaoBrowserLogin,
+  finishDoubaoBrowserLogin,
+  revealDoubaoBrowserLogin,
+  startDoubaoBrowserLogin,
+} from '../runtime/doubaoLogin'
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import axios from 'axios'
@@ -1838,33 +1843,57 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     }
   })
 
-  // 豆包工作「一键登录」：桌面端才有 BrowserWindow。先在当前宿主开临时窗口
-  // 抓 Cookie，再把结果交给渠道包既有的 `doubao.addAccount` RPC —— 校验、
-  // uid 推导、凭据落盘和去重都复用那一处，不在 IPC 层重写一遍。
-  registerMainHandler(IpcChannels.DOUBAO_BROWSER_LOGIN, async (_, nickname?: string) => {
-    // 无头 daemon 的 HTTP 管理面也能调到这条通道；`requireDesktop` 在那里会抛
-    // DesktopOnlyError，转成与渠道包同形状的 `{ok:false}` 让 UI 显示人话。
-    let desktop
+  // 豆包工作「扫码登录」：桌面端才有 BrowserWindow。先在后台打开官方网页，
+  // 由官方 JS 生成二维码；界面展示二维码或显示同一窗口让用户走短信分支。
+  // Cookie 始终留在主进程，最后只把拼好的 Cookie 交给渠道包既有的
+  // `doubao.addAccount` RPC —— 校验、uid 推导、落盘和去重都复用那一处。
+  registerMainHandler(IpcChannels.DOUBAO_BROWSER_LOGIN_START, async () => {
     try {
-      desktop = requireDesktop('doubao-browser-login')
+      return { ok: true, jobId: startDoubaoBrowserLogin() }
     } catch (error) {
       return {
         ok: false,
         error: {
-          code: 'desktop-only',
-          message: error instanceof Error ? error.message : '当前宿主没有登录窗口能力，请改用手工粘贴 Cookie',
+          code: error instanceof Error && error.name === 'DesktopOnlyError' ? 'desktop-only' : 'login_failed',
+          message: error instanceof Error ? error.message : '当前宿主不支持网页扫码登录',
         },
       }
     }
-    void desktop
+  })
+
+  registerMainHandler(IpcChannels.DOUBAO_BROWSER_LOGIN_REVEAL, async (_, jobId: string) => {
+    try {
+      revealDoubaoBrowserLogin(jobId)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        error: { code: 'login_failed', message: error instanceof Error ? error.message : '无法打开登录窗口' },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.DOUBAO_BROWSER_LOGIN_CANCEL, async (_, jobId: string) => {
+    try {
+      cancelDoubaoBrowserLogin(jobId)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        error: { code: 'login_failed', message: error instanceof Error ? error.message : '取消登录失败' },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.DOUBAO_BROWSER_LOGIN_FINISH, async (_, jobId: string, nickname?: string) => {
     let login
     try {
-      login = await runDoubaoBrowserLogin()
+      login = await finishDoubaoBrowserLogin(jobId)
     } catch (error) {
       return {
         ok: false,
         error: {
-          code: 'login_failed',
+          code: error instanceof Error && error.message.includes('取消') ? 'cancelled' : 'login_failed',
           message: error instanceof Error ? error.message : '豆包登录失败',
         },
       }

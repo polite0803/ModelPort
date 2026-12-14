@@ -113,6 +113,13 @@ import type {
 import type { DayTokenBucket, DayTokenSummary } from './tokenAccounting'
 import type { DockerUpdateCheck, DockerUpdateStatus } from './dockerUpdate'
 
+/** 只含登录状态与官方二维码图片，绝不携带 Cookie。 */
+export interface DoubaoLoginProgress {
+  jobId: string
+  phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
+  qrDataUrl?: string
+  message?: string
+}
 
 /** How this object reaches the main process: IPC in the shell, HTTP against a daemon. */
 export interface ApiWire {
@@ -1099,10 +1106,23 @@ const channelsAPI = {
   rpc: (method: string, payload?: unknown): Promise<ChannelRpcResult> =>
     wire.invoke(IpcChannels.CHANNELS_RPC, method, payload),
 
-  // 豆包工作一键登录：桌面主进程开临时窗口抓 Cookie，再复用渠道包
-  // `doubao.addAccount` 落盘。无头宿主返回 {ok:false,error:{code:'desktop-only'}}。
-  doubaoBrowserLogin: (nickname?: string): Promise<ChannelRpcResult> =>
-    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN, nickname),
+  // 豆包工作官方网页扫码登录。start 返回 jobId，进度事件只包含二维码图片；
+  // finish 才把主进程抓到的 Cookie 交给 `doubao.addAccount`。
+  doubaoBrowserLoginStart: (): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> =>
+    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_START),
+  doubaoBrowserLoginReveal: (jobId: string): Promise<ChannelRpcResult> =>
+    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_REVEAL, jobId),
+  doubaoBrowserLoginCancel: (jobId: string): Promise<ChannelRpcResult> =>
+    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_CANCEL, jobId),
+  doubaoBrowserLoginFinish: (jobId: string, nickname?: string): Promise<ChannelRpcResult> =>
+    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_FINISH, jobId, nickname),
+  onDoubaoLoginProgress: (
+    callback: (payload: DoubaoLoginProgress) => void,
+  ): (() => void) => {
+    const handler = (_event: unknown, payload: DoubaoLoginProgress) => callback(payload)
+    wire.on(IpcChannels.DOUBAO_LOGIN_PROGRESS, handler)
+    return () => wire.off(IpcChannels.DOUBAO_LOGIN_PROGRESS, handler)
+  },
 
   credits: (id: string): Promise<ChannelCredits> =>
     wire.invoke(IpcChannels.CHANNELS_CREDITS, id),

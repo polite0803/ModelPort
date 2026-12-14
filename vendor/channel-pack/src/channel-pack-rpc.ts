@@ -4002,15 +4002,15 @@ function registerChannelPackEndpoints(
             nickname: entry.nickname,
             enabled: entry.enabled,
             balance: null,
-            status: 'unknown',
-            note: '积分制，可领取免费积分；积分数请到千问办公官方客户端/网页查看',
+            status: 'no-endpoint',
+            note: '积分制，可领取免费积分；千问办公没有积分数查询接口，请到官方客户端/网页查看',
           }))
           return {
             ok: true,
             value: {
               accounts: values,
-              status: 'unknown',
-              note: '千问办公按积分计费，支持领取免费积分；当前没有积分余额查询接口，面板不显示猜测数字。',
+              status: 'no-endpoint',
+              note: '千问办公按积分计费，支持领取免费积分；没有积分数查询接口，面板不显示猜测数字。',
             } satisfies RpcCreditsBalancesResponse,
           }
         }
