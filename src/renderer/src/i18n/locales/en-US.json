@@ -1961,7 +1961,9 @@
         "testing": "Testing {{count}} models…",
         "synced": "Sync finished: {{fetched}} upstream, {{added}} added, {{removed}} removed, {{total}} total",
         "syncedNoChange": "The catalogue already matches the upstream list; nothing added or removed",
-        "syncedFromModelsDev": "The upstream list endpoint answered nothing usable, so this sync used the models.dev catalogue instead (it may lag slightly behind upstream). Add-only: no model was removed."
+        "syncedFromModelsDev": "The upstream list endpoint answered nothing usable, so this sync used the models.dev catalogue instead (it may lag slightly behind upstream). Add-only: no model was removed.",
+        "realignedToCatalog": "Model ledger realigned to the catalogue baseline: {{removed}} platform-catalogue models removed, {{total}} now",
+        "realignedToCatalogHint": "This entry's /models is a platform-wide catalogue, not your plan's entitlements; this sync did not hit the network"
       },
       "estimate": {
         "title": "Official estimates (not a hard cap)",

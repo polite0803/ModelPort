@@ -486,6 +486,10 @@ class AggregateProviderManager {
    * - **只动模型账本**：存活模型的每模型参数原样保留（`save` 按新清单裁剪，已删模型的
    *   参数随之消失，不留孤儿）；账号与 Key 一概不碰。被删模型的停用标记一并清掉，
    *   免得它将来重新上架时一进来就是停用态（同 `removeModel`）。
+   *
+   * 声明了 `platformWideModelList` 的条目是另一套语义：它的 /models 清单是平台全量
+   * 目录而非本 Key 的调用权限，同步**不出网**，把账本对齐回目录基线 `models`
+   * （移除此前同步进来的目录模型），`modelSource` 按 `catalog` 上报。
    */
   async syncModels(id: string): Promise<AggregateOperationResult> {
     const entry = getAggregateEntry(id)
@@ -496,41 +500,55 @@ class AggregateProviderManager {
       return { success: false, reason: 'not_configured' }
     }
 
-    const probe = await this.probe(entry, provider)
+    // 这一轮同步的对齐目标。声明了 `platformWideModelList` 的条目**不出网**：它的
+    // /models 清单是上游整个平台的模型存货，不是这把 Key 的调用权限（京东云 plan
+    // 端点回 392 条目录、套餐外逐个 403 No permission）。对齐目标换成目录基线
+    // `models`：此前同步进来的目录模型全部移除，基线原样保留。
+    let fetchedIds: string[]
+    let removeMissing = true
+    let modelSource: 'upstream' | 'models.dev' | 'catalog'
+    if (entry.platformWideModelList) {
+      fetchedIds = entry.models.map(model => model.id)
+      modelSource = 'catalog'
+    } else {
+      const probe = await this.probe(entry, provider)
 
-    // 订阅计费通路（如火山 Agent Plan）没有 GET /models。声明了 planCatalog 且环境
-    // 提供 Access Key 时，改走厂商开放接口 ListArkAgentPlanModel 在线取清单——它是
-    // 上游自己的答案，与 probe 成功同权（可 removeMissing）。读不到再退 models.dev。
-    let upstreamModels: FetchedModel[] | null = probe.ok ? probe.models : null
-    if (!probe.ok && entry.planCatalog) {
-      const stored = AccountManager.getByProviderId(entry.id, true)
-        .find(account => account.credentials.accessKeyId && account.credentials.secretAccessKey)
-      const key = stored
-        ? { accessKeyId: stored.credentials.accessKeyId, secretAccessKey: stored.credentials.secretAccessKey }
-        : volcengineAccessKeyFromEnv()
-      if (key) {
-        upstreamModels = await fetchArkAgentPlanModels(entry.planCatalog.edition, key.accessKeyId, key.secretAccessKey)
+      // 订阅计费通路（如火山 Agent Plan）没有 GET /models。声明了 planCatalog 且环境
+      // 提供 Access Key 时，改走厂商开放接口 ListArkAgentPlanModel 在线取清单——它是
+      // 上游自己的答案，与 probe 成功同权（可 removeMissing）。读不到再退 models.dev。
+      let upstreamModels: FetchedModel[] | null = probe.ok ? probe.models : null
+      if (!probe.ok && entry.planCatalog) {
+        const stored = AccountManager.getByProviderId(entry.id, true)
+          .find(account => account.credentials.accessKeyId && account.credentials.secretAccessKey)
+        const key = stored
+          ? { accessKeyId: stored.credentials.accessKeyId, secretAccessKey: stored.credentials.secretAccessKey }
+          : volcengineAccessKeyFromEnv()
+        if (key) {
+          upstreamModels = await fetchArkAgentPlanModels(entry.planCatalog.edition, key.accessKeyId, key.secretAccessKey)
+        }
       }
+
+      // 上游清单读不到时退到 models.dev：它按同一个条目 id 聚合厂商的模型元数据，
+      // 于是"这家没有 /models 端点"或"探测被 401 挡下"不再等于"无法同步"。
+      // 判定本身在 `planSyncModelIds` 里：探测成功但返回空**不是**可降级条件。
+      const fallback = upstreamModels ? null : await this.fetchModelsDevModels(entry.id)
+      const plan = planSyncModelIds({
+        upstream: upstreamModels,
+        modelsDev: fallback,
+      })
+      if (!probe.ok && plan.source === 'none') return probe.result
+
+      fetchedIds = plan.ids
+      // 删除只在"上游亲自答了"时发生：models.dev 是别人的滞后快照，缺一条不等于下架。
+      removeMissing = plan.source === 'upstream'
+      modelSource = plan.source === 'upstream' ? 'upstream' : 'models.dev'
     }
-
-    // 上游清单读不到时退到 models.dev：它按同一个条目 id 聚合厂商的模型元数据，
-    // 于是"这家没有 /models 端点"或"探测被 401 挡下"不再等于"无法同步"。
-    // 判定本身在 `planSyncModelIds` 里：探测成功但返回空**不是**可降级条件。
-    const fallback = upstreamModels ? null : await this.fetchModelsDevModels(entry.id)
-    const plan = planSyncModelIds({
-      upstream: upstreamModels,
-      modelsDev: fallback,
-    })
-    if (!probe.ok && plan.source === 'none') return probe.result
-
-    const fetchedIds = plan.ids
     if (fetchedIds.length === 0) return { success: false, reason: 'empty' }
 
     const currentIds = Object.values(provider.modelMappings ?? {})
-    // 删除只在"上游亲自答了"时发生：models.dev 是别人的滞后快照，缺一条不等于下架。
-    const next = mergeAggregateModelIds(currentIds, fetchedIds, {
-      removeMissing: plan.source === 'upstream',
-    })
+    // 平台目录条目的对齐目标是基线：移除目录模型就是这次同步的目的本身；
+    // 普通条目仍只在"上游亲自答了"时删（models.dev 缺一条不等于下架）。
+    const next = mergeAggregateModelIds(currentIds, fetchedIds, { removeMissing })
     const currentSet = new Set(currentIds)
     const nextSet = new Set(next)
     const addedCount = next.filter(modelId => !currentSet.has(modelId)).length
@@ -565,8 +583,8 @@ class AggregateProviderManager {
       addedCount,
       removedCount: removedIds.length,
       modelCount: next.length,
-      // 面板要能说出"这份清单是上游答的，还是第三方目录补的"。
-      ...(plan.source === 'upstream' ? { modelSource: 'upstream' as const } : { modelSource: 'models.dev' as const }),
+      // 面板要能说出"这份清单是上游答的、第三方目录补的，还是平台目录条目对齐到的基线"。
+      modelSource,
     }
   }
 

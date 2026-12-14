@@ -1573,9 +1573,18 @@ function ModelsCard(props: {
       return
     }
 
-    // 清单来源必须说清：由 models.dev 补的清单比上游略滞后，且这一支只增不减，
+    // 清单来源必须说清：平台目录条目（`catalog`）这一轮没有出网，只把账本对齐回
+    // 目录基线，不能说成"上游同步"；由 models.dev 补的清单比上游略滞后且只增不减，
     // 用户据此判断"这家漏了模型"时该怪目录还是怪自己的 Key。
-    if (result.modelSource === 'models.dev') {
+    if (result.modelSource === 'catalog') {
+      toast({
+        title: t('aggregate.manage.toast.realignedToCatalog', {
+          removed: result.removedCount ?? 0,
+          total: result.modelCount ?? 0,
+        }),
+        description: t('aggregate.manage.toast.realignedToCatalogHint'),
+      })
+    } else if (result.modelSource === 'models.dev') {
       toast({
         title: t('aggregate.manage.toast.synced', {
           fetched: result.fetchedCount ?? 0,

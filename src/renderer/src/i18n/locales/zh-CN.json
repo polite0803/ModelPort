@@ -1961,7 +1961,9 @@
         "testing": "正在测试 {{count}} 个模型…",
         "synced": "同步完成：上游 {{fetched}} 个，新增 {{added}} 个，移除 {{removed}} 个，现有 {{total}} 个",
         "syncedNoChange": "目录与上游清单一致，没有增删",
-        "syncedFromModelsDev": "上游没有返回模型清单，本次由 models.dev 目录补充（可能比上游略有滞后）；本次只增不减，未删除任何模型"
+        "syncedFromModelsDev": "上游没有返回模型清单，本次由 models.dev 目录补充（可能比上游略有滞后）；本次只增不减，未删除任何模型",
+        "realignedToCatalog": "模型账本已对齐目录基线：移除 {{removed}} 个平台目录模型，现有 {{total}} 个",
+        "realignedToCatalogHint": "该条目的 /models 是平台全量目录，不代表你套餐的调用权限；本次同步未出网"
       },
       "estimate": {
         "title": "官方估算（非硬上限）",

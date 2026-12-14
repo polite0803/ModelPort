@@ -2453,6 +2453,6 @@ export interface ProviderModelSyncResult {
   removed: number
   /** 同步后该供应商对外的模型数 */
   total: number
-  /** 清单来源：聚合可能落到 models.dev，账号渠道来自渠道包自己的目录 */
-  source?: 'upstream' | 'models.dev' | 'official-cache' | 'static-fallback'
+  /** 清单来源：聚合可能落到 models.dev；平台目录条目（`platformWideModelList`）对齐的是目录基线 */
+  source?: 'upstream' | 'models.dev' | 'catalog' | 'official-cache' | 'static-fallback'
 }

@@ -3785,7 +3785,8 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     ],
     "authUrl": "https://console.jdcloud.com/",
     "envVar": "JD_CODING_PLAN_API_KEY",
-    "notes": "京东云 JoyBuilder Coding Plan 订阅端点。官方快速开始给出 OpenAI 兼容 https://modelservice.jdcloud.com/coding/openai/v1 与 Anthropic 兼容 .../coding/anthropic，并明确警告 https://modelservice.jdcloud.com/v1 是按量计费地址、填它会报错。模型以「Model Name」形式在工具配置里指定，故此处按名登记（区分大小写）。它与 jd_token_plan 的 Key、Base URL、额度三者均不共享。",
+    "platformWideModelList": true,
+    "notes": "京东云 JoyBuilder Coding Plan 订阅端点。官方快速开始给出 OpenAI 兼容 https://modelservice.jdcloud.com/coding/openai/v1 与 Anthropic 兼容 .../coding/anthropic，并明确警告 https://modelservice.jdcloud.com/v1 是按量计费地址、填它会报错。模型以「Model Name」形式在工具配置里指定，故此处按名登记（区分大小写）。它与 jd_token_plan 的 Key、Base URL、额度三者均不共享。modelservice.jdcloud.com 的 /models 同族端点返回平台全量目录而非套餐权限（2026-12-15 于 tokenPlan 实测 392 条、套餐外模型 403 No permission），故声明 platformWideModelList：同步账本以本文档登记的 7 个基线模型为准。",
     "website": "https://docs.jdcloud.com/cn/jdaip/Quickstart"
   },
   {
@@ -3800,7 +3801,8 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     ],
     "authUrl": "https://console.jdcloud.com/",
     "envVar": "JD_TOKEN_PLAN_API_KEY",
-    "notes": "京东云 JoyBuilder TokenPlan 订阅端点。官方工具配置指南逐字给出 OpenAI https://modelservice.jdcloud.com/tokenPlan/openai/v1 与 Anthropic .../tokenPlan/anthropic（路径里的 P 是大写）。与按量付费的 API Key 不通用；官方明写 TokenPlan 兼容 OpenAI/Anthropic 协议且无工具限制，可接入 LangChain 等框架。计量是套餐内 Credits。",
+    "platformWideModelList": true,
+    "notes": "京东云 JoyBuilder TokenPlan 订阅端点。官方工具配置指南逐字给出 OpenAI https://modelservice.jdcloud.com/tokenPlan/openai/v1 与 Anthropic .../tokenPlan/anthropic（路径里的 P 是大写）。与按量付费的 API Key 不通用；官方明写 TokenPlan 兼容 OpenAI/Anthropic 协议且无工具限制，可接入 LangChain 等框架。计量是套餐内 Credits。2026-12-15 实测：带 Token Plan Key 的 GET .../tokenPlan/openai/v1/models 返回平台全量目录（392 条，cl-hk-4-5-c 等官方短代号），逐个调用套餐未覆盖的目录模型一律 403 PERMISSION_DENIED「No permission」，而套餐模型调用值 maas-token-latest 200 通过——目录清单不等于套餐权限，故声明 platformWideModelList：在线同步不出网，模型账本对齐到基线（maas-token-latest）。",
     "website": "https://docs.jdcloud.com/cn/jdaip/tool-setup"
   },
   {

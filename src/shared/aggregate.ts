@@ -158,6 +158,14 @@ export interface AggregateEntry {
    */
   planCatalog?: { edition: 'personal' | 'enterprise' }
   /**
+   * 该条目的模型清单（`/models` 或声明的 `modelsUrl`）是**平台全量目录**，而不是
+   * 本 Key / 套餐的权限集：京东云的 plan 端点例如会吐全平台几百个模型 id，套餐未
+   * 覆盖的逐个调用一律 403 No permission。声明后在线同步不出网，直接把模型账本
+   * 对齐到目录基线 `models` —— 此前同步进来的目录模型全部移除、基线原样保留，
+   * 清单来源按 `catalog` 上报。
+   */
+  platformWideModelList?: boolean
+  /**
    * 账号级实时额度的查询端点；缺席 = 这家问不到，界面上的按钮也不会出现。
    * 目录里目前只有两家真实存在（`open_router` / `siliconflow`）。
    */
@@ -499,10 +507,11 @@ export interface AggregateOperationResult {
   removedCount?: number
   /**
    * Where the synced list came from (sync only): the vendor's own list endpoint,
-   * or the models.dev catalogue used as a fallback. The panel says which one,
-   * so "上游没答" never looks like a successful upstream sync.
+   * the models.dev catalogue used as a fallback, or the entry's static baseline
+   * (platform-wide-list entries never sync from the network). The panel says
+   * which one, so "上游没答" never looks like a successful upstream sync.
    */
-  modelSource?: 'upstream' | 'models.dev'
+  modelSource?: 'upstream' | 'models.dev' | 'catalog'
 }
 
 const AGGREGATE_PATH_VAR = /\{([a-zA-Z0-9_]+)\}/g
