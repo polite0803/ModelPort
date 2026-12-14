@@ -198,9 +198,12 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     name: 'Nuwax',
     vendor: 'Nuwax',
     loginKind: 'device-code',
+    // 「每日登录赠送积分」由服务端在登录时自动计入活动积分（官方「我的订阅」页
+    // 只展示 daily-gift-tip 提示，无领取按钮、全 bundle 无 claim/sign 端点）。
+    // 与 WorkBuddy 国际版的「限时每日活跃奖励」同型：没有可点击的领取动作。
     dailyCheckin: false,
     growthTasks: false,
-    description: '设备码登录 Nuwax，账号池按顺序分担请求；桌面端持久化登录态。',
+    description: '设备码登录 Nuwax，账号池按顺序分担请求；每日登录赠送积分由服务端在登录时自动发放（活动积分），没有手动签到接口。',
   },
   {
     id: 'comate',
