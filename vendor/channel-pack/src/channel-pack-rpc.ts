@@ -44,6 +44,8 @@ import { codeartsDisplayName, codeartsIdentity } from './codearts-identity.js'
 import type { ComateAuth } from './comate-auth.js'
 import type { NuwaxAuth } from './nuwax-auth.js'
 import { NUWAX } from './nuwax-product.js'
+import type { NuwaxCredential } from './nuwax.js'
+import { fetchNuwaxCreditSummary } from './nuwax-credits.js'
 import { MIMO } from './mimo-product.js'
 import { isMimoCredentialUsable, type MimoAuth } from './mimo-auth.js'
 import { parseMimoCredential } from './mimo.js'
@@ -4472,6 +4474,50 @@ function registerChannelPackEndpoints(
                * 前端需要按模型逐行渲染、缺桶的模型显示占位。
                */
               balance: buildZcodeBalance(result),
+            })
+          }
+          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+        }
+        if (req.provider === NUWAX.id) {
+          // 积分来自官方 `GET /api/credit/summary`（桌面端「我的订阅」页同源端点）。
+          // `fetchNuwaxCreditSummary` 是 fail-open：失败（凭据失效 / 网络异常）返回 null。
+          // 这里如实报 null + 原因，绝不写 0 冒充「余额为零」。Nuwax 无 refresh 端点，
+          // token 到期需重新短信登录（与 2680 处凭据刷新同约定）。
+          // 主数字是「剩余积分」（`remaining`）——与 MIMO/DOUBAO 的口径一致。
+          const values: RpcCreditsBalanceAccount[] = []
+          for (const entry of accounts) {
+            const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+            let credential: NuwaxCredential
+            try {
+              if (resolved === undefined) throw new Error('credential not configured')
+              credential = JSON.parse(resolved.value) as NuwaxCredential
+            } catch {
+              values.push({ accountId: entry.id, nickname: entry.nickname, balance: null, error: '凭据未配置或解析失败' })
+              continue
+            }
+            if (typeof credential.access_token !== 'string' || credential.access_token.length === 0) {
+              values.push({ accountId: entry.id, nickname: entry.nickname, balance: null, error: '凭据缺少 access_token' })
+              continue
+            }
+            const summary = await fetchNuwaxCreditSummary(credential, config.fetchFor?.(NUWAX.id) ?? config.fetchImpl)
+            if (summary === null) {
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                balance: null,
+                error: '积分查询失败（凭据可能已失效或网络异常；Nuwax 无刷新端点，需重新短信登录）',
+              })
+              continue
+            }
+            values.push({
+              accountId: entry.id,
+              nickname: entry.nickname,
+              balance: {
+                total: summary.remaining,
+                packages: [],
+                expiredTotal: 0,
+                unit: 'credit',
+              },
             })
           }
           return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }

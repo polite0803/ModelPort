@@ -94,22 +94,50 @@ export class NuwaxAuth {
     // 无 refresh 端点，由各账号到期后重新短信登录。
   }
 
-  /** 从上游拉取模型目录（GET /api/v1/models，Bearer 鉴权）。 */
+  /**
+   * 从上游拉取模型目录（GET /api/v1/models，Bearer 鉴权）。
+   *
+   * ⚠️ 失败时**如实写明原因**（凭据缺失 / 登录过期 / HTTP 状态 / 无条目 / 网络异常），
+   * 不再静默返回 `[]`：Nuwax 无兜底模型表（`fallbackModels` 为空），远端目录一旦
+   * 拉空，宿主就会把渠道强制停用（`applyChannel` 对 0 模型关渠道）。若这里不记原因，
+   * 用户只会看到「模型 0/0、无法启用」而无从排查。
+   */
   async fetchModels(pool?: unknown): Promise<NuwaxRemoteModel[]> {
     const refName = resolveFirstRef(pool, NUWAX.id) ?? NUWAX.defaultCredentialRef
     const credential = await this.credential(refName)
-    if (!credential) return []
+    if (!credential) {
+      this.ctx.logger?.warn?.(
+        `[channel-pack] nuwax 模型目录为空：凭据 ${refName} 无法解析（未登录或登录态丢失），渠道将因 0 模型被停用`,
+      )
+      return []
+    }
     try {
+      if (isNuwaxExpired(credential)) {
+        this.ctx.logger?.warn?.(
+          '[channel-pack] nuwax 模型目录为空：登录 token 已过期（Nuwax 无刷新端点），请重新短信登录',
+        )
+        return []
+      }
       const response = await this.options.fetcher(`${NUWAX.apiBase}/api/v1/models`, {
         headers: nuwaxBusinessHeaders(credential.access_token),
         signal: AbortSignal.timeout(30_000),
       })
-      if (!response.ok) return []
+      if (!response.ok) {
+        this.ctx.logger?.warn?.(
+          `[channel-pack] nuwax 模型目录为空：GET /api/v1/models 返回 HTTP ${response.status}（token 可能失效或网络异常）`,
+        )
+        return []
+      }
       const payload = await response.json() as {
         data?: Array<Record<string, unknown>>
         models?: Array<Record<string, unknown>>
       }
       const rows = payload.data ?? payload.models ?? []
+      if (rows.length === 0) {
+        this.ctx.logger?.warn?.(
+          '[channel-pack] nuwax 模型目录为空：/api/v1/models 响应里既无 data 也无 models 条目',
+        )
+      }
       return rows.flatMap((row): NuwaxRemoteModel[] => {
         const id = typeof row.id === 'string' ? row.id : undefined
         if (id === undefined) return []
@@ -124,7 +152,10 @@ export class NuwaxAuth {
           supportsThinking: false,
         }]
       })
-    } catch {
+    } catch (error) {
+      this.ctx.logger?.warn?.(
+        `[channel-pack] nuwax 模型目录为空：请求 /api/v1/models 网络异常：${error instanceof Error ? error.message : String(error)}`,
+      )
       return []
     }
   }
