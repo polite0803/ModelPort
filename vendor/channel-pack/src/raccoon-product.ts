@@ -325,6 +325,19 @@ export function raccoonSupportsImage(modelId: string, tags: readonly string[]): 
 }
 
 /** Raccoon Work provider 配置。 */
+/**
+ * 按当前宿主解析 Raccoon 桌面端平台标识。
+ *
+ * `X-Client-Platform` 必须是 `desktop-windows` / `desktop-macos` / `desktop-linux`
+ * 之一。旧实现写死 `desktop-windows`，WSL / Linux 下领取奖励时会被服务端拒。
+ * channelPack 代码不能 import electron，所以用 Node 的 `process.platform`。
+ */
+export function resolveRaccoonClientPlatform(platform: string = process.platform): string {
+  if (platform === 'darwin') return 'desktop-macos'
+  if (platform === 'linux') return 'desktop-linux'
+  return 'desktop-windows'
+}
+
 export const RACCOON: RaccoonProduct = {
   id: 'raccoon',
   // ⚠️ 用『Raccoon (商汤)』而非『Raccoon Work (商汤)』—— 后者在 Channel Pack 的
@@ -338,7 +351,7 @@ export const RACCOON: RaccoonProduct = {
   pointsApiPrefix: '/api/web/points/v1',
   desktopApiPrefix: '/api/web/desktop/v1',
   userAgent: 'Raccoon Work/1.0.35 (Windows)',
-  clientPlatform: 'desktop-windows',
+  clientPlatform: resolveRaccoonClientPlatform(),
   clientVersion: 'v1.0.35',
   defaultCredentialRef: 'RACCOON_ACCESS_TOKEN',
   // 实测该网关按**请求体字节**卡（`HTTP_413: request body exceeds 10MB`），

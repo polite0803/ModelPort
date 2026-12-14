@@ -1,0 +1,113 @@
+/**
+ * 小米 MiMo 协议常量、凭据类型与纯函数。
+ *
+ * 端点与 cookie 形状来自官方 MiMo 桌面端协议（DSH 逆向记录 2026-12-14）：
+ * - server：`https://mimo-server-cn.xiaomimimo.com`
+ * - chat：`POST /api/route/chat/completions`（OpenAI 兼容 SSE）
+ * - 会话：`GET /api/user/xiaomi/me`，跟随重定向收 `serviceToken`
+ * - 余额：`GET /api/user/usage`
+ * - 目录：`/api/route/models` / `/api/route/model/list` / `/api/models`
+ *
+ * ⚠️ 凭据只持久化 `passToken` / `cUserId` / `userId`；`serviceToken` 是
+ * 进程内会话态（10 分钟寿命），绝不写进凭据文件。
+ */
+
+export const MIMO_PROVIDER = 'mimo'
+
+export const MIMO_SERVER = 'https://mimo-server-cn.xiaomimimo.com'
+export const MIMO_USER_AGENT = 'MiClaw/1.0'
+export const MIMO_SERVICE_TOKEN_TTL_MS = 10 * 60 * 1000
+
+export interface MimoCredential {
+  passToken: string
+  cUserId?: string
+  userId?: string
+  savedAtMs?: number
+}
+
+/** 用户展示用身份：优先账号 id，末尾附 passToken 摘要避免两账号同名。 */
+export function mimoIdentityOf(credential: MimoCredential): string {
+  const id = credential.userId ?? credential.cUserId ?? ''
+  const digest = Array.from(new TextEncoder().encode(credential.passToken))
+  // FNV-1a 16 位十六进制：只需区分账号，不需要密码学强度。
+  let hash = 0x811c9dc5
+  for (const byte of digest) {
+    hash ^= byte
+    hash = Math.imul(hash, 0x01000193)
+  }
+  const suffix = (hash >>> 0).toString(16).padStart(8, '0').slice(0, 16)
+  return `${id}#${suffix}`
+}
+
+export function mimoDisplayName(credential: MimoCredential, fallback: string): string {
+  const id = credential.userId ?? credential.cUserId
+  return id !== undefined && id.length > 0 ? id : fallback
+}
+
+/** 把持久化 cookie 种进 jar；只种必需字段，不把未知 cookie 带给上游。 */
+export function mimoSeedCookies(credential: MimoCredential): Record<string, Record<string, string>> {
+  const cookies: Record<string, string> = {}
+  if (credential.passToken.length > 0) cookies.passToken = credential.passToken
+  if (credential.cUserId !== undefined && credential.cUserId.length > 0) cookies.cUserId = credential.cUserId
+  if (credential.userId !== undefined && credential.userId.length > 0) cookies.userId = credential.userId
+  return { [new URL(MIMO_SERVER).hostname]: cookies }
+}
+
+export function mimoChatHeaders(cookieHeader: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    'Accept': 'text/event-stream, application/json',
+    'User-Agent': MIMO_USER_AGENT,
+    'Cookie': cookieHeader,
+  }
+}
+
+export function mimoUsageHeaders(cookieHeader: string): Record<string, string> {
+  return {
+    'Accept': 'application/json',
+    'User-Agent': MIMO_USER_AGENT,
+    'Cookie': cookieHeader,
+  }
+}
+
+/** 解析凭据 JSON；只认 passToken 非空（其余字段允许缺失，历史存量凭据兼容）。 */
+export function parseMimoCredential(value: string): MimoCredential | undefined {
+  try {
+    const parsed = JSON.parse(value) as Partial<MimoCredential>
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    if (typeof parsed.passToken !== 'string' || parsed.passToken.length === 0) return undefined
+    return {
+      passToken: parsed.passToken,
+      ...typeof parsed.cUserId === 'string' ? { cUserId: parsed.cUserId } : {},
+      ...typeof parsed.userId === 'string' ? { userId: parsed.userId } : {},
+      ...typeof parsed.savedAtMs === 'number' ? { savedAtMs: parsed.savedAtMs } : {},
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** 解析 `/api/user/usage` 响应；百分比夹在 [0,100]，解不出返回 undefined。 */
+export function parseMimoQuota(payload: unknown): {
+  percent: number
+  resetAt?: number
+  resetDate?: string
+} | undefined {
+  const record = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : undefined
+  const data = record !== undefined && record.data !== null && typeof record.data === 'object'
+    ? record.data as Record<string, unknown>
+    : record
+  if (data === undefined) return undefined
+  const raw = typeof data.percent === 'number' ? data.percent : Number(data.percent)
+  if (!Number.isFinite(raw)) return undefined
+  const resetAt = typeof data.resetAt === 'number' || typeof data.resetAt === 'string'
+    ? Number(data.resetAt)
+    : Number.NaN
+  return {
+    percent: Math.min(100, Math.max(0, raw)),
+    ...Number.isFinite(resetAt) ? { resetAt } : {},
+    ...typeof data.resetDate === 'string' ? { resetDate: data.resetDate } : {},
+  }
+}

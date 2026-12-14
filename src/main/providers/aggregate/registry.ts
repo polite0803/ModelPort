@@ -102,7 +102,13 @@ import type { AggregateEntry } from '../../../shared/aggregate'
  * without a key; the baseline carries 15 ids from that live list, the rest
  * arrive through `modelsUrl` after the user saves a key.
  *
- * The array now carries 103 entries / 642 models (2026-11-12 header said 94 / 641:
+ * `ctyun_token` was added on 2026-12-14: 天翼云星辰 TokenHub 的在线推理网关，
+ * 官方「如何调用 API」给出 https://ai.ctaigw.cn/v1 与 Bearer 服务组 APIKey，
+ * OpenAI 兼容 Chat Completions；每个主账号每模型可领一次 14 天免费量包。
+ * 编程 Token Plan 使用另一套 /coding/v1 地址与 cp_ 专属 Key，不与此条目混用。
+ * 基线模型 id 留空，保存 Key 后由 modelsUrl 同步真实 id（官方 id 即模型名）。
+ *
+ * The array now carries 104 entries / 642 models (2026-11-12 header said 94 / 641:
  * that line predates the 2026-11-10..12 batches; 2026-12-02 refreshed opencode_go).
  */
 export const AGGREGATE_REGISTRY: AggregateEntry[] = [
@@ -3789,6 +3795,20 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "envVar": "JD_TOKEN_PLAN_API_KEY",
     "notes": "京东云 JoyBuilder TokenPlan 订阅端点。官方工具配置指南逐字给出 OpenAI https://modelservice.jdcloud.com/tokenPlan/openai/v1 与 Anthropic .../tokenPlan/anthropic（路径里的 P 是大写）。与按量付费的 API Key 不通用；官方明写 TokenPlan 兼容 OpenAI/Anthropic 协议且无工具限制，可接入 LangChain 等框架。计量是套餐内 Credits。",
     "website": "https://docs.jdcloud.com/cn/jdaip/tool-setup"
+  },
+  {
+    "id": "ctyun_token",
+    "name": "天翼云星辰 TokenHub",
+    "category": "apikey",
+    "authKind": "apiKey",
+    "baseUrl": "https://ai.ctaigw.cn/v1",
+    "wire": "openai-chat",
+    "models": [],
+    "authUrl": "https://ctxirang.ctyun.cn/maas/experienceCenter",
+    "envVar": "CTYUN_TOKENHUB_API_KEY",
+    "modelsUrl": "https://ai.ctaigw.cn/v1/models",
+    "notes": "天翼云星辰 TokenHub 在线推理网关。官方「如何调用 API」给出国内算力 https://ai.ctaigw.cn/v1、鉴权 Bearer 服务组 APIKey；OpenAI 兼容 Chat Completions 支持 stream、tool_calls 与 Anthropic 兼容 Messages。免费量包需在控制台「在线推理」对支持模型手动领取（0 元支付），同一主账号每模型限领一次、有效期 14 天，仅抵扣在线实时推理；编程 Token Plan 走 /coding/v1 与 cp_ 专属 Key，与本条目隔离。官方模型列表 API 的模型 id 即模型名且动态变化，基线留空，保存 Key 后由 modelsUrl 同步。",
+    "website": "https://www.ctyun.cn/products/maas"
   },
 ]
 

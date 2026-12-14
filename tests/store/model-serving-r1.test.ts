@@ -35,8 +35,13 @@ const LEGACY_SYNCED_ID = 'legacy-runtime-model'
 /** 目录里的一行旧模型：没有任何同步会来抹它，它也不该因此变成排除项。 */
 const STALE_ROW = 'opencode/model-retired-by-sync'
 
-/** 退役供应商（`RETIRED_PROVIDER_IDS`）：它的整份 overrides 应当被删，而不是变成排除项。 */
-const RETIRED_ID = 'mimo'
+/**
+ * 退役供应商（`RETIRED_PROVIDER_IDS`）：它的整份 overrides 应当被删，而不是变成排除项。
+ *
+ * `mimo` 自 MiMo 账号渠道上线后已属现役，不能再拿它当退役对照；用仍在名单里、
+ * 且随包代码没有任何现役定义的 `qwen`。
+ */
+const RETIRED_ID = 'qwen'
 
 const INITIAL_DATA = {
   providers: [

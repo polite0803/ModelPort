@@ -31,7 +31,7 @@ import {
   raccoonHeaders,
   type RaccoonCredential,
 } from './raccoon.js'
-import { RACCOON, type RaccoonProduct } from './raccoon-product.js'
+import { RACCOON, resolveRaccoonClientPlatform, type RaccoonProduct } from './raccoon-product.js'
 import type { ClaimOutcome, CreditBalance, CreditPackage } from './credits.js'
 
 /** 登录奖励的默认额度（服务端未在 popup 里给出时兜底）。 */
@@ -85,7 +85,7 @@ async function requestJson(
     const response = await fetcher(url, {
       method: init.method,
       headers: raccoonHeaders(credential, {
-        platform: product.clientPlatform,
+        platform: resolveRaccoonClientPlatform(),
         version: product.clientVersion,
       }),
       ...init.body === undefined ? {} : { body: init.body },

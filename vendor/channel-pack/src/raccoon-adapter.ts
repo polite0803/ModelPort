@@ -45,6 +45,7 @@ import {
   RACCOON_EFFORT_OFF,
   RACCOON_EFFORT_ON,
   RACCOON_REASONING_EFFORTS,
+  resolveRaccoonClientPlatform,
   type RaccoonFallbackModel,
   type RaccoonProduct,
 } from './raccoon-product.js'
@@ -456,7 +457,7 @@ export class RaccoonAdapter extends LlmAdapter {
       Authorization: `Bearer ${credential?.access_token ?? ''}`,
       'X-Org-Code': credential?.office_identity ?? '',
       'X-Raccoon-Language': 'zh',
-      'X-Client-Platform': this.product.clientPlatform,
+      'X-Client-Platform': resolveRaccoonClientPlatform(),
     })
 
     /** 发送一次 chat 请求。 */

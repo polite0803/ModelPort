@@ -59,6 +59,38 @@ test('无关错误不得命中（防误挂冷却）', async () => {
   assert.equal(isRaccoonRateLimitError(200, ''), false)
 })
 
+test('平台标识按宿主解析，不再写死 desktop-windows', async () => {
+  // raccoon-product.ts 传递依赖 `./raccoon.js`，Node 直接 import 解析不到
+  //（同 refresh-selfheal-all-channels.test.ts 的说明），用 esbuild 打一个最小 bundle。
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const esbuild = await import('esbuild')
+  const dir = mkdtempSync(join(tmpdir(), 'raccoon-platform-'))
+  try {
+    const outfile = join(dir, 'bundle.mjs')
+    await esbuild.build({
+      stdin: {
+        contents: `export { resolveRaccoonClientPlatform } from ${JSON.stringify(join(VENDOR_SRC, 'raccoon-product.ts'))}`,
+        resolveDir: process.cwd(),
+        loader: 'ts',
+      },
+      outfile,
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      packages: 'external',
+    })
+    const { resolveRaccoonClientPlatform } = await import(pathToFileURL(outfile).href)
+    assert.equal(resolveRaccoonClientPlatform('win32'), 'desktop-windows')
+    assert.equal(resolveRaccoonClientPlatform('darwin'), 'desktop-macos')
+    assert.equal(resolveRaccoonClientPlatform('linux'), 'desktop-linux')
+    // 未知宿主保守回落到 Windows（旧桌面端取值），不返回空串。
+    assert.equal(resolveRaccoonClientPlatform('freebsd'), 'desktop-windows')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('冷却参数：分钟级短冷却，非当日 24:00 长标记', async () => {
   const { RACCOON_RATE_LIMIT_COOLDOWN_MS } = await loadModule()
   assert.ok(RACCOON_RATE_LIMIT_COOLDOWN_MS > 0 && RACCOON_RATE_LIMIT_COOLDOWN_MS <= 5 * 60_000,

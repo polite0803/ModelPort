@@ -197,13 +197,49 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     upstreamIdentity: { declared: 'Authorization: Bearer <token> · X-Client-Type: nuwax-desktop（桌面端注入）', risk: 'medium' },
     name: 'Nuwax',
     vendor: 'Nuwax',
-    loginKind: 'device-code',
+    // 本地承载页两张表单（手机号 → 短信验证码），与 Loomy/Raccoon 同型。
+    loginKind: 'browser',
     // 「每日登录赠送积分」由服务端在登录时自动计入活动积分（官方「我的订阅」页
     // 只展示 daily-gift-tip 提示，无领取按钮、全 bundle 无 claim/sign 端点）。
     // 与 WorkBuddy 国际版的「限时每日活跃奖励」同型：没有可点击的领取动作。
     dailyCheckin: false,
     growthTasks: false,
-    description: '设备码登录 Nuwax，账号池按顺序分担请求；每日登录赠送积分由服务端在登录时自动发放（活动积分），没有手动签到接口。',
+    description: '本地承载页短信验证码登录 Nuwax（手机号 → 验证码），账号池按顺序分担请求；每日登录赠送积分由服务端在登录时自动发放（活动积分），没有手动签到接口。',
+  },
+  {
+    id: 'mimo',
+    upstreamIdentity: { declared: 'User-Agent: MiClaw/1.0 · Cookie: passToken/cUserId/userId + 短期 serviceToken（跟随 /api/user/xiaomi/me 重定向铸造）', risk: 'high' },
+    name: 'MiMo (小米)',
+    vendor: '小米',
+    // 官方桌面端 cookie 里已含登录态：此处按「浏览器登录」展示，实际由凭据库
+    // 写入 passToken/cUserId/userId；没有自动签到。
+    loginKind: 'browser',
+    dailyCheckin: false,
+    growthTasks: false,
+    description: '小米 MiMo：使用官方客户端登录态中的 passToken/cUserId/userId 请求 OpenAI 兼容接口；短期 serviceToken 在进程内铸造，没有签到端点。',
+  },
+  {
+    id: 'doubao',
+    upstreamIdentity: { declared: 'User-Agent: 豆包桌面端 3.45.7 · Cookie: sessionid/ttwid/s_v_web_id/msToken · 动态 webid/query 指纹', risk: 'high' },
+    name: '豆包工作',
+    vendor: '字节跳动',
+    loginKind: 'api-key',
+    credentialAdd: { withKey: 'doubao.addAccount' },
+    // 协议层虽然有 campaign 解析，但当前没有可幂等的「领取状态 + 领取动作」闭环：
+    // 目录能力与 RPC 分支必须一致，故先如实标 false、RPC 给可读拒绝。
+    dailyCheckin: false,
+    growthTasks: false,
+    description: '粘贴豆包网页登录 cookie（必须含 sessionid），走 /chat/completion 官方 SSE；多轮靠服务端 conversation_id，网关不写历史标签，工具调用不支持。',
+  },
+  {
+    id: 'qwenwork',
+    upstreamIdentity: { declared: 'Cosy-Version: 1.1.x · 设备码 OAuth（PKCE S256）· COSY 签名（machineId/uid/token）', risk: 'high' },
+    name: '千问办公',
+    vendor: '阿里',
+    loginKind: 'device-code',
+    dailyCheckin: false,
+    growthTasks: false,
+    description: '设备码登录千问办公，网关按官方 Cosy 协议签名转发；模型目录 5 分钟缓存，没有签到端点。',
   },
   {
     id: 'comate',

@@ -10,7 +10,7 @@ import {
 import type { CodeArtsCredential, LoginFlowOptions, LoginFlowResult, ProviderAccountEntry } from './types.js'
 import { AccountPool } from './account-pool.js'
 import { SerialQueue } from './serial-queue.js'
-import { codeartsIdentity } from './codearts-identity.js'
+import { codeartsAuthExpiryOf, codeartsIdentity } from './codearts-identity.js'
 import {
   refreshAccountWithReconcile,
   shouldRefreshNow,
@@ -148,6 +148,13 @@ export class CodeArtsAuth extends Service {
    * 错误原文一变（说明状况变了）就重新告警。
    */
   private readonly terminalWarned = new Map<string, string>()
+  /**
+   * 已就「授权（refresh_token）即将到期」告警过的 ref → 上次告警的剩余天数分档。
+   *
+   * 授权是绝对 30 天到期、续期救不回来，必须提前提醒重新登录；但每 30 分钟
+   * 重复同一行只会把日志淹没，故按「剩余天数」分档去重（每跨一档说一次）。
+   */
+  private readonly authExpiryWarned = new Map<string, number>()
 
   constructor(ctx: Context, options: { fetcher?: typeof fetch } = {}) {
     super(ctx, 'codeartsAuth')
@@ -487,6 +494,26 @@ export class CodeArtsAuth extends Service {
           if (entry.refreshable) await pool.updateAccount(entry.id, { refreshable: false })
           continue
         }
+
+        // 授权（refresh_token）的绝对到期预警：access_token 能一直续，
+        // 但 IAM 授权本身 30 天就到期，到期后只能重新登录。提前 7 天开始提示，
+        // 3 天/已过期升级为 WARN。按剩余天数分档去重，避免每轮刷日志。
+        const authExpiry = codeartsAuthExpiryOf(credential)
+        if (authExpiry !== undefined && authExpiry.daysLeft <= 7) {
+          const tier = authExpiry.daysLeft <= 0 ? -1 : authExpiry.daysLeft <= 3 ? 0 : 7
+          if (this.authExpiryWarned.get(entry.credentialRef) !== tier) {
+            this.authExpiryWarned.set(entry.credentialRef, tier)
+            const at = new Date(authExpiry.expiresAtMs).toISOString()
+            const span = authExpiry.daysLeft <= 0
+              ? `已过期（到期时间 ${at}）`
+              : `仅剩 ${authExpiry.daysLeft} 天（到期时间 ${at}）`
+            const message = `[codearts] 账号 ${entry.id} 的授权（refresh_token）${span}，`
+              + '到期后无法续期，需要重新登录'
+            if (authExpiry.daysLeft <= 3) this.ctx.logger?.warn?.(message)
+            else this.ctx.logger?.info?.(message)
+          }
+        }
+
         if (!entry.refreshable) {
           // 池里说不能续、凭据说能续 —— 以凭据为准。这里**只记日志不回写**：
           // 下面 `refreshAccountWithReconcile` 的有效期对账（`syncAccountExpiry`

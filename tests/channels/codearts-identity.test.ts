@@ -19,7 +19,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 const MODULE = await import('../../vendor/channel-pack/src/codearts-identity.ts')
-const { readCodeArtsIdentityFromRefreshToken, codeartsIdentity, codeartsDisplayName } = MODULE
+const { readCodeArtsIdentityFromRefreshToken, codeartsIdentity, codeartsDisplayName, codeartsAuthExpiryOf } = MODULE
 
 /** 造一个三段的 JWT（签名段内容无关 —— 本模块刻意不验签，见源码注释）。 */
 function jwtOf(payload: Record<string, unknown>): string {
@@ -84,4 +84,21 @@ test('展示名取账号名，取不到时回退调用方给的默认值', () =>
   // 旧 ticket 凭据没有 refresh_token，只有 user_name。
   assert.equal(codeartsDisplayName({ user_name: 'legacy-user' }, 'codearts-8900729b'), 'legacy-user')
   assert.equal(codeartsDisplayName({}, 'codearts-8900729b'), 'codearts-8900729b')
+})
+
+test('授权到期从 refresh_token 的 exp 解出，解不出一律 undefined', () => {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const DAY = 24 * 60 * 60
+  const expiring = { refresh_token: jwtOf({ exp: nowSec + 3 * DAY + 3600 }) }
+  const parsed = codeartsAuthExpiryOf(expiring)
+  assert.ok(parsed !== undefined)
+  assert.equal(parsed.daysLeft, 3)
+  assert.ok(Math.abs(parsed.expiresAtMs - (nowSec + 3 * DAY + 3600) * 1000) < 2000)
+
+  // 已过期钳到 0；缺 exp / 非 JWT / 非对象都不猜。
+  assert.equal(codeartsAuthExpiryOf({ refresh_token: jwtOf({ exp: nowSec - 10 }) })?.daysLeft, 0)
+  assert.equal(codeartsAuthExpiryOf({ refresh_token: jwtOf({}) }), undefined)
+  assert.equal(codeartsAuthExpiryOf({ refresh_token: 'not-a-jwt' }), undefined)
+  assert.equal(codeartsAuthExpiryOf({}), undefined)
+  assert.equal(codeartsAuthExpiryOf(null), undefined)
 })

@@ -72,6 +72,44 @@ export function readCodeArtsIdentityFromRefreshToken(
 }
 
 /**
+ * 码道授权（refresh_token）的绝对到期信息。
+ *
+ * ⚠️ 与 access_token 的过期时间**不是一回事**：access_token 约 2 小时一换、
+ * 续期能不断延长；而 refresh_token 背后的 IAM 授权是**绝对 30 天**到期，
+ * 到期后任何续期都救不回来，只能让用户重新登录。
+ * 因此必须在到期前几天就预警，而不是等续期报 invalid_grant 才知道。
+ */
+export interface CodeArtsAuthExpiry {
+  /** 到期时刻（毫秒时间戳）。 */
+  expiresAtMs: number
+  /** 距到期的整天数（向下取整，已过期为 0）。 */
+  daysLeft: number
+}
+
+/**
+ * 从 refresh_token（JWT 载荷的 `exp`，单位秒）解出授权的绝对到期时刻。
+ *
+ * 只读载荷、不验签（用途是本地预警，不是安全判据）；解不出返回 undefined。
+ */
+export function codeartsAuthExpiryOf(credential: unknown): CodeArtsAuthExpiry | undefined {
+  if (typeof credential !== 'object' || credential === null || Array.isArray(credential)) return undefined
+  const refreshToken = (credential as Partial<CodeArtsCredential>).refresh_token
+  if (typeof refreshToken !== 'string' || refreshToken.length === 0) return undefined
+  const segments = refreshToken.split('.')
+  if (segments.length < 2) return undefined
+  const payload = decodeJsonSegment(segments[1])
+  if (payload === undefined) return undefined
+  const exp = Number(payload.exp)
+  if (!Number.isFinite(exp) || exp <= 0) return undefined
+  const expiresAtMs = exp * 1000
+  const DAY_MS = 24 * 60 * 60 * 1000
+  return {
+    expiresAtMs,
+    daysLeft: Math.max(0, Math.floor((expiresAtMs - Date.now()) / DAY_MS)),
+  }
+}
+
+/**
  * 读取一份码道凭据的身份。
  *
  * 优先用凭据里已固化的 `account_id` / `account_name`（登录与续期时写入），

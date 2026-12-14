@@ -14,6 +14,8 @@
 const RESYNC_AFTER_METHODS: ReadonlySet<string> = new Set([
   'opencode.addAccount',
   'opencode.addAnonymous',
+  // 豆包走表单粘贴 cookie：与 opencode 一样，账号放进池后渠道包没有广播。
+  'doubao.addAccount',
 ])
 
 export function resyncsAfterChannelRpc(method: string): boolean {

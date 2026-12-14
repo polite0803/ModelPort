@@ -25,10 +25,11 @@ import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
   LOOMY_AUTH_ERROR_CODE,
   LOOMY_REQUEST_TIMEOUT_MS,
+  LOOMY_WORKSPACE_BASE,
   credentialExpiresAtMs,
   isLoomyExpired,
-  loomyBusinessHeaders,
-  parseLoomyEnvelope,
+  loomyWorkspaceHeaders,
+  parseLoomyWorkspaceEnvelope,
   type LoomyCredential,
 } from './loomy.js'
 import { LOOMY, type LoomyProduct } from './loomy-product.js'
@@ -364,8 +365,14 @@ export class LoomyAuth extends Service {
   /**
    * 用一次轻量只读请求验证凭据是否仍然有效。
    *
-   * 选 `GET /points/records?pageSize=1` 的理由：它是最便宜的只读端点
-   * （不消耗积分、不产生任何副作用），且认证语义与其它业务端点一致。
+   * ⚠️ 2026-12-14 修正：探测必须走**工作区** `GET /auth/points-summary`，
+   * 与官方 2.0 客户端和面板余额同一条账。此前用的是业务域 `/points/records`，
+   * 那里两个账本并存：工作区已经 0 分、要求重新登录时，业务域仍可能回 200 +
+   * 旧注册奖励 5000，于是过期账号被误判为有效（「全面修复讯飞」的一部分）。
+   *
+   * 工作区响应形状也不同：成功 `{success:true,data}` 没有 `code`；失败把
+   * `100002` 放在 `code`、`会话已失效` 放在 `error`。沿用业务域解析器会把
+   * 每次成功都判成「缺少 code」。
    *
    * @throws {RefreshTokenExpiredError} 收到 `100002`（登录已失效）。
    */
@@ -373,10 +380,10 @@ export class LoomyAuth extends Service {
     let response: Response
     try {
       response = await this.fetchImpl(
-        `${this.product.apiBase}/points/records?pageNo=1&pageSize=1&recordType=all`,
+        `${LOOMY_WORKSPACE_BASE}/auth/points-summary`,
         {
           method: 'GET',
-          headers: loomyBusinessHeaders(credential.access_token),
+          headers: loomyWorkspaceHeaders(credential.access_token),
           signal: AbortSignal.timeout(LOOMY_REQUEST_TIMEOUT_MS),
         },
       )
@@ -392,7 +399,7 @@ export class LoomyAuth extends Service {
       throw new Error(`Loomy 凭据探测响应不是 JSON（HTTP ${response.status}）`)
     }
 
-    const envelope = parseLoomyEnvelope(parsed)
+    const envelope = parseLoomyWorkspaceEnvelope(parsed)
     if (envelope.ok) return
     if (envelope.code === LOOMY_AUTH_ERROR_CODE) {
       // ⚠️ Loomy 无法续期：这里只能明确报「需重新登录」，

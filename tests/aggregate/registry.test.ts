@@ -47,7 +47,10 @@ test('the catalogue carries the entries that can actually be wired', () => {
   // plus 29 - 28 = +1 on 2026-12-02: opencode_go baseline refreshed to the live
   // /zen/go/v1/models list (35 ids on the wire; 3 decision + 3 embedding dropped by
   // the openai-chat-list reader, so 29 chat ids land in the catalogue).
-  assert.equal(AGGREGATE_REGISTRY.length, 103)
+  // plus 1 entry / 0 models on 2026-12-14: ctyun_token (天翼云星辰 TokenHub online
+  // inference gateway; model ids are model names and vary per account, so the
+  // baseline stays empty and modelsUrl sync fills it after a key is saved).
+  assert.equal(AGGREGATE_REGISTRY.length, 104)
   assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 642)
 
   // Browser-login account channels are retired; the responses-only relay is not wired.

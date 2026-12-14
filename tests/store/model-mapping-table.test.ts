@@ -61,13 +61,15 @@ test('a pin whose provider no longer exists is dropped instead of staying a dead
 test('with no providers to judge against, nothing is mass-dropped except retired owners', () => {
   const table = {
     ghost: row('ghost', 'anything', 'deleted-provider'),
-    legacy: row('legacy', 'anything', 'mimo'),
-    // 名字在退役名单里、但现役聚合条目仍叫这个：不算退役，不许删用户的钉。
+    legacy: row('legacy', 'anything', 'qwen'),
+    // 名字在退役名单里、但现役定义（聚合条目 / 账号渠道）仍叫这个：
+    // 不算退役，不许删用户的钉。`mimo` 自 MiMo 渠道上线起也归入这一类。
     liveName: row('live-name', 'anything', 'deepseek'),
+    liveMimo: row('live-mimo', 'anything', 'mimo'),
   }
 
-  assert.deepEqual(Object.keys(normalizeModelMappingsWithDefaults(table, [])), ['ghost', 'liveName'])
-  assert.deepEqual(Object.keys(normalizeModelMappingsWithDefaults(table)), ['ghost', 'liveName'])
+  assert.deepEqual(Object.keys(normalizeModelMappingsWithDefaults(table, [])), ['ghost', 'liveName', 'liveMimo'])
+  assert.deepEqual(Object.keys(normalizeModelMappingsWithDefaults(table)), ['ghost', 'liveName', 'liveMimo'])
 })
 
 test('derivePreferredProvider pins the owner a machine row used to carry', () => {

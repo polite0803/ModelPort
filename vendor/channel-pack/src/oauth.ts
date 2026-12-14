@@ -133,9 +133,15 @@ export async function requestToken(
     // 而把它当普通失败的代价只是 10 分钟后再试一次一个 HTTP 请求。
     // 两相对比，这里选择后者。
     const errorCode = String(data?.error_code ?? '')
+    const errorMsg = String(data?.error_msg ?? data?.error_description ?? '')
     if (
       data?.error === 'invalid_grant'
       || errorCode.includes('ExpiredRefreshToken')
+      // 华为 STS 对「refresh_token 已被使用 / 已失效」还有这几种报文。
+      // 它们与 invalid_grant 同义（授权已终结，再重试也不会成功），
+      // 旧口径把它们当普通失败，每 10 分钟白刷一次、UI 仍显示可续期。
+      || errorCode.includes('STS5.1806')
+      || /has been used|invalid refresh token/i.test(errorMsg)
     ) {
       throw new RefreshTokenExpiredError(message)
     }

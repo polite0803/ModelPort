@@ -22,6 +22,21 @@ import { ClineAuth } from './cline-auth.js'
 import { LoomyAuth } from './loomy-auth.js'
 import { RaccoonAuth } from './raccoon-auth.js'
 import { NuwaxAuth } from './nuwax-auth.js'
+import { MimoAuth } from './mimo-auth.js'
+import { registerMimoLlm } from './mimo-adapter.js'
+import { MIMO, type MimoRemoteModel } from './mimo-product.js'
+import { MIMO_USER_AGENT, parseMimoCredential } from './mimo.js'
+import { MimoSession } from './mimo-session.js'
+import { DOUBAO, type DoubaoRemoteModel } from './doubao-product.js'
+import { DoubaoAuth } from './doubao-auth.js'
+import { registerDoubaoLlm } from './doubao-adapter.js'
+import { resolveDoubaoCredential } from './doubao-auth.js'
+import { parseDoubaoCredential } from './doubao.js'
+import { QWENWORK } from './qwenwork-product.js'
+import { registerQwenworkLlm } from './qwenwork-llm.js'
+import { parseQwenworkCredential } from './qwenwork.js'
+import { isQwenworkCredentialUsable } from './qwenwork.js'
+import { qwenworkApplyRefresh, qwenworkRequestRefresh } from './qwenwork-auth.js'
 import { LOOMY } from './loomy-product.js'
 import { LoomyBalanceSelector } from './loomy-balance-selector.js'
 import { RACCOON } from './raccoon-product.js'
@@ -1164,6 +1179,170 @@ export function apply(ctx: Context, config: {
     product: NUWAX,
   })
 
+  // ===== MiMo（小米）服务 =====
+  // 凭据只含长期 cookie；serviceToken 由 MimoSession 进程内按需铸造。
+  const mimo = new MimoAuth(ctx, { fetcher: fetchFor(MIMO.id) })
+  const mimoAdapter = registerMimoLlm(ctx, {
+    fetchImpl: fetchFor(MIMO.id),
+    credentialRef: credentialRef(MIMO.defaultCredentialRef),
+    resolveCredential: async (modelId?: string) => {
+      const available = await pool.getAvailableAccount(MIMO.id, modelId ?? '')
+      if (available) {
+        reportLedgerAccount(MIMO.id, available.entry.id)
+        return available.credential as unknown as import('./mimo.js').MimoCredential
+      }
+      throwIfPoolExhausted(MIMO, modelId)
+      const resolved = await ctx.credentials.resolve(credentialRef(MIMO.defaultCredentialRef))
+      return resolved === undefined ? undefined : parseMimoCredential(resolved.value)
+    },
+    refresh: async (accountId?: string) => {
+      if (accountId !== undefined) {
+        const entry = pool.findAccount(accountId)
+        if (entry === undefined) throw new Error('mimo: account no longer exists')
+        await mimo.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+        const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+        return resolved === undefined ? undefined : parseMimoCredential(resolved.value)
+      }
+      return mimo.refresh()
+    },
+    nextAccount: async (modelId, tried) => {
+      const next = await pool.getAvailableAccount(MIMO.id, modelId, tried)
+      if (next === undefined) return undefined
+      reportLedgerAccount(MIMO.id, next.entry.id)
+      return { accountId: next.entry.id, credential: next.credential as unknown as import('./mimo.js').MimoCredential }
+    },
+    fetchRemoteModels: async () => {
+      // 远端目录三个候选路径，成功即缓存；失败回兜底表（由 RemoteCatalogGate 冷却）。
+      const credential = await mimo.current()
+      if (credential === undefined) return []
+      const session = new MimoSession(credential, fetchFor(MIMO.id))
+      const token = await session.ensureSession()
+      const base = session.cookieHeader()
+      const cookie = `${base}; serviceToken=${token}`
+      for (const path of ['/api/route/models', '/api/route/model/list', '/api/models']) {
+        try {
+          const response = await fetchFor(MIMO.id)(`${MIMO.apiBase}${path}`, {
+            headers: { Accept: 'application/json', 'User-Agent': MIMO_USER_AGENT, Cookie: cookie },
+            signal: AbortSignal.timeout(15_000),
+          })
+          if (!response.ok) continue
+          const payload = await response.json() as unknown
+          const rows = Array.isArray(payload)
+            ? payload
+            : (payload !== null && typeof payload === 'object'
+              ? (payload as Record<string, unknown>).models ?? (payload as Record<string, unknown>).list ?? (payload as Record<string, unknown>).data
+              : undefined)
+          if (!Array.isArray(rows)) continue
+          const models = rows.flatMap((row): MimoRemoteModel[] => {
+            if (row === null || typeof row !== 'object') return []
+            const item = row as Record<string, unknown>
+            const id = item.id ?? item.model ?? item.modelId ?? item.name
+            if (typeof id !== 'string' || id.length === 0) return []
+            const cw = item.contextWindow ?? item.context_length ?? item.contextLength ?? item.maxContextTokens
+            const mt = item.maxTokens ?? item.max_tokens ?? item.maxOutputTokens
+            return [{
+              id,
+              name: typeof item.displayName === 'string' ? item.displayName : id,
+              contextWindow: typeof cw === 'number' && cw > 0 ? cw : 262144,
+              maxTokens: typeof mt === 'number' && mt > 0 ? mt : 65536,
+              supportsImages: item.supportsImages === true
+                || (Array.isArray(item.input) && item.input.includes('image'))
+                || (Array.isArray(item.modalities) && item.modalities.includes('image')),
+            }]
+          })
+          if (models.length > 0) return models
+        } catch {
+          // 试下一个候选路径。
+        }
+      }
+      return []
+    },
+    accountPool: pool,
+  })
+
+  // ===== 豆包工作服务 =====
+  // 表单粘贴 cookie；无续期端点，刷新时逐账号探测登录态。
+  const doubao = new DoubaoAuth(ctx, { fetcher: fetchFor(DOUBAO.id) })
+  const doubaoAdapter = registerDoubaoLlm(ctx, {
+    fetchImpl: fetchFor(DOUBAO.id),
+    credentialRef: credentialRef(DOUBAO.credentialRef),
+    resolveCredential: async (modelId?: string) => {
+      const available = await pool.getAvailableAccount(DOUBAO.id, modelId ?? '')
+      if (available !== undefined) {
+        reportLedgerAccount(DOUBAO.id, available.entry.id)
+        return available.credential as unknown as import('./doubao.js').DoubaoCredential
+      }
+      throwIfPoolExhausted(DOUBAO, modelId)
+      const resolved = await ctx.credentials.resolve(credentialRef(DOUBAO.credentialRef))
+      return resolved === undefined ? undefined : parseDoubaoCredential(resolved.value)
+    },
+    refresh: async (accountId?: string) => {
+      if (accountId !== undefined) {
+        const entry = pool.findAccount(accountId)
+        if (entry === undefined) throw new Error('doubao: account no longer exists')
+        const credential = await resolveDoubaoCredential(ctx, entry.credentialRef)
+        if (credential === undefined) throw new Error('doubao: credential no longer exists')
+        await doubao.probe(credential)
+        return credential
+      }
+      return doubao.refresh()
+    },
+    fetchRemoteModels: async () => {
+      const credential = await doubao.current()
+      if (credential === undefined) return []
+      try {
+        return await doubao.fetchModels(credential)
+      } catch {
+        return []
+      }
+    },
+  })
+
+  // ===== 千问办公服务 =====
+  // 设备码 OAuth + PKCE；machineId 来自凭据，`cosyVersion` 取显式环境变量或
+  // 固定版本，绝不读本机安装目录 / DPAPI / %APPDATA% 的凭据文件。
+  const qwenworkCosyVersion = process.env.QWEN_COSY_VERSION?.trim() || '1.1.32'
+  const qwenworkAdapter = registerQwenworkLlm(ctx, {
+    fetchImpl: fetchFor(QWENWORK.id),
+    credentialRef: credentialRef('QWENWORK_CREDENTIAL'),
+    cosyVersion: qwenworkCosyVersion,
+    resolveCredential: async (modelId?: string) => {
+      const available = await pool.getAvailableAccount(QWENWORK.id, modelId ?? '')
+      if (available !== undefined) {
+        reportLedgerAccount(QWENWORK.id, available.entry.id)
+        return available.credential as unknown as import('./qwenwork.js').QwenworkCredential
+      }
+      throwIfPoolExhausted(QWENWORK, modelId)
+      const resolved = await ctx.credentials.resolve(credentialRef('QWENWORK_CREDENTIAL'))
+      return resolved === undefined ? undefined : parseQwenworkCredential(resolved.value)
+    },
+    refresh: async (accountId?: string) => {
+      const ref = credentialRef(accountId === undefined
+        ? 'QWENWORK_CREDENTIAL'
+        : pool.findAccount(accountId)?.credentialRef ?? 'QWENWORK_CREDENTIAL')
+      const resolved = await ctx.credentials.resolve(ref)
+      if (resolved === undefined) throw new Error('qwenwork: credential no longer exists')
+      const credential = parseQwenworkCredential(resolved.value)
+      if (credential === undefined || !isQwenworkCredentialUsable(credential)) {
+        throw new Error('qwenwork: 凭据不可用，请重新设备码登录')
+      }
+      if (credential.refreshToken === undefined) return credential
+      // refresh_token 单代际轮换：成功必须立刻回写新 token + 新 refreshToken。
+      const next = qwenworkApplyRefresh(
+        credential,
+        await qwenworkRequestRefresh(credential.refreshToken, { fetchImpl: fetchFor(QWENWORK.id) }),
+      )
+      await ctx.credentials.set(ref, JSON.stringify(next))
+      if (accountId !== undefined) {
+        await pool.updateAccount(accountId, {
+          refreshable: true,
+          ...next.expiresAt === undefined ? {} : { expiresAt: next.expiresAt },
+        })
+      }
+      return next
+    },
+  })
+
   // ===== MiniMax Code（中国版）服务 =====
   //
   // ⚠️ 登录走 **OAuth 设备码 + PKCE**（与 Qoder 同型：不起本地监听端口，
@@ -2161,6 +2340,9 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     workbuddy: pruned(WORKBUDDY.id, workbuddyAdapter),
     buddy: pruned(CODEBUDDY.id, buddyAdapter),
     zcode: pruned(ZCODE.id, zcodeAdapter),
+    mimo: pruned(MIMO.id, mimoAdapter),
+    doubao: pruned(DOUBAO.id, doubaoAdapter),
+    qwenwork: pruned(QWENWORK.id, qwenworkAdapter),
     ...(opencodeAdapter === undefined ? {} : { opencode: pruned(OPENCODE.id, opencodeAdapter) }),
   }
 
@@ -2169,7 +2351,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
   // 丢的却是「下一轮工具调用能不能带上签名」。
   ctx.effect(() => () => { void geminiSigStore.flush().catch(() => {}) })
 
-  registerChannelPackRpc(ctx, pool, lobsterai, qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, workbuddy, buddy, codeartsService, comateService, modelAdapters, {
+  registerChannelPackRpc(ctx, pool, lobsterai, qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, workbuddy, buddy, codeartsService, comateService, nuwax, mimo, doubao, modelAdapters, {
     ...config,
     // 余额/配额查询与续期共用同一条渠道出口（见 `ChannelPackRpcConfig.fetchImpl`）；
     // `fetchFor` 让「按渠道走系统代理」这一格对 RPC 路径同样生效。

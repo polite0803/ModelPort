@@ -25,10 +25,16 @@ const RPC = readFileSync(join(SRC, 'channel-pack-rpc.ts'), 'utf8')
 const POOL = readFileSync(join(SRC, 'account-pool.ts'), 'utf8')
 
 /**
- * `account.create` 里明确豁免去重的分支：MiniMax 的凭据没有任何稳定身份值
- * （`access_token` 非 JWT、`account_id` 恒 undefined，见 `MinimaxCredential`）。
+ * `account.create` 里明确豁免去重的分支：
+ *
+ * - MiniMax 的凭据没有任何稳定身份值（`access_token` 非 JWT、`account_id` 恒
+ *   undefined，见 `MinimaxCredential`）；
+ * - MiMo 的 `account.create` 只创建占位条目，凭据要用户在官方客户端登录后手工
+ *   粘贴 `passToken/cUserId/userId`，创建时没有稳定身份字段可读。
+ *
+ * 这两家不能靠虚构身份判重；否则重名用户会被错误合并。
  */
-const EXEMPT_PROVIDERS = new Set(['MINIMAX.id'])
+const EXEMPT_PROVIDERS = new Set(['MINIMAX.id', 'MIMO.id', 'QWENWORK.id'])
 
 test('account.create 的每个登录分支都接了 absorbDuplicateLogin', () => {
   const start = RPC.indexOf("case 'account.create':")

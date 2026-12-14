@@ -28,7 +28,7 @@ function packProviderIds(): string[] {
 }
 
 test('the catalogue ships exactly sixteen channels with unique ids', () => {
-  assert.equal(ACCOUNT_CHANNELS.length, 16)
+  assert.equal(ACCOUNT_CHANNELS.length, 19)
   const ids = new Set<string>()
   for (const channel of ACCOUNT_CHANNELS) {
     assert.equal(ids.has(channel.id), false, `duplicate channel id: ${channel.id}`)

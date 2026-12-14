@@ -42,6 +42,31 @@ import type { CodeArtsCredential } from './types.js'
 import { claimCodeArtsDailyCheckin, fetchCodeArtsAccountInfoDetailed } from './codearts-credits.js'
 import { codeartsDisplayName, codeartsIdentity } from './codearts-identity.js'
 import type { ComateAuth } from './comate-auth.js'
+import type { NuwaxAuth } from './nuwax-auth.js'
+import { NUWAX } from './nuwax-product.js'
+import { MIMO } from './mimo-product.js'
+import { isMimoCredentialUsable, type MimoAuth } from './mimo-auth.js'
+import { parseMimoCredential } from './mimo.js'
+import type { DoubaoAuth } from './doubao-auth.js'
+import { DOUBAO } from './doubao-product.js'
+import { isDoubaoCredentialUsable, parseDoubaoCredential, resolveDoubaoCredential } from './doubao-auth.js'
+import { QWENWORK } from './qwenwork-product.js'
+import {
+  isQwenworkCredentialUsable,
+  parseQwenworkCredential,
+  qwenworkIdentityOf,
+} from './qwenwork.js'
+import { randomUUID } from 'node:crypto'
+import {
+  qwenworkApplyRefresh,
+  qwenworkCreateLoginChallenge,
+  qwenworkCredentialFromLogin,
+  qwenworkPollDeviceTokenOnce,
+  qwenworkRequestRefresh,
+  type QwenworkLoginChallenge,
+} from './qwenwork-auth.js'
+import { doubaoDisplayName, doubaoShortError } from './doubao-auth.js'
+import { doubaoIdentityOf, type DoubaoCredential } from './doubao.js'
 import { COMATE } from './comate-product.js'
 import { parseComateCredential, readComateFreeQuota } from './comate.js'
 import { LOOMY } from './loomy-product.js'
@@ -1080,6 +1105,7 @@ const LOGIN_IDENTITY_FIELDS: Readonly<Record<string, string>> = {
   raccoon: 'user_id',
   lobsterai: 'uid',
   zcode: 'user_id',
+  qwenwork: 'uid',
 }
 
 /**
@@ -1227,6 +1253,15 @@ export function registerChannelPackRpc(
   /** 文心快码（百度 Comate）实例（浏览器设备绑定 + License）。 */
   comate: ComateAuth,
   /**
+   * Nuwax（本地短信验证码承载页登录）。与 gemini/workbuddy 一样**只追加在末尾**
+   * （`modelAdapters` 之前），保持既有位置传参调用点不变。
+   */
+  nuwax: NuwaxAuth,
+  /** MiMo（小米）：cookie 会话 + OpenAI 兼容 SSE。 */
+  mimo: MimoAuth,
+  /** 豆包工作：表单粘贴 cookie；无续期端点，刷新时逐账号探测。 */
+  doubao: DoubaoAuth,
+  /**
    * provider → 适配器实例（可选）。
    *
    * 用于「显示列表」拿到**不受用户黑名单影响**的全量目录（`listAllModels`），
@@ -1239,7 +1274,8 @@ export function registerChannelPackRpc(
   ctx.inject(['connection'], (connectionCtx) => {
     registerChannelPackEndpoints(
       connectionCtx as Context, pool, lobsterai,
-      qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, workbuddy, buddy, codearts, comate, modelAdapters, config,
+      qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, workbuddy, buddy, codearts, comate, nuwax, mimo,
+      doubao, modelAdapters, config,
     )
   })
 }
@@ -1354,6 +1390,15 @@ function registerChannelPackEndpoints(
   buddy: BuddyAuth,
   codearts: CodeArtsAuth,
   comate: ComateAuth,
+  /**
+   * Nuwax（本地短信验证码承载页登录）。与 gemini/workbuddy 一样**只追加在末尾**
+   * （`modelAdapters` 之前），保持既有位置传参调用点不变。
+   */
+  nuwax: NuwaxAuth,
+  /** MiMo（小米）：cookie 会话 + OpenAI 兼容 SSE。 */
+  mimo: MimoAuth,
+  /** 豆包工作：表单粘贴 cookie；无续期端点，刷新时逐账号探测。 */
+  doubao: DoubaoAuth,
   modelAdapters?: Readonly<Record<string, ModelCatalogSource>>,
   config: ChannelPackRpcConfig = {},
 ): void {
@@ -1423,6 +1468,13 @@ function registerChannelPackEndpoints(
    * 且它不含任何秘密（不能用于认证）。
    */
   const pendingSmsMsgid = new Map<string, { phone: string; msgid: string }>()
+
+  /**
+   * qwenwork 的 `account.create` 与 `login.poll` 是两个 RPC：PKCE verifier / nonce
+   * 不能只靠凭据库，故在内存里按 accountId 暂存一次登录挑战。与短信 msgid 同性质，
+   * 不含秘密（不能单独用于认证），不落盘。
+   */
+  const pendingQwenworkChallenges = new Map<string, QwenworkLoginChallenge>()
 
   /**
    * 登录后台失败的终态（账号占位条目会被清掉，所以不能再靠 account.list
@@ -1842,6 +1894,17 @@ function registerChannelPackEndpoints(
       case 'account.create': {
         const req = payload as RpcCreateAccountRequest
         const { provider } = req
+        if (provider === DOUBAO.id) {
+          // 表单粘贴 cookie：由专用 RPC `doubao.addAccount` 完成，不能从
+          // `account.create` 的空载荷猜凭据。早返回，避免留下无凭据占位账号。
+          return {
+            ok: false,
+            error: {
+              code: 'bad-request',
+              message: '豆包工作请先粘贴包含 sessionid 的完整 cookie：使用「用这串 Cookie 添加」。',
+            },
+          }
+        }
         if (provider === 'opencode' && config.disableOpencode === true) {
           return { ok: false, error: { code: 'provider-disabled', message: 'OpenCode account integration is disabled in this host' } }
         }
@@ -2414,6 +2477,72 @@ function registerChannelPackEndpoints(
           })
 
           return { ok: true, value: { accountId: id, loginUrl: geminiStarted.loginUrl } }
+        } else if (provider === NUWAX.id) {
+          // Nuwax 走本地承载页的短信验证码登录（与 Loomy/Raccoon 同型）：
+          // startLogin 立即返回 127.0.0.1 的 loginUrl，后台 await 验证码提交结果。
+          const started = await nuwax.startLogin(refName)
+          // 先登记启用占位条目（无凭据），让前端 login.poll 能立即看到账号；
+          // 登录成功后再回填昵称/有效期。
+          await pool.addAccount({
+            id,
+            provider: NUWAX.id,
+            nickname: id,
+            enabled: true,
+            credentialRef: refName,
+            refreshable: false,
+            createdAt: Date.now(),
+          })
+          started.result.then(async ({ credential }) => {
+            const patch = {
+              nickname: id,
+              expiresAt: credential.expires_at,
+              // Nuwax 无 refresh 端点，到期后需重新短信登录。
+              refreshable: false,
+            }
+            if (await absorbDuplicateLogin(ctx, pool, { provider: NUWAX.id, id, refName, patch }) === undefined) {
+              await pool.updateAccount(id, patch)
+            }
+          }).catch((error: unknown) => {
+            ctx.logger.warn(`[channel-pack] background ${NUWAX.id} sms login failed for ${id}: ${String(error)}`)
+            void pool.removeAccount(id).catch(() => {})
+          })
+          return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
+        } else if (provider === MIMO.id) {
+          // MiMo 没有可自动打开的授权页：先用占位条目登记账号，凭据由用户在
+          // 凭据库里写入 `{passToken,cUserId,userId}` 后点「刷新凭据」探测。
+          await pool.addAccount({
+            id,
+            provider: MIMO.id,
+            nickname: id,
+            enabled: true,
+            credentialRef: refName,
+            refreshable: false,
+            createdAt: Date.now(),
+          })
+          return {
+            ok: false,
+            error: {
+              code: 'manual-credential-required',
+              message: 'MiMo 需要先在小米 MiMo 官方客户端登录，再把 passToken/cUserId/userId 写入凭据库；账号占位已创建。',
+            },
+          }
+        } else if (provider === QWENWORK.id) {
+          // 设备码 OAuth：machineId 必须由调用方显式提供，不能从这里读本机
+          // DPAPI/%APPDATA% / 本地凭据文件。占位凭据也先不落盘，等 poll 成功。
+          const machineId = typeof req.machineId === 'string' && req.machineId.trim() !== ''
+            ? req.machineId.trim() : `modelport-${randomUUID()}`
+          const challenge = qwenworkCreateLoginChallenge({ machineId })
+          pendingQwenworkChallenges.set(id, challenge)
+          await pool.addAccount({
+            id,
+            provider: QWENWORK.id,
+            nickname: id,
+            enabled: true,
+            credentialRef: refName,
+            refreshable: true,
+            createdAt: Date.now(),
+          })
+          return { ok: true, value: { accountId: id, loginUrl: challenge.url } }
         } else {
           return { ok: false, error: { code: 'bad-request', message: `unknown provider: ${provider}` } }
         }
@@ -2455,6 +2584,38 @@ function registerChannelPackEndpoints(
           }
         }
         return { ok: true, value: undefined }
+      }
+
+      case 'doubao.addAccount': {
+        const req = payload as { apiKey?: unknown; cookie?: unknown; nickname?: unknown }
+        const raw = req.cookie ?? req.apiKey
+        if (typeof raw !== 'string') {
+          return { ok: false, error: { code: 'bad-request', message: '请先粘贴完整的豆包 Cookie' } }
+        }
+        let credential: DoubaoCredential
+        try {
+          credential = normalizeDoubaoCredential(raw)
+        } catch (error) {
+          return { ok: false, error: { code: 'bad-request', message: error instanceof Error ? error.message : String(error) } }
+        }
+        const uid = doubaoIdentityOf(credential)
+        if (uid === '' || uid === undefined) {
+          return { ok: false, error: { code: 'bad-request', message: '无法从 cookie 读出 uid，请确认粘贴了完整的 sessionid' } }
+        }
+        const id = typeof req.nickname === 'string' && req.nickname.trim() !== ''
+          ? `doubao-${req.nickname.trim()}` : `doubao-${uid}`
+        const refName = `DOUBAO_ACCOUNT_${id.replace(/[^A-Za-z0-9_-]/g, '_')}`
+        await ctx.credentials.set(credentialRef(refName), JSON.stringify(credential))
+        await pool.addAccount({
+          id,
+          provider: DOUBAO.id,
+          nickname: doubaoDisplayName(credential, id),
+          enabled: true,
+          credentialRef: refName,
+          refreshable: false,
+          createdAt: Date.now(),
+        })
+        return { ok: true, value: { accountId: id } }
       }
 
       case 'account.refresh': {
@@ -2512,6 +2673,47 @@ function registerChannelPackEndpoints(
               // 失效时抛「请重新登录」。见 LoomyAuth.refreshAccountCredential。
               await loomy.refreshAccountCredential(entry.credentialRef, pool, entry.id)
               break
+            case MIMO.id:
+              // MiMo cookie 无续期端点：逐账号重读并读余额做有效性探测。
+              await mimo.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
+            case NUWAX.id:
+              // Nuwax token 无 refresh 端点，这里只做逐账号重读/有效性检查。
+              // 凭据仍在就视为刷新成功；已过期则明确报「需重新短信登录」。
+              await nuwax.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
+            case DOUBAO.id: {
+              // 豆包 cookie 无续期端点：逐账号重读并探测登录态；失效只报错，
+              // 不改写凭据、不假装拿到新 token。
+              const credential = await resolveDoubaoCredential(ctx, entry.credentialRef)
+              if (!isDoubaoCredentialUsable(credential)) {
+                throw new Error('豆包凭据缺少 sessionid，请重新粘贴完整 cookie')
+              }
+              try {
+                await doubao.probe(credential!)
+              } catch (error) {
+                const hint = doubaoShortError(error)
+                throw new Error(`豆包登录态已失效，请重新粘贴 cookie（${hint.message}）`)
+              }
+              break
+            }
+            case QWENWORK.id: {
+              // refresh_token 单代际轮换：必须用新值覆盖旧值，并同步更新 expiresAt。
+              const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+              if (resolved === undefined) throw new Error('qwenwork 凭据未配置')
+              const credential = parseQwenworkCredential(resolved.value)
+              if (credential === undefined) throw new Error('qwenwork 凭据解析失败')
+              if (!isQwenworkCredentialUsable(credential)) throw new Error('qwenwork 凭据缺少 token/machineId')
+              if (credential.refreshToken === undefined) throw new Error('qwenwork 凭据缺少 refreshToken，请重新设备码登录')
+              const refreshed = await qwenworkRequestRefresh(credential.refreshToken)
+              const next = qwenworkApplyRefresh(credential, refreshed)
+              await ctx.credentials.set(credentialRef(entry.credentialRef), JSON.stringify(next))
+              await pool.updateAccount(entry.id, {
+                refreshable: true,
+                ...next.expiresAt === undefined ? {} : { expiresAt: next.expiresAt },
+              })
+              break
+            }
             case RACCOON.id:
               // raccoon **有** refresh 端点（refresh_token 轮换），这里是真续期。
               // ⚠️ 只读写传入的 ref，不碰默认单凭据 ref。
@@ -2649,6 +2851,52 @@ function registerChannelPackEndpoints(
             return { ok: true, value: { done: false } }
           }
           if (!isUsableZcodeCredential(parsed)) return { ok: true, value: { done: false } }
+        }
+        if (entry.provider === QWENWORK.id) {
+          const challenge = pendingQwenworkChallenges.get(entry.id)
+          if (challenge === undefined) return { ok: true, value: { done: false } }
+          let payload: Record<string, unknown>
+          try {
+            payload = await qwenworkPollDeviceTokenOnce({
+              nonce: challenge.nonce,
+              verifier: challenge.verifier,
+            }) ?? {}
+          } catch (error) {
+            pendingQwenworkChallenges.delete(entry.id)
+            pendingLoginFailures.set(entry.id, error instanceof Error ? error.message : String(error))
+            void pool.removeAccount(entry.id).catch(() => {})
+            return {
+              ok: true,
+              value: {
+                done: true,
+                success: false,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            }
+          }
+          if (typeof payload.token !== 'string' || payload.token === '') return { ok: true, value: { done: false } }
+          const credential = qwenworkCredentialFromLogin(payload, challenge.machineId)
+          const uid = qwenworkIdentityOf(credential)
+          if (uid === '') {
+            const message = 'qwenwork 登录响应缺少稳定 uid，未添加账号'
+            pendingQwenworkChallenges.delete(entry.id)
+            pendingLoginFailures.set(entry.id, message)
+            void pool.removeAccount(entry.id).catch(() => {})
+            return { ok: true, value: { done: true, success: false, error: message } }
+          }
+          pendingQwenworkChallenges.delete(entry.id)
+          await ctx.credentials.set(ref, JSON.stringify(credential))
+          const patch = {
+            nickname: uid,
+            expiresAt: credential.expiresAt,
+            refreshable: true,
+          }
+          if (await absorbDuplicateLogin(ctx, pool, {
+            provider: QWENWORK.id, id: entry.id, refName: entry.credentialRef, patch,
+          }) === undefined) {
+            await pool.updateAccount(entry.id, patch)
+          }
+          return { ok: true, value: { done: true, success: true } }
         }
         return { ok: true, value: { done: true, success: true } }
       }
@@ -3172,20 +3420,42 @@ function registerChannelPackEndpoints(
               accounts: accounts.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null })),
             } satisfies RpcCreditsStatusResponse,
           }
-        }        if (req.provider === NUWAX.id) {
-          // 不支持每日签到：Nuwax 桌面端积分由登录态持久化管理
+        }
+        if (req.provider === MIMO.id) {
+          // MiMo 没有签到端点，只有 /api/user/usage 的百分比余额。
+          const accounts = await pool.listAccounts(req.provider)
           return {
-            ok: false,
-            error: {
-              code: 'bad-request',
-              message: 'Nuwax desktop does not support daily check-in; credits managed by desktop login',
-            },
+            ok: true,
+            value: {
+              accounts: accounts.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null })),
+            } satisfies RpcCreditsStatusResponse,
+          }
+        }
+        if (req.provider === DOUBAO.id || req.provider === QWENWORK.id) {
+          // 两家都没有独立的签到状态端点。豆包协议层虽有 campaign 解析，但
+          // 没有可幂等的「状态 + 领取动作」闭环；千问办公没有签到。如实返回 null。
+          const accounts = await pool.listAccounts(req.provider)
+          return {
+            ok: true,
+            value: {
+              accounts: accounts.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null })),
+            } satisfies RpcCreditsStatusResponse,
+          }
+        }
+        if (req.provider === NUWAX.id) {
+          // Nuwax 没有独立的「签到状态」端点：每日登录赠送积分由服务端自动
+          // 计入活动积分。如实返回 null，不臆造状态对象。
+          const accounts = await pool.listAccounts(req.provider)
+          return {
+            ok: true,
+            value: {
+              accounts: accounts.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null })),
+            } satisfies RpcCreditsStatusResponse,
           }
         }
         if (req.provider === LOOMY.id) {
           // Loomy 没有独立的「签到状态」端点：每日额度由 `POST /points/first-login`
-
-          // 如实返回 null，由 claimAll 内部处理幂等。
+          // 发放；如实返回 null，由 claimAll 内部处理幂等。
           const accounts = await pool.listAccounts(req.provider)
           return {
             ok: true,
@@ -3390,6 +3660,27 @@ function registerChannelPackEndpoints(
           })
           return { ok: true, value: value satisfies RpcCreditsClaimAllResponse }
         }
+        if (req.provider === MIMO.id) {
+          // MiMo 只有百分比用量，没有签到/领取端点。
+          return {
+            ok: false,
+            error: { code: 'bad-request', message: '不支持每日签到：MiMo 没有领取端点' },
+          }
+        }
+        if (req.provider === DOUBAO.id) {
+          // 豆包没有可幂等的领取闭环。显式拒绝，不能落到泛化文案。
+          return {
+            ok: false,
+            error: { code: 'bad-request', message: '不支持每日签到：豆包没有可幂等的签到端点' },
+          }
+        }
+        if (req.provider === QWENWORK.id) {
+          // 千问办公没有签到端点。显式拒绝。
+          return {
+            ok: false,
+            error: { code: 'bad-request', message: '不支持每日签到：千问办公没有签到端点' },
+          }
+        }
         if (req.provider === NUWAX.id) {
           // 不支持每日签到：Nuwax 桌面端积分由登录态持久化管理
           return {
@@ -3584,6 +3875,87 @@ function registerChannelPackEndpoints(
       case 'credits.balances': {
         const req = payload as RpcCreditsBalancesRequest
         const accounts = await pool.listAccounts(req.provider)
+        if (req.provider === MIMO.id) {
+          const values: RpcCreditsBalanceAccount[] = []
+          for (const entry of accounts) {
+            const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+            const credential = resolved === undefined ? undefined : parseMimoCredential(resolved.value)
+            if (credential === undefined || !isMimoCredentialUsable(credential)) {
+              values.push({ accountId: entry.id, nickname: entry.nickname, balance: null, error: '凭据未配置或缺少 passToken' })
+              continue
+            }
+            try {
+              const percent = await mimo.fetchBalance(credential)
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                // 读不出来就报 null + 原因，绝不写 0 冒充「余额为零」。
+                balance: percent === undefined
+                  ? null
+                  : {
+                      total: percent,
+                      packages: [],
+                      expiredTotal: 0,
+                      unit: 'credit',
+                    },
+                error: percent === undefined ? '余额读取失败' : undefined,
+              })
+            } catch (error) {
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                balance: null,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+          }
+          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+        }
+        if (req.provider === DOUBAO.id) {
+          const values: RpcCreditsBalanceAccount[] = []
+          for (const entry of accounts) {
+            const credential = await resolveDoubaoCredential(ctx, entry.credentialRef)
+            if (!isDoubaoCredentialUsable(credential)) {
+              values.push({ accountId: entry.id, nickname: entry.nickname, balance: null, error: '凭据未配置或缺少 sessionid' })
+              continue
+            }
+            try {
+              const quota = await doubao.fetchQuota(credential!)
+              const window = quota.windows[0]
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                balance: window === undefined
+                  ? null
+                  : {
+                      total: window.left,
+                      packages: [],
+                      expiredTotal: 0,
+                      unit: 'credit',
+                    },
+                error: window === undefined ? '豆包余额响应没有可用窗口' : undefined,
+              })
+            } catch (error) {
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                balance: null,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+          }
+          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+        }
+        if (req.provider === QWENWORK.id) {
+          // 千问办公没有余额端点：所有账号如实返回 null，绝不臆造 0。
+          const values: RpcCreditsBalanceAccount[] = accounts.map((entry) => ({
+            accountId: entry.id,
+            nickname: entry.nickname,
+            balance: null,
+            error: '千问办公没有可用的余额查询端点',
+          }))
+          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+        }
         if (req.provider === CODEBUDDY.id || req.provider === WORKBUDDY.id) {
           // 两个产品共用同一套积分口径：`get-user-resource` 两边都实现。
           // 签到只有中国版有（手动每日领取）；国际版是「限时每日活跃奖励」——

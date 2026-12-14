@@ -1,0 +1,253 @@
+/**
+ * 千问办公 → dsh-llm 适配器桥接。
+ *
+ * `qwenwork-adapter.ts` 只负责协议层（COSY 签名、SSE、raw_usage），本文件把它
+ * 包装成 `LlmAdapter` 契约，并接入账号池。要点：
+ * - 不读本机 DPAPI / %APPDATA% / 凭据文件：machineId 取自凭据本身，cosyVersion
+ *   由调用方显式注入；
+ * - usage 只透传上游 `raw_usage` 解析结果，缺失时不产出 usage 事件；
+ * - 不写任何角色标签或 gateway-authored 文本：messages/system 是客户端原文。
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
+import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+import { QWENWORK } from './qwenwork-product.js'
+import { isQwenworkCredentialUsable, type QwenworkCredential } from './qwenwork.js'
+import { QwenworkProtocolAdapter } from './qwenwork-adapter.js'
+import { QwenworkCatalogStore } from './qwenwork-catalog.js'
+import { QwenworkSignerSession } from './qwenwork-session.js'
+import { registerAdapterIdempotent } from './llm-register-compat.js'
+
+/**
+ * 精简的 LLM 契约类型：真包会导出这些名字，宿主 compat 垫片当前只导出基类/
+ * 错误类。与 `doubao-adapter.ts` / `mimo-adapter.ts` 同形，可直接互换。
+ */
+interface GenerateOptions {
+  model: string
+  messages: readonly { role?: string; content?: unknown }[]
+  system?: string
+  sessionId?: string
+  maxTokens?: number
+  signal?: AbortSignal
+}
+interface LlmProviderInfo { id: string; name: string }
+interface LlmModelInfo {
+  provider: string
+  id: string
+  name: string
+  inputModalities: readonly string[]
+}
+interface LlmResolvedModelInfo {
+  provider: string
+  id: string
+  name: string
+  inputModalities: readonly string[]
+  context?: { contextWindow: number }
+}
+type StreamChunk =
+  | { type: 'block-start'; index: number; blockType: 'text' | 'reasoning' }
+  | { type: 'text-delta' | 'reasoning-delta'; index: number; text: string }
+  | { type: 'block-end'; index: number; block: { type: 'text' | 'reasoning'; text: string } }
+  | { type: 'usage'; usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number } }
+  | { type: 'finish'; reason: { kind: 'stop' | 'max-tokens' } }
+
+export interface QwenworkLlmOptions {
+  credentialRef: CredentialRef
+  resolveCredential: (modelId?: string) => Promise<QwenworkCredential | undefined>
+  refresh?: (accountId?: string) => Promise<QwenworkCredential | undefined | void>
+  fetchImpl?: typeof fetch
+  /** 显式注入，不读本机安装目录或环境变量（由装配层决定来源）。 */
+  cosyVersion: string
+  endpoint?: string
+}
+
+/** 目录刷新失败后的重试节流：避免每次列举模型都重新打一次失败请求。 */
+const CATALOG_RETRY_MS = 60_000
+
+export class QwenworkLlmAdapter extends LlmAdapter {
+  private readonly fetchImpl: typeof fetch
+  private readonly catalog: QwenworkCatalogStore
+  private catalogAttemptAt = 0
+
+  constructor(private readonly options: QwenworkLlmOptions) {
+    super()
+    this.fetchImpl = options.fetchImpl ?? fetch
+    // 目录与具体账号无关，共享一个 TTL 缓存；签名时按当前凭据即时构造签名器。
+    this.catalog = new QwenworkCatalogStore({
+      fetchImpl: this.fetchImpl,
+      signRequest: async (path) => this.signer(await this.requireCredential()).signCatalog(path),
+    })
+  }
+
+  providerInfo(provider: string): LlmProviderInfo {
+    return {
+      id: typeof provider === 'string' && provider.length > 0 ? provider : QWENWORK.id,
+      name: QWENWORK.displayName,
+    }
+  }
+
+  private async requireCredential(): Promise<QwenworkCredential> {
+    const credential = await this.options.resolveCredential()
+    if (credential === undefined || !isQwenworkCredentialUsable(credential)) {
+      throw new Error('千问办公：没有可用的登录凭据，请重新设备码登录')
+    }
+    return credential
+  }
+
+  private signer(credential: QwenworkCredential): QwenworkSignerSession {
+    return new QwenworkSignerSession({
+      credential,
+      // machineId 属于这份凭据，绝不能用装配层的占位值覆盖。
+      machineId: credential.machineId,
+      cosyVersion: this.options.cosyVersion,
+      ...this.options.endpoint === undefined ? {} : { endpoint: this.options.endpoint },
+    })
+  }
+
+  private models(): readonly { id: string; name: string; contextWindow?: number; supportsImages?: boolean }[] {
+    return this.catalog.current().map((model) => ({
+      id: model.id,
+      name: model.name,
+      ...model.contextWindow > 0 ? { contextWindow: model.contextWindow } : {},
+      supportsImages: model.supportsImages,
+    }))
+  }
+
+  /**
+   * 目录到期就后台刷一次；渲染路径不等待网络，失败保持兜底表。
+   * 失败后按 {@link CATALOG_RETRY_MS} 节流，避免每次 listModels 都重打。
+   */
+  private maybeRefreshCatalog(): void {
+    if (!this.catalog.shouldRefresh()) return
+    const now = Date.now()
+    if (now - this.catalogAttemptAt < CATALOG_RETRY_MS) return
+    this.catalogAttemptAt = now
+    void this.catalog.refresh().catch(() => {})
+  }
+
+  async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
+    this.maybeRefreshCatalog()
+    return this.models().map((model) => ({
+      provider: QWENWORK.id,
+      id: model.id,
+      name: model.name,
+      inputModalities: model.supportsImages === true ? ['text', 'image'] : ['text'],
+    }))
+  }
+
+  async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    const entry = this.models().find((row) => row.id === model)
+    const resolved: LlmResolvedModelInfo = {
+      provider,
+      id: model,
+      name: entry?.name ?? model,
+      inputModalities: entry?.supportsImages === true ? ['text', 'image'] : ['text'],
+    }
+    if (entry?.contextWindow !== undefined) resolved.context = { contextWindow: entry.contextWindow }
+    return resolved
+  }
+
+  async prepareCall(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<{ model: LlmResolvedModelInfo; stream: (options: GenerateOptions) => AsyncIterable<StreamChunk> }> {
+    return {
+      model: await this.resolveModel(provider, model, signal),
+      stream: (options: GenerateOptions) => this.stream(options),
+    }
+  }
+
+  async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const credential = await this.options.resolveCredential(options.model)
+    if (credential === undefined || !isQwenworkCredentialUsable(credential)) {
+      throw new LlmError('千问办公：没有可用的登录凭据，请重新设备码登录', 'MISSING_CREDENTIAL')
+    }
+    const entry = this.models().find((row) => row.id === options.model)
+    const protocol = this.protocolFor(credential)
+
+    // system 是客户端原文，原样放进数组，不加工、不加标签。
+    const system = typeof options.system === 'string' && options.system.length > 0
+      ? [options.system]
+      : []
+
+    let nextIndex = 0
+    let textIndex: number | undefined
+    let reasoningIndex: number | undefined
+    let text = ''
+    let reasoning = ''
+    let finishReason: string | null = null
+
+    try {
+      for await (const event of protocol.stream({
+        messages: options.messages as unknown as unknown[],
+        modelKey: options.model,
+        system,
+        sessionId: options.sessionId,
+        maxOutputTokens: options.maxTokens,
+        isVl: entry?.supportsImages === true,
+        signal: options.signal,
+      })) {
+        if (event.type === 'text-delta') {
+          if (textIndex === undefined) {
+            textIndex = nextIndex++
+            yield { type: 'block-start', index: textIndex, blockType: 'text' }
+          }
+          text += event.text
+          yield { type: 'text-delta', index: textIndex, text: event.text }
+        } else if (event.type === 'reasoning-delta') {
+          if (reasoningIndex === undefined) {
+            reasoningIndex = nextIndex++
+            yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
+          }
+          reasoning += event.text
+          yield { type: 'reasoning-delta', index: reasoningIndex, text: event.text }
+        } else if (event.type === 'usage') {
+          yield { type: 'usage', usage: event.usage }
+        } else if (event.type === 'finish') {
+          // 协议层每次都会补一个 reason:null；只记上游真正给出的那个。
+          if (finishReason === null && event.reason !== null) finishReason = event.reason
+        }
+      }
+    } catch (error) {
+      if (error instanceof LlmError) throw error
+      throw new LlmError(
+        `千问办公：${error instanceof Error ? error.message : String(error)}`,
+        'UPSTREAM',
+        { cause: error instanceof Error ? error : undefined },
+      )
+    }
+
+    // 按块出现顺序闭合；index 是 dsh 组装块的唯一依据。
+    const blocks: { index: number; block: { type: 'text' | 'reasoning'; text: string } }[] = []
+    if (textIndex !== undefined) blocks.push({ index: textIndex, block: { type: 'text', text } })
+    if (reasoningIndex !== undefined) blocks.push({ index: reasoningIndex, block: { type: 'reasoning', text: reasoning } })
+    blocks.sort((a, b) => a.index - b.index)
+    for (const item of blocks) yield { type: 'block-end', index: item.index, block: item.block }
+
+    // 上游 finish_reason 是 OpenAI 口径：只有 length 有契约对应项，其余按 stop。
+    yield {
+      type: 'finish',
+      reason: finishReason === 'length' ? { kind: 'max-tokens' } : { kind: 'stop' },
+    }
+  }
+
+  /** 每个账号一个协议实例：目录共享 TTL，签名凭据按选中账号取。 */
+  private protocolFor(credential: QwenworkCredential): QwenworkProtocolAdapter {
+    return new QwenworkProtocolAdapter({
+      credential,
+      machineId: credential.machineId,
+      cosyVersion: this.options.cosyVersion,
+      fetchImpl: this.fetchImpl,
+      catalog: this.catalog,
+      ...this.options.endpoint === undefined ? {} : { endpoint: this.options.endpoint },
+    })
+  }
+}
+
+export function registerQwenworkLlm(ctx: Context, options: QwenworkLlmOptions): QwenworkLlmAdapter {
+  const adapter = new QwenworkLlmAdapter(options)
+  const llm = ctx.llm as Parameters<typeof registerAdapterIdempotent>[0]
+  registerAdapterIdempotent(llm, [QWENWORK.id], adapter)
+  return adapter
+}

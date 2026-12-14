@@ -665,7 +665,9 @@ export function Channels() {
     }
     const apiKey = current.apiKey.trim()
     if (mode === 'key' && apiKey.length === 0) {
-      setCredentialAdd({ ...current, error: t('channels.credential.keyRequired') })
+      setCredentialAdd({ ...current, error: current.channel.id === 'doubao'
+        ? t('channels.credential.keyRequiredDoubao')
+        : t('channels.credential.keyRequired') })
       return
     }
     setCredentialAdd({ ...current, busy: true, error: undefined })
@@ -2248,7 +2250,9 @@ export function Channels() {
           <div className="space-y-3 text-sm">
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground" htmlFor="channel-credential-key">
-                {t('channels.credential.keyLabel')}
+                {credentialAdd?.channel.id === 'doubao'
+                  ? t('channels.credential.keyLabelDoubao')
+                  : t('channels.credential.keyLabel')}
               </label>
               <Input
                 id="channel-credential-key"
@@ -2257,7 +2261,9 @@ export function Channels() {
                 spellCheck={false}
                 disabled={credentialAdd?.busy === true}
                 value={credentialAdd?.apiKey ?? ''}
-                placeholder={t('channels.credential.keyPlaceholder')}
+                placeholder={credentialAdd?.channel.id === 'doubao'
+                  ? t('channels.credential.keyPlaceholderDoubao')
+                  : t('channels.credential.keyPlaceholder')}
                 onChange={event => setCredentialAdd(current => current === null
                   ? null
                   : { ...current, apiKey: event.target.value, error: undefined })}
@@ -2306,7 +2312,9 @@ export function Channels() {
               onClick={() => void submitCredentialAdd('key')}
             >
               {credentialAdd?.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {t('channels.credential.addKey')}
+              {credentialAdd?.channel.id === 'doubao'
+                ? t('channels.credential.addKeyDoubao')
+                : t('channels.credential.addKey')}
             </Button>
           </DialogFooter>
         </DialogContent>
