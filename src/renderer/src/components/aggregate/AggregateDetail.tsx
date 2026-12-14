@@ -1564,7 +1564,11 @@ function ModelsCard(props: {
     setSyncing(false)
     if (!result.success) {
       // 网络层失败（如连接被拒）出对应人话一句话；其余原因照旧走 reasonText。
-      const description = networkErrorText(result.errorKind, t) ?? reasonText(result.reason)
+      const base = networkErrorText(result.errorKind, t) ?? reasonText(result.reason)
+      // 端点拒绝（401/403 等，无 errorKind）时 detail 带上游正文（已脱敏）：不拼进去
+      // 用户只会看到笼统的「所有已存 Key 都被端点拒绝」，不知道端点到底说了什么。
+      const description =
+        result.errorKind === undefined && result.detail ? `${base}：${result.detail}` : base
       toast({ title: t('common.error'), description, variant: 'destructive' })
       return
     }

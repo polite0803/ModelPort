@@ -899,6 +899,7 @@ class AggregateProviderManager {
     const candidates: (Account | undefined)[] = entry.authKind === 'apiKey' ? accounts : [undefined]
 
     let lastFailure: AggregateModelTestResult | null = null
+    let lastFailureUrl: string | undefined
 
     for (const account of candidates) {
       const startedAt = Date.now()
@@ -940,6 +941,7 @@ class AggregateProviderManager {
           detail: `HTTP ${response.status}${errorMessageOf(response.data)}`,
           latencyMs,
         }
+        lastFailureUrl = url
         if (response.status === 401 || response.status === 403 || response.status === 429) continue
         return lastFailure
       } catch (error) {
@@ -962,6 +964,13 @@ class AggregateProviderManager {
       }
     }
 
+    if (lastFailure?.reason === 'invalid_api_key') {
+      storeManager.addLog(
+        'warn',
+        `聚合上游模型测试被端点拒绝 ${entry.id} ${lastFailureUrl ?? ''}：${lastFailure.detail ?? ''}`,
+        { data: { entryId: entry.id, url: lastFailureUrl, reason: lastFailure.reason } },
+      )
+    }
     return lastFailure ?? { success: false, reason: 'network_error' }
   }
 
@@ -1305,6 +1314,7 @@ class AggregateProviderManager {
 
     const reader: ModelsFetchReader = entry.modelsReader ?? (entry.id === 'kilo' ? 'openai-free-list' : 'auto')
     let lastFailure: AggregateOperationResult | null = null
+    let lastFailureUrl: string | undefined
 
     for (const account of candidates) {
       // 地址按这把 Key 的凭据展开：路径里带账号的上游，换 Key 就是换账号。
@@ -1341,11 +1351,17 @@ class AggregateProviderManager {
             return { ok: false, result: { success: false, reason: 'no_model_list' } }
           }
           // 401/403 是这把 Key 的问题，换下一把；其余状态码同样换，最后的失败拼上尝试次数。
+          // 带上游正文（先脱敏再拼：401 正文可能反射请求里的 Key）——否则用户只看到
+          // 「所有已存 Key 都被端点拒绝」而不知道端点到底说了什么（如天翼网关的
+          // `api_key_not_found`「ApiKey不正确，请使用正确的ApiKey」）。与 testModel 同一套。
           lastFailure = {
             success: false,
             reason: response.status === 401 || response.status === 403 ? 'invalid_api_key' : 'http_status',
-            detail: `HTTP ${response.status}`,
+            detail: redactSecrets(`HTTP ${response.status}${errorMessageOf(response.data)}`, [
+              account?.credentials.apiKey,
+            ]),
           }
+          lastFailureUrl = url
           continue
         }
 
@@ -1380,6 +1396,15 @@ class AggregateProviderManager {
         ...lastFailure,
         detail: `${lastFailure.detail ?? ''} (${candidates.length} keys tried)`.trim(),
       }
+    }
+    // 端点拒绝（401/403/其它 4xx/5xx）此前只进 UI、不落盘：事后无从查「当时到底被端点
+    // 拒绝了什么、拒绝理由是什么」。与网络错误同一条理由，这里补一条 app 日志（正文已脱敏）。
+    if (lastFailure && (lastFailure.reason === 'invalid_api_key' || lastFailure.reason === 'http_status')) {
+      storeManager.addLog(
+        'warn',
+        `聚合上游模型清单探测被端点拒绝 ${entry.id} ${lastFailureUrl ?? ''}：${lastFailure.detail ?? ''}`,
+        { data: { entryId: entry.id, url: lastFailureUrl, reason: lastFailure.reason } },
+      )
     }
     return { ok: false, result: lastFailure ?? { success: false, reason: 'network_error' } }
   }
