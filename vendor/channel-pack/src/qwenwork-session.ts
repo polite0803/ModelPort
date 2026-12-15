@@ -43,6 +43,20 @@ export interface QwenworkInferBodyParams {
   isVl?: boolean
   isReasoning?: boolean
   imageUrls?: string[]
+  /** 官方 Qoder SDK 只有收到这些值才写入 `parameters`；不能无条件塞思考/上下文字段。 */
+  reasoningEffort?: string
+  contextWindow?: number
+  customContext?: unknown
+  sourceSessionId?: string
+  patches?: Record<string, unknown>
+  business?: Record<string, unknown>
+  /** 目录里的原始展示名；缺省用 modelKey，与官方 `display_name ?? key` 一致。 */
+  displayName?: string
+  /** 目录里的 source；默认 `system`。 */
+  source?: string
+  /** 目录里的 format；默认 `openai`。 */
+  format?: string
+  customModel?: unknown
 }
 
 /** 一个账号一个签名器；无内部可变状态（除生成的随机 id），并发安全。 */
@@ -67,24 +81,51 @@ export class QwenworkSignerSession {
     return { url, headers, body: '' }
   }
 
-  /** 构造推理请求 JSON（messages 必须在顶层）。 */
+  /**
+   * 构造推理请求 JSON（messages 必须在顶层）。
+   *
+   * 形状以官方 `@qoder-ai/qoder-agent-sdk` 的 `Z4e()`/`wdl()`/`ydl()` 为准：
+   * - `parameters` 按真实能力填充：输出上限沿用官方 32k 兜底，思考档位与上下文
+   *   窗口只有明确给出时才写。旧实现无条件塞 `enable_thinking:true` +
+   *   `context_length:1_000_000`，与官方 SDK 的稀疏构造不一致，是上游 400 的可疑来源；
+   * - `chat_context.extra.modelConfig` 只有 `{key,is_reasoning}`；`source` 属于
+   *   `model_config`，放错层级同样不是官方形状；
+   * - `business` / `custom_model` / `custom_context` / `patches` 都是可选字段，
+   *   没有值就不发，避免伪造官方客户端特有的业务字段。
+   */
   buildInferBody(params: QwenworkInferBodyParams): string {
     const modelKey = params.modelKey ?? 'pro'
     const requestId = params.requestId ?? randomUUID()
+    const text = lastUserText(params.messages)
+    const isReasoning = params.isReasoning === true
+
+    const parameters: Record<string, unknown> = {}
+    if (params.maxOutputTokens !== undefined) parameters.max_tokens = params.maxOutputTokens
+    else parameters.max_tokens = QWENWORK_MAX_OUTPUT_TOKENS
+    if (params.reasoningEffort !== undefined) {
+      parameters.reasoning_effort = params.reasoningEffort
+      parameters.enable_thinking = params.reasoningEffort !== 'none'
+    }
+    if (params.contextWindow !== undefined) parameters.context_length = params.contextWindow
+
+    const customModel = params.customModel ?? null
+
     return JSON.stringify({
       request_id: requestId,
       request_set_id: requestId,
       chat_record_id: requestId,
+      ...params.customContext === undefined ? {} : { custom_context: params.customContext },
       session_id: params.sessionId ?? `sess-${Date.now().toString(36)}`,
+      ...params.sourceSessionId === undefined ? {} : { source_session_id: params.sourceSessionId },
       stream: true,
       chat_task: 'FREE_INPUT',
       chat_context: {
-        text: lastUserText(params.messages),
+        text,
         features: [],
         extra: {
           context: [],
-          modelConfig: { key: modelKey, source: 'system', is_reasoning: params.isReasoning === true },
-          originalContent: lastUserText(params.messages),
+          modelConfig: { key: modelKey, is_reasoning: isReasoning },
+          originalContent: text,
         },
         chatPrompt: '',
         imageUrls: params.imageUrls !== undefined && params.imageUrls.length > 0 ? params.imageUrls : null,
@@ -99,25 +140,25 @@ export class QwenworkSignerSession {
       aliyun_user_type: '',
       model_config: {
         key: modelKey,
-        display_name: modelKey,
+        display_name: params.displayName ?? modelKey,
         model: '',
-        format: 'openai',
+        format: params.format ?? 'openai',
         is_vl: params.isVl === true,
-        is_reasoning: params.isReasoning === true,
+        is_reasoning: isReasoning,
         api_key: '',
         url: '',
-        source: 'system',
+        source: params.source ?? 'system',
         max_input_tokens: params.maxInputTokens ?? QWENWORK_MAX_INPUT_TOKENS,
       },
+      custom_model: customModel,
       system: params.system ?? [],
       messages: params.messages,
       tools: params.tools ?? [],
-      parameters: {
-        enable_thinking: true,
-        max_tokens: params.maxOutputTokens ?? QWENWORK_MAX_OUTPUT_TOKENS,
-        context_length: params.maxInputTokens ?? QWENWORK_MAX_INPUT_TOKENS,
-      },
-      business: { product: 'qoder_work', type: 'agent', stage: 'init' },
+      parameters,
+      ...params.patches === undefined || Object.keys(params.patches).length === 0
+        ? {}
+        : { patches: params.patches },
+      ...params.business === undefined ? {} : { business: params.business },
     })
   }
 

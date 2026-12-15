@@ -169,3 +169,57 @@ test('funded accounts win over demoted ones regardless of manual order', async t
   const again = await pool.getAvailableAccount(PROVIDER, '')
   assert.equal(again?.entry.id, 'acct-funded-1')
 })
+
+// ── 轮询：多把 Key 必须轮流服务，不能再永久压在「当前服务账号」上 ──────────
+
+const ROUND_ROBIN_PROVIDER = 'round-robin-test'
+
+test('healthy accounts rotate across consecutive picks, per model', async t => {
+  const { AccountPool } = await loadPoolBundle(t)
+  const logs = []
+  const pool = new AccountPool(makeCtx(logs))
+  for (const id of ['key-a', 'key-b', 'key-c']) {
+    await pool.addAccount({ ...entry(id, 0), provider: ROUND_ROBIN_PROVIDER })
+  }
+
+  const picks = []
+  for (let index = 0; index < 5; index += 1) {
+    picks.push((await pool.getAvailableAccount(ROUND_ROBIN_PROVIDER, 'model-1'))?.entry.id)
+  }
+  assert.deepEqual(picks, ['key-a', 'key-b', 'key-c', 'key-a', 'key-b'],
+    '同一 provider + 模型必须轮转，单把 Key 限速不能拖死整池')
+
+  // 另一个模型的游标独立：首把仍是手动顺序第一个。
+  const other = await pool.getAvailableAccount(ROUND_ROBIN_PROVIDER, 'model-2')
+  assert.equal(other?.entry.id, 'key-a')
+})
+
+test('excluded accounts are skipped without changing the rotation order', async t => {
+  const { AccountPool } = await loadPoolBundle(t)
+  const pool = new AccountPool(makeCtx([]))
+  for (const id of ['key-a', 'key-b', 'key-c']) {
+    await pool.addAccount({ ...entry(id, 0), provider: ROUND_ROBIN_PROVIDER })
+  }
+  assert.equal(
+    (await pool.getAvailableAccount(ROUND_ROBIN_PROVIDER, 'model-1', new Set(['key-b'])))?.entry.id,
+    'key-a',
+  )
+  assert.equal((await pool.getAvailableAccount(ROUND_ROBIN_PROVIDER, 'model-1'))?.entry.id, 'key-b')
+  assert.equal((await pool.getAvailableAccount(ROUND_ROBIN_PROVIDER, 'model-1'))?.entry.id, 'key-c')
+  assert.equal((await pool.getAvailableAccount(ROUND_ROBIN_PROVIDER, 'model-1'))?.entry.id, 'key-a')
+})
+
+test('rate-limited account is filtered out and the remaining accounts keep rotating', async t => {
+  const { AccountPool } = await loadPoolBundle(t)
+  const pool = new AccountPool(makeCtx([]))
+  for (const id of ['key-a', 'key-b', 'key-c']) {
+    await pool.addAccount({ ...entry(id, 0), provider: ROUND_ROBIN_PROVIDER })
+  }
+  await pool.updateModelRateLimit('key-a', 'model-1', Date.now() + 60_000)
+  const picks = []
+  for (let index = 0; index < 3; index += 1) {
+    picks.push((await pool.getAvailableAccount(ROUND_ROBIN_PROVIDER, 'model-1'))?.entry.id)
+  }
+  assert.deepEqual(picks, ['key-b', 'key-c', 'key-b'],
+    '被限流的账号退出轮转，剩余账号继续轮换，而不是整模型断流')
+})

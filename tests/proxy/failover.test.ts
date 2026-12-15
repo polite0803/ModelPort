@@ -65,6 +65,8 @@ import {
   isToolCallOrderingError,
   isUpstreamCatalogMissError,
   parseRetryAfterSeconds,
+  permanentRefusalCooldownMs,
+  QUOTA_WINDOW_COOLDOWN_MS,
   probeSseHead,
   shouldTryNextAutoCandidate,
 } from '../../src/main/proxy/failover.ts'
@@ -1392,4 +1394,12 @@ test('恢复轮最多一次，且等待用剩余墙钟（不提高总预算）',
     'the budget comes from the decision, with the shipped 90s as the fallback')
   assert.match(forwarderSource, /elapsedMs: Date\.now\(\) - budgetStart,\s*\r?\n\s*budgetMs,/,
     'the recovery wait is bounded by the same wall budget, never beyond it')
+})
+
+// ── 2026-12-15 现网 qwenwork 中文限速文案：必须能换家 + 走额度窗冷却 ─────────
+test('中文额度窗文案被认作可恢复失败，但裸 429 仍不算额度耗尽', () => {
+  const message = '今日文本额度已用完，当前处于限速模式：每 5 分钟可请求 1 次，请于 21:27:06 后重试。'
+  assert.equal(isRecoverableChannelFailure(message), true)
+  assert.equal(permanentRefusalCooldownMs({ status: 429, message }), QUOTA_WINDOW_COOLDOWN_MS)
+  assert.equal(permanentRefusalCooldownMs({ status: 429, message: 'rate limit exceeded' }), undefined)
 })

@@ -14,6 +14,7 @@ import type { QwenworkFallbackModel } from './qwenwork-product.js'
 import { QwenworkCatalogStore, type QwenworkRemoteModel } from './qwenwork-catalog.js'
 import { QwenworkSignerSession, type QwenworkInferBodyParams } from './qwenwork-session.js'
 import { QwenworkSseParser, qwenworkParseFrame, qwenworkParseUsage, type QwenworkUsage } from './qwenwork-sse.js'
+import { retryAfterMsFromResponse } from './retry-after.js'
 
 /** 本文件产出的流片段；与 dsh-llm 的 StreamChunk 子集兼容，接线时按主会话口径映射。 */
 export type QwenworkStreamEvent =
@@ -42,12 +43,18 @@ export interface QwenworkAdapterOptions {
  *
  * 这两项只用于向上层传话，不改变错误文案；上层负责组装真正的 `LlmError`。
  */
-type QwenworkProtocolError = Error & { code?: string; status?: number }
+type QwenworkProtocolError = Error & { code?: string; status?: number; retryAfterMs?: number }
 
-function protocolError(message: string, code?: string, status?: number): QwenworkProtocolError {
+function protocolError(
+  message: string,
+  code?: string,
+  status?: number,
+  retryAfterMs?: number,
+): QwenworkProtocolError {
   const error = new Error(message) as QwenworkProtocolError
   if (code !== undefined) error.code = code
   if (status !== undefined) error.status = status
+  if (retryAfterMs !== undefined) error.retryAfterMs = retryAfterMs
   return error
 }
 
@@ -100,10 +107,12 @@ export class QwenworkProtocolAdapter {
     })
     if (!response.ok) {
       const text = await response.text().catch(() => '')
+      const retryAfterMs = retryAfterMsFromResponse(response.headers)
       throw protocolError(
         `qwenwork: 推理请求失败（HTTP ${response.status}）：${text.slice(0, 300)}`,
         'UPSTREAM',
         response.status,
+        retryAfterMs,
       )
     }
     if (response.body === null) {

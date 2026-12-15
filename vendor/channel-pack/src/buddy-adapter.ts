@@ -17,7 +17,7 @@ import {
   LlmAdapter, LlmError,
   ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
-import { AccountPool, providerCatalogVisible } from './account-pool.js'
+import { AccountPool, allAccountsRateLimitedForModel, providerCatalogVisible } from './account-pool.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { settingsNamespaceFor } from './settings-compat.js'
 import {
@@ -1944,7 +1944,20 @@ export class BuddyAdapter extends LlmAdapter {
             this.product.id, contentRejectionStatus || 403, contentRejectionBody, 'rotated',
           )
         }
-        throw new LlmError(`${this.product.id}: 模型 ${options.model} 所有账号均受限，请稍后再试`, 'QUOTA_EXCEEDED')
+        const limited = allAccountsRateLimitedForModel(
+          this.options.accountPool.listAccountsByProvider(this.product.id).filter(a => a.enabled),
+          options.model,
+        )
+        throw new LlmError(
+          `${this.product.id}: 模型 ${options.model} 所有账号均受限，请稍后再试`,
+          'QUOTA_EXCEEDED',
+          {
+            status: 429,
+            ...(limited !== undefined && limited.resetAtMs > Date.now()
+              ? { providerRetryAfterMs: limited.resetAtMs - Date.now() }
+              : {}),
+          },
+        )
       }
       throw new LlmError(`${this.product.id}: ${errorDetail(errorText)}`, httpErrorCode(response.status, errorText), { status: response.status })
     }

@@ -58,14 +58,20 @@ after(() => {
   harness.dispose()
 })
 
-test('亲和命中时优先于策略：同一会话的请求落在同一个账号', () => {
-  const picked = loadBalancer.selectAccount('Aff-A', 'round-robin', undefined, undefined, ACCOUNT_2.id)
-  assert.equal(picked?.account.id, ACCOUNT_2.id)
-  // 连续三次都该是同一个：策略索引照常推进，但亲和挡在前面。
-  for (let index = 0; index < 3; index += 1) {
-    const again = loadBalancer.selectAccount('Aff-A', 'round-robin', undefined, undefined, ACCOUNT_2.id)
-    assert.equal(again?.account.id, ACCOUNT_2.id)
+test('亲和在单账号车道优先于策略，多 Key 车道不让会话压死一把 Key', () => {
+  // 单账号：缓存域跟着账号走，策略稳定返回这唯一一把。
+  const solo = loadBalancer.selectAccount('Aff-A', 'round-robin', undefined, ACCOUNT_1.id, ACCOUNT_1.id)
+  assert.equal(solo?.account.id, ACCOUNT_1.id)
+
+  // 同一家同模型两把 Key：亲和降级为模型级粘性，账号之间继续轮询。
+  // 旧语义把 ACCOUNT_2 硬钉住，实测表现为「一条通道限速后整池断流」。
+  const seen = new Set<string>()
+  for (let index = 0; index < 4; index += 1) {
+    const picked = loadBalancer.selectAccount('Aff-A', 'round-robin', undefined, undefined, ACCOUNT_2.id)
+    assert.ok(picked)
+    seen.add(picked.account.id)
   }
+  assert.deepEqual([...seen].sort(), [ACCOUNT_1.id, ACCOUNT_2.id])
 })
 
 test('用户静态点名仍然最高：点名与亲和冲突时听点名的', () => {

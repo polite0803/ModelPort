@@ -99,7 +99,7 @@ import {
   type AggregateQuotaExhaustionRecord,
 } from '../../shared/aggregateQuotaExhaustion.ts'
 import { aggregateBanditStats, banditKeyOf, type BanditStats } from './autoBandit.ts'
-import { dispatchLedger, dispatchKeyOf } from './dispatchLedger.ts'
+import { accountDispatchKeyOf, dispatchLedger, dispatchKeyOf } from './dispatchLedger.ts'
 import { aggregateContextWindow } from './modelCapabilities.ts'
 import { aggregateThirdPartyHint } from '../../shared/aggregateCapabilities.ts'
 import { costBucketOf, type CostBucket } from '../../shared/channels.ts'
@@ -548,10 +548,11 @@ function promoteSticky<
     candidate.providerId === sticky.providerId && candidate.displayName === sticky.displayName
   )
   if (matches.length === 0) return [...ranked]
-  const exact = matches.filter(candidate => candidate.accountId === sticky.accountId)
-  const sameModel = matches.filter(candidate => candidate.accountId !== sticky.accountId)
+  // 粘性只钉模型，不再精确钉账号：同一家同模型挂多把 Key 时，精确账号优先会
+  // 让这一会话永久压在同一条通道上直到它限速。整组一起前移，组内次序仍由
+  // 打分/派发数决定。
   const others = ranked.filter(candidate => !matches.includes(candidate))
-  return [...exact, ...sameModel, ...others]
+  return [...matches, ...others]
 }
 
 /**
@@ -1409,7 +1410,9 @@ class AutoRouter {
             ...(costSignal.weight === undefined ? {} : { weight: costSignal.weight }),
             ...(quotaHeadroom === undefined ? {} : { quotaHeadroom }),
             ...(live === undefined ? {} : { live }),
-            dispatchCount: dispatches.counts.get(dispatchKeyOf(provider.id, model.actualModelId)) ?? 0,
+            // 只读账号级账本：模型级计数是所有 Key 共用的「总债」，拿它给
+            // 没派过的 Key 兜底会让冷 Key 一出生就欠债，多 Key 照样轮不起来。
+            dispatchCount: dispatches.counts.get(accountDispatchKeyOf(provider.id, model.actualModelId, account.id)) ?? 0,
           }
           if (block === undefined) {
             rankInputs.push(candidate)
@@ -1420,6 +1423,7 @@ class AutoRouter {
             blockedByKey.set(rowKey, preferBlock(blockedByKey.get(rowKey), block))
           }
           candidatesByKey.set(key, {
+            ...candidate,
             account,
             provider,
             displayName: model.displayName,

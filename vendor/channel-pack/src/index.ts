@@ -1323,6 +1323,7 @@ export function apply(ctx: Context, config: {
     fetchImpl: fetchFor(QWENWORK.id),
     credentialRef: credentialRef('QWENWORK_CREDENTIAL'),
     cosyVersion: qwenworkCosyVersion,
+    accountPool: pool,
     resolveCredential: async (modelId?: string) => {
       const available = await pool.getAvailableAccount(QWENWORK.id, modelId ?? '')
       if (available !== undefined) {
@@ -1332,6 +1333,18 @@ export function apply(ctx: Context, config: {
       throwIfPoolExhausted(QWENWORK, modelId)
       const resolved = await ctx.credentials.resolve(credentialRef('QWENWORK_CREDENTIAL'))
       return resolved === undefined ? undefined : parseQwenworkCredential(resolved.value)
+    },
+    currentAccountId: async (modelId, credential) => {
+      return await pool.findAccountIdByIdentityField(QWENWORK.id, 'token', credential.token)
+    },
+    nextAccount: async (modelId, tried) => {
+      const next = await pool.getAvailableAccount(QWENWORK.id, modelId, tried)
+      if (next === undefined) return undefined
+      reportLedgerAccount(QWENWORK.id, next.entry.id)
+      return {
+        accountId: next.entry.id,
+        credential: next.credential as unknown as import('./qwenwork.js').QwenworkCredential,
+      }
     },
     refresh: async (accountId?: string) => {
       const ref = credentialRef(accountId === undefined
@@ -1697,11 +1710,23 @@ export function apply(ctx: Context, config: {
         // 如实报可恢复的冷却（文案里带宿主的「账号池中的账号当前均不可用」判据），
         // 交给宿主的换家与恢复轮，而不是让用户去重新登录。
         if (pool.listAccountsByProvider(product.id).some(a => a.enabled)) {
+          const limited = modelId === undefined || modelId.length === 0
+            ? undefined
+            : allAccountsRateLimitedForModel(
+                pool.listAccountsByProvider(product.id).filter(a => a.enabled),
+                modelId,
+              )
           throw new LlmError(
             `${product.displayName}：账号池中的账号当前均不可用`
             + `（全部启用账号在 ${modelId ?? '该模型'} 上处于限流或安全策略拦截冷却中，`
             + '无需重新登录；到期自动恢复，可在 Channel Pack 渠道页查看或重置）。',
             'QUOTA_EXCEEDED',
+            {
+              status: 429,
+              ...(limited !== undefined && limited.resetAtMs > Date.now()
+                ? { providerRetryAfterMs: limited.resetAtMs - Date.now() }
+                : {}),
+            },
           )
         }
         // 池里一个账号都没有（未迁移的老数据）：才是单凭据路径。

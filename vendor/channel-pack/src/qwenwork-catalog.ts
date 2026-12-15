@@ -13,6 +13,11 @@ export interface QwenworkRemoteModel extends QwenworkFallbackModel {
   description?: string
   upstreamDisabled?: boolean
   isDefault?: boolean
+  /** 目录原文里的可选字段，构造 `model_config` 时必须沿用官方口径。 */
+  source?: string
+  format?: string
+  isReasoning?: boolean
+  serverScene?: string
 }
 
 /** 上游 scene 优先顺序：实测 qwork 是唯一有内容的场景。 */
@@ -53,6 +58,10 @@ function toCatalogEntry(item: unknown): QwenworkRemoteModel | null {
     ...nonEmpty(raw.description) === undefined ? {} : { description: raw.description as string },
     ...raw.enable === false ? { upstreamDisabled: true } : {},
     ...raw.is_default === true ? { isDefault: true } : {},
+    ...nonEmpty(raw.source) === undefined ? {} : { source: raw.source as string },
+    ...nonEmpty(raw.format) === undefined ? {} : { format: raw.format as string },
+    ...raw.is_reasoning === true ? { isReasoning: true } : {},
+    ...nonEmpty(raw.server_scene) === undefined ? {} : { serverScene: raw.server_scene as string },
   }
 }
 

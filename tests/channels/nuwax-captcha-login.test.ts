@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import vm from 'node:vm'
 
 const ROOT = process.cwd()
 const VENDOR_SRC = join(ROOT, 'vendor', 'channel-pack', 'src')
@@ -88,11 +89,16 @@ test('captcha-config 只返回 sceneId/prefix，上游未启用验证码时 enab
   }
 })
 
-test('页面加载阿里云验证码 SDK，并把 token 作为 captchaVerifyParam 发送', () => {
+test('页面加载阿里云验证码 SDK，并用官方 captchaVerifyCallback 把参数发给 sms/send', () => {
   const html = readFileSync(join(VENDOR_SRC, 'nuwax-login-page.ts'), 'utf8')
   assert.match(html, /o\.alicdn\.com\/captcha-frontend\/aliyunCaptcha\/AliyunCaptcha\.js/)
   assert.match(html, /initAliyunCaptcha/)
-  assert.match(html, /captchaVerifyParam:captchaToken/)
+  // 官方当前接入方式：captchaVerifyCallback(param, cb) + onBizResultCallback
+  assert.match(html, /captchaVerifyCallback:function\(param, cb\)/)
+  assert.match(html, /onBizResultCallback:function\(ok\)/)
+  // param 直接作为 captchaVerifyParam 发到本地 sms/send，不再依赖已不回调的 success(token)
+  assert.match(html, /captchaVerifyParam:paramStr/)
+  assert.doesNotMatch(html, /captchaVerifyParam:captchaToken/, '源码不应再残留旧 token 变量')
   assert.match(html, /SceneId:captchaCfg\.sceneId/)
   assert.match(html, /prefix:captchaCfg\.prefix/)
 })
@@ -125,4 +131,45 @@ test('上游未启用验证码时端点返回 enabled:false，页面仍可尝试
   } finally {
     await flow.close()
   }
+})
+
+/** 从渲染函数实际产出的 HTML 里取内联脚本（不含外部 SDK <script src>）。 */
+function inlineScriptOf(html: string): string {
+  const match = /<script>([\s\S]*?)<\/script>/.exec(html)
+  assert.ok(match, '页面必须有一段内联脚本')
+  return match[1]!
+}
+
+test('页面内联脚本可以被 JS 解析（模板字符串不得吃掉正则反斜杠）', async () => {
+  const { startNuwaxLoginFlow, NUWAX_LOGIN_PAGE_PATHS } = await loadLoginPage()
+  const fetcher: typeof fetch = async (url) =>
+    jsonResponse({ code: '0000', success: true, data: { openCaptcha: 0, captchaSceneId: '', captchaPrefix: '' } })
+  const flow = await startNuwaxLoginFlow({ apiBase: 'https://stub.example', fetcher })
+  try {
+    const url = new URL(flow.loginUrl)
+    url.pathname = NUWAX_LOGIN_PAGE_PATHS.login!
+    const html = await (await fetch(url)).text()
+    const script = inlineScriptOf(html)
+    // 真实解析：语法错误会在这里抛出（旧版 /[s-()]/ 曾让整段脚本不执行）。
+    new vm.Script(script)
+    assert.ok(script.includes("[\\s\\-()]"), 'normalizePhone 的正则必须保留反斜杠')
+    assert.ok(script.includes('^1\\d{10}$'), '手机号校验正则必须保留反斜杠')
+  } finally {
+    await flow.close()
+  }
+})
+
+test('验证码走无痕验证入口，F001 的 fail 不是终态，不把用户卡在「验证中」', () => {
+  const html = readFileSync(join(VENDOR_SRC, 'nuwax-login-page.ts'), 'utf8')
+  // TRACELESS 场景必须调 startTracelessVerification()（show() 不会产生任何 UI/回调）
+  assert.match(html, /startTracelessVerification/)
+  // 首轮无痕验证失败走 captchaVerifyCallback 的 captchaResult:false 分支，SDK 弹滑块
+  assert.match(html, /captchaResult:false,bizResult:false/)
+  assert.match(html, /请拖动滑块到最右边完成验证/)
+  // getInstance 每次回调都要更新实例（SDK 重建二次挑战时会再次回调）
+  assert.match(html, /captchaInstance=inst/)
+  // 非验证码类业务错误应直接展示，而不是反复弹滑块
+  assert.match(html, /function isCaptchaError\(message\)/)
+  // 同一轮成功发码后不再重复发：回调返回的 bizResult 由 tokenSent 判定
+  assert.match(html, /pending\.tokenSent=true/)
 })

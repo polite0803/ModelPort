@@ -281,7 +281,8 @@ export function renderNuwaxLoginPage(): string {
   var phoneEl=document.getElementById('phone'), codeEl=document.getElementById('code');
   var sendEl=document.getElementById('send'), submitEl=document.getElementById('submit');
   var msgEl=document.getElementById('msg');
-  var captchaToken='', captchaError='', captchaCfg=null, captchaInstance=null, captchaReady=false;
+  var captchaCfg=null, captchaInstance=null, captchaReady=false;
+  var captchaPending=null;
   function say(text,ok){ msgEl.textContent=text||''; msgEl.className='msg'+(ok?' ok':''); }
   async function post(path,body){
     var res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -292,10 +293,10 @@ export function renderNuwaxLoginPage(): string {
   // 官方把区号与号码分开，发码用纯手机号。用户手动粘进来的 +86 必须剥掉，
   // 否则上游按「手机号格式」校验会拒（官方表单也不接受 +86 前缀）。
   function normalizePhone(raw){
-    var s=String(raw||'').replace(/[\s\-()]/g,'');
+    var s=String(raw||'').replace(/[\\s\\-()]/g,'');
     if(s.indexOf('+86')===0) s=s.slice(3);
     else if(s.indexOf('86')===0 && s.length===13) s=s.slice(2);
-    return s.replace(/\D/g,'');
+    return s.replace(/\\D/g,'');
   }
   function waitFor(test,timeoutMs,message){
     return new Promise(function(resolve,reject){
@@ -307,11 +308,24 @@ export function renderNuwaxLoginPage(): string {
       })();
     });
   }
-  // 阿里云验证码：初始化与「一次验证」分开。
-  // - initAliyunCaptcha 只做一次，成功后由 getInstance 交出实例；
-  // - 用户点「发送验证码」时 show() 触发验证，success(token) 交付一次性 token；
-  // - SDK 的失败回调是 onError / fail（不是 error），且每一步都设超时，
-  //   任一环节失败都必须让 Promise 落地，绝不把按钮永久卡在「正在发送…」。
+  // 上游把验证码参数不合格统一报成「校验参数异常」；这类错误才应触发滑块二次挑战。
+  // 其它业务错误（如发送过于频繁）必须直接展示给用户，不能让用户反复拖滑块。
+  function isCaptchaError(message){
+    var text=String(message||'');
+    return text.indexOf('校验参数异常')>=0
+      || text.indexOf('参数校验')>=0
+      || /验证码(已)?(失效|过期|错误)/.test(text)
+      || /invalid captcha/i.test(text)
+      || /captcha.*(invalid|expired)/i.test(text);
+  }
+  // 阿里云验证码：采用官方当前接入方式 captchaVerifyCallback + onBizResultCallback。
+  // - 每次 SDK 验证（首次无痕 / 滑块二次挑战）都会回调 captchaVerifyCallback(param, cb)，
+  //   param 就是要交给上游的 captchaVerifyParam。
+  // - 回调里直接把 param 发给本地 /nuwax/sms/send：上游接受则以
+  //   {captchaResult:true,bizResult:true} 结束并只发一次短信；上游报验证码类错误则以
+  //   {captchaResult:false,bizResult:false} 让 SDK 弹出滑块，拖完后再回调一次带新 param。
+  // - 每次重建实例都会再次回调 getInstance，必须持续更新 captchaInstance。
+  // - 回调、初始化与整体等待都有硬超时，任何失败都要让 Promise 落地并恢复按钮。
   function initCaptchaInstance(){
     return new Promise(function(resolve,reject){
       if(typeof window.initAliyunCaptcha!=='function'){
@@ -323,43 +337,122 @@ export function renderNuwaxLoginPage(): string {
         if(done) return;
         done=true;
         reject(new Error('验证码初始化超时，请检查网络后重试'));
-      }, 20000);
+      },20000);
       function finish(err,inst){
         if(done) return;
-        done=true; clearTimeout(timer);
-        if(err) reject(err); else resolve(inst);
+        if(err){ done=true; clearTimeout(timer); reject(err); return; }
+        done=true; clearTimeout(timer); resolve(inst);
+      }
+      function failPending(message){
+        var pending=captchaPending;
+        if(pending){ pending.reject(new Error(message)); }
       }
       try{
         window.initAliyunCaptcha({
           SceneId:captchaCfg.sceneId, prefix:captchaCfg.prefix,
-          region:'cn', mode:'popup', captchaStyle:'popup',
+          region:'cn', mode:'popup',
           element:'#captcha', button:'#captcha',
-          verifyType:'3.0',
-          success:function(token){ captchaToken=token||''; },
-          fail:function(){ captchaError='验证码验证失败，请重试'; },
-          onError:function(){ captchaError='验证码加载失败，请检查网络后重试'; },
+          slideStyle:{width:360,height:40}, language:'cn',
+          fail:function(){
+            // 无痕首轮 F001 也会走这里，不是终态；真正的失败由 onError/超时兜底。
+          },
+          onError:function(){
+            failPending('验证码加载失败，请检查网络后重试');
+          },
           getInstance:function(inst){
-            if(inst && typeof inst.show!=='function') inst.show=function(){ document.getElementById('captcha').click(); };
-            finish(null,inst);
+            if(inst){ captchaInstance=inst; finish(null,inst); }
+          },
+          captchaVerifyCallback:function(param, cb){
+            var pending=captchaPending;
+            if(!pending){
+              var idle={captchaResult:true,bizResult:false};
+              if(typeof cb==='function'){ cb(idle); return; }
+              return idle;
+            }
+            var paramStr=typeof param==='string'
+              ? param
+              : (param&&typeof param.captchaVerifyParam==='string'
+                ? param.captchaVerifyParam
+                : JSON.stringify(param==null?'':param));
+            pending.attempts= (pending.attempts||0) + 1;
+            if(pending.attempts>4){
+              pending.reject(new Error('验证码校验失败，请重试'));
+              var stopped={captchaResult:true,bizResult:false};
+              if(typeof cb==='function'){ cb(stopped); return; }
+              return stopped;
+            }
+            say('正在验证…',true);
+            var chain=post('${NUWAX_LOGIN_PAGE_PATHS.smsSend}',{phone:pending.phone,captchaVerifyParam:paramStr}).then(function(){
+              pending.tokenSent=true;
+              pending.resolve();
+              return {captchaResult:true,bizResult:true};
+            },function(error){
+              var message=error instanceof Error?error.message:String(error);
+              if(isCaptchaError(message) && pending.attempts<=3){
+                say('请拖动滑块到最右边完成验证',true);
+                return {captchaResult:false,bizResult:false};
+              }
+              pending.reject(new Error(message));
+              return {captchaResult:true,bizResult:false};
+            });
+            if(typeof cb==='function'){
+              chain.then(function(result){ try{ cb(result); }catch(e){} });
+              return;
+            }
+            return chain;
+          },
+          onBizResultCallback:function(ok){
+            var pending=captchaPending;
+            if(!pending) return;
+            if(ok && pending.tokenSent){ pending.resolve(); }
+            else if(!ok && pending.attempts>0 && !pending.tokenSent){
+              // SDK 判定本次业务未通过；交由 captchaVerifyCallback 的失败分支处理。
+            }
           }
         });
       }catch(e){ finish(e instanceof Error?e:new Error(String(e))); }
     });
   }
-  function runCaptcha(){
-    // 一次验证：先触发 SDK，再轮询 success/fail 回调落地的结果；带硬超时。
+  function runCaptcha(phone){
     if(!captchaReady || !captchaInstance){
       return Promise.reject(new Error('验证码组件未就绪，请稍后重试'));
     }
-    captchaToken=''; captchaError='';
-    try{ captchaInstance.show(); }
-    catch(e){ return Promise.reject(e instanceof Error?e:new Error(String(e))); }
-    return waitFor(function(){ return !!captchaToken || !!captchaError; }, 30000,
-      '验证码验证超时，请重试').then(function(){
-        if(captchaError) throw new Error(captchaError);
-        if(!captchaToken) throw new Error('验证码未完成，请重试');
-        return captchaToken;
-      });
+    return new Promise(function(resolve,reject){
+      if(captchaPending){
+        reject(new Error('验证码正在校验，请稍候'));
+        return;
+      }
+      var pending={phone:phone, attempts:0, tokenSent:false};
+      var timer=null;
+      pending.resolve=function(){
+        if(timer) clearTimeout(timer);
+        if(captchaPending===pending) captchaPending=null;
+        resolve();
+      };
+      pending.reject=function(err){
+        if(timer) clearTimeout(timer);
+        if(captchaPending===pending) captchaPending=null;
+        reject(err instanceof Error?err:new Error(String(err)));
+      };
+      captchaPending=pending;
+      timer=setTimeout(function(){
+        pending.reject(new Error('验证码验证超时，请重试'));
+      },60000);
+      try{
+        var started=null;
+        if(typeof captchaInstance.startTracelessVerification==='function'){
+          started=captchaInstance.startTracelessVerification();
+        }
+        if((started===undefined||started===null) && typeof captchaInstance.show==='function'){
+          started=captchaInstance.show();
+        }
+        if(started && typeof started.catch==='function'){
+          started.catch(function(){});
+        }
+      }catch(e){
+        pending.reject(e instanceof Error?e:new Error(String(e)));
+      }
+    });
   }
   (async function initCaptcha(){
     try{
@@ -376,22 +469,23 @@ export function renderNuwaxLoginPage(): string {
   })();
   sendEl.addEventListener('click',async function(){
     var phone=normalizePhone(phoneEl.value);
-    if(!/^1\d{10}$/.test(phone)){ say('请填写正确的 11 位手机号'); return; }
+    if(!/^1\\d{10}$/.test(phone)){ say('请填写正确的 11 位手机号'); return; }
     sendEl.disabled=true;
     try{
       if(captchaCfg&&captchaCfg.enabled){
         say('正在验证…',true);
-        await runCaptcha();
+        await runCaptcha(phone);
+      }else{
+        say('正在发送…',true);
+        await post('${NUWAX_LOGIN_PAGE_PATHS.smsSend}',{phone:phone});
       }
-      say('正在发送…',true);
-      await post('${NUWAX_LOGIN_PAGE_PATHS.smsSend}',{phone:phone,captchaVerifyParam:captchaToken||undefined});
-      captchaToken=''; say('验证码已发送',true);
+      say('验证码已发送',true);
     }
-    catch(e){ say(e.message||String(e)); captchaToken=''; } finally{ sendEl.disabled=false; }
+    catch(e){ say(e.message||String(e)); } finally{ sendEl.disabled=false; }
   });
   submitEl.addEventListener('click',async function(){
     var phone=normalizePhone(phoneEl.value), code=codeEl.value.trim();
-    if(!/^1\d{10}$/.test(phone)||!code){say('请填写正确的手机号和验证码');return;}
+    if(!/^1\\d{10}$/.test(phone)||!code){say('请填写正确的手机号和验证码');return;}
     submitEl.disabled=true; say('正在登录…',true);
     try{ await post('${NUWAX_LOGIN_PAGE_PATHS.smsVerify}',{phone:phone,code:code});
          say('登录成功，窗口即将关闭',true); setTimeout(function(){window.close();},1200); }

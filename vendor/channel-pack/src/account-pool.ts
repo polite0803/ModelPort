@@ -6,7 +6,6 @@ import type { ChannelPackStore, ChannelPackState, ModelDisableMap, PermanentLock
 import { createPermanentLockStore } from './permanent-lock-store.js'
 import type { PermanentLockStore } from './permanent-lock-store.js'
 import { AccountBalanceGate, isBalanceGateEnabled } from './account-balance-gate.js'
-import { moveActiveFirst } from './active-account.js'
 import type {
   ProviderAccountEntry,
   ProviderAccountStatus,
@@ -92,7 +91,7 @@ export function allAccountsRateLimitedForModel(
  * - 账号列表 CRUD（索引走 {@link ChannelPackStore}，凭据存于 ctx.credentials，
  *   两者各自独立）
  * - 获取指定 provider + 模型的下一个可用账号
- *   算法：enabled=true 且模型不在重置期内 → 取第一个
+ *   算法：enabled=true 且模型不在重置期内 → 按手动顺序轮转，每次取下一个
  * - 更新模型重置时间（收到限流错误后调用）
  *
  * 持久化后端按 DSH 版本能力探测（见 `src/channel-pack-store.ts`）：0.1.7 起
@@ -751,9 +750,10 @@ export class AccountPool {
       if (source !== undefined) next[accountIndex] = source
     })
     await this.writeAccounts(next)
-    // The user just redefined the order, so the old pin is no longer their
-    // intent: let the new first account take over on the next request.
-    this.activeAccounts.delete(provider)
+    // 用户重排 = 重新定义起点：清掉该 provider 所有模型的轮询游标。
+    for (const key of [...this.lastServedAccounts.keys()]) {
+      if (key.startsWith(`${provider}\u0000`)) this.lastServedAccounts.delete(key)
+    }
     this.ctx.logger?.info?.(`[channel-pack] 已重排 ${provider} 账号顺序: ${orderedIds.join(', ')}`)
   }
 
@@ -1025,15 +1025,42 @@ export class AccountPool {
    */
   private readonly balanceGates = new Map<string, AccountBalanceGate>()
   /**
-   * The account currently serving each channel.
+   * 每条渠道上次实际服务的账号，按 `(provider, modelId)` 分键。
    *
-   * Kept across requests so a hand-over does not leave the channel on two
-   * accounts: while this one is eligible it stays first in `getAvailableAccount`
-   * no matter where manual order puts it; the pin only moves when the account is
-   * excluded (it just failed), disabled, or rate-limited. In-memory on purpose -
-   * after a restart the user's order is the right starting point again.
+   * 这里刻意从「粘性 pin」改成「轮询游标」：同渠道多把 Key / 多个账号必须轮流
+   * 服务，不能因为上一次成功了就永久压在同一条通道上直到它限速断流。键带模型
+   * 维度，避免一个模型的轮转把另一个模型的起点带偏；值是**上次选中的账号**，
+   * 下次从它在手动顺序里的位置之后继续。纯内存，重启后从用户手动顺序首位开始。
    */
-  private readonly activeAccounts = new Map<string, string>()
+  private readonly lastServedAccounts = new Map<string, string>()
+
+  /** 轮询游标键：空 modelId 用空串（与限流过滤同一口径）。 */
+  private rotationKey(provider: string, modelId: string): string {
+    return `${provider}\u0000${modelId}`
+  }
+
+  /**
+   * 按手动顺序，从上次选中账号之后取下一个候选。
+   *
+   * `excludeAccountIds` 里的账号（刚失败/正在重试）直接跳过；首次选号或上次
+   * 账号已不在候选集时从手动顺序首位开始。返回的数组是新数组，不改入参。
+   */
+  private rotateCandidates<T extends { id: string }>(
+    candidates: readonly T[],
+    lastId: string | undefined,
+    excludeAccountIds?: ReadonlySet<string>,
+  ): readonly T[] {
+    if (candidates.length <= 1) return candidates
+    const start = lastId === undefined || excludeAccountIds?.has(lastId)
+      ? 0
+      : candidates.findIndex(entry => entry.id === lastId) + 1
+    if (start <= 0 || start >= candidates.length) return candidates
+    const eligible = excludeAccountIds === undefined
+      ? undefined
+      : candidates.filter(entry => !excludeAccountIds.has(entry.id))
+    if (eligible !== undefined && eligible.length === 0) return candidates
+    return [...candidates.slice(start), ...candidates.slice(0, start)]
+  }
 
   setBalanceGate(provider: string, gate: AccountBalanceGate): void {
     this.balanceGates.set(provider, gate)
@@ -1081,8 +1108,11 @@ export class AccountPool {
      *    （门控读的是 TTL 缓存，见 `usableFromCache`）。
      */
     const demoted: { entry: ProviderAccountEntry; credential: StoredTokenCredential }[] = []
-    // Sticky serving account: see `activeAccounts` and `moveActiveFirst`.
-    const ordered = moveActiveFirst(candidates, this.activeAccounts.get(provider))
+    // 轮询：上一次服务的账号排到队尾，从它后面接着选；单候选时原样返回。
+    const rotationKey = this.rotationKey(provider, modelId)
+    const ordered = this.rotateCandidates(
+      candidates, this.lastServedAccounts.get(rotationKey), excludeAccountIds,
+    )
     for (const entry of ordered) {
       let resolved
       try {
@@ -1114,10 +1144,8 @@ export class AccountPool {
             `[channel-pack] ${failures.length} 个 ${provider} 账号不可用，已跳过：${failures.join('; ')}`,
           )
         }
-        if (this.activeAccounts.get(provider) !== entry.id) {
-          this.activeAccounts.set(provider, entry.id)
-          this.ctx.logger?.info?.(`[channel-pack] ${provider} 当前服务账号 → ${entry.id}`)
-        }
+        this.lastServedAccounts.set(rotationKey, entry.id)
+        this.ctx.logger?.info?.(`[channel-pack] ${provider} 当前服务账号 → ${entry.id}`)
         return { entry, credential }
       } catch (error) {
         failures.push(`${entry.id}: 凭据 JSON 损坏 (${String(error)})`)
@@ -1132,9 +1160,7 @@ export class AccountPool {
         `[channel-pack] ${provider} 没有有余额或未知的账号，降级使用余额为 0 的`
         + ` ${fallback.entry.id}（本池被降级候选 ${demoted.length} 个）`,
       )
-      if (this.activeAccounts.get(provider) !== fallback.entry.id) {
-        this.activeAccounts.set(provider, fallback.entry.id)
-      }
+      this.lastServedAccounts.set(rotationKey, fallback.entry.id)
       return { entry: fallback.entry, credential: fallback.credential }
     }
     if (failures.length > 0) {

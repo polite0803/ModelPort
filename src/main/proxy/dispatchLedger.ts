@@ -44,6 +44,16 @@ export function dispatchKeyOf(providerId: string, actualModel: string): string {
 }
 
 /**
+ * 账号级派发键：同一 provider + 模型的多把 Key / 多个账户必须各自记一份，
+ * 否则模型级计数把所有账号绑成一条债，公平轮转永远选不出冷账号。
+ * 用独立前缀与模型级键分开，避免与模型名里恰好带分隔符的历史键相撞。
+ */
+const ACCOUNT_SCOPE_PREFIX = '\u0001account\u0001'
+export function accountDispatchKeyOf(providerId: string, actualModel: string, accountId: string): string {
+  return `${ACCOUNT_SCOPE_PREFIX}${dispatchKeyOf(providerId, actualModel)}\u0000${accountId}`
+}
+
+/**
  * 路由作用域前缀。硬比例配额要数「这条路由自己派了几次」，但全池公平轮转仍要数
  * 所有路由的合计。两套账共用一个桶表，用前缀隔开；`snapshot(route)` 只返回该前缀的
  * 读数，并把前缀剥掉，键口径因此仍是 `dispatchKeyOf(providerId, actualModel)`。
@@ -51,7 +61,11 @@ export function dispatchKeyOf(providerId: string, actualModel: string): string {
 const ROUTE_SCOPE_PREFIX = '\u0001route\u0001'
 
 function scopedKeyOf(providerId: string, actualModel: string, route?: string): string {
-  const base = dispatchKeyOf(providerId, actualModel)
+  return scopedRawKeyOf(dispatchKeyOf(providerId, actualModel), route)
+}
+
+/** 已经拼好的键（如账号级键）只加路由作用域，绝不能再接一层 provider 前缀。 */
+function scopedRawKeyOf(base: string, route?: string): string {
   return route === undefined || route === '' ? base : `${ROUTE_SCOPE_PREFIX}${route}\u0000${base}`
 }
 
@@ -79,7 +93,13 @@ class DispatchLedger {
    * O(1)：不排序、不扫描。出窗的桶交给 `snapshot()` 摘 —— 一个不再被派发的模型
    * 不该靠写路径清自己的历史，而高并发下写比读频繁得多。
    */
-  record(providerId: string, actualModel: string, now: number = Date.now(), route?: string): void {
+  record(
+    providerId: string,
+    actualModel: string,
+    now: number = Date.now(),
+    route?: string,
+    accountId?: string,
+  ): void {
     const key = scopedKeyOf(providerId, actualModel, route)
     let perKey = this.buckets.get(key)
     if (perKey === undefined) {
@@ -89,6 +109,16 @@ class DispatchLedger {
     }
     const bucket = Math.floor(now / BUCKET_MS) * BUCKET_MS
     perKey.set(bucket, (perKey.get(bucket) ?? 0) + 1)
+    if (accountId !== undefined && accountId !== '') {
+      const accountKey = scopedRawKeyOf(accountDispatchKeyOf(providerId, actualModel, accountId), route)
+      let accountPerKey = this.buckets.get(accountKey)
+      if (accountPerKey === undefined) {
+        this.boundTable(now)
+        accountPerKey = new Map()
+        this.buckets.set(accountKey, accountPerKey)
+      }
+      accountPerKey.set(bucket, (accountPerKey.get(bucket) ?? 0) + 1)
+    }
   }
 
   /**

@@ -25,6 +25,8 @@ async function loadQwenwork(testContext: { after: (fn: () => void) => void }) {
         `export * from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-cosy.ts'))}`,
         `export * from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-sse.ts'))}`,
         `export * from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-adapter.ts'))}`,
+        `export { QwenworkSignerSession } from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-session.ts'))}`,
+        `export { qwenworkParseCatalog } from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-catalog.ts'))}`,
         // 连同 LlmAdapter 包装一起打包，验证「无 token 时构造不抛错」这一真实加载路径。
         `export { QwenworkLlmAdapter } from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-llm.ts'))}`,
       ].join('\n'),
@@ -173,4 +175,185 @@ test('上游错误帧的 code/status 必须传到 LlmError，不能降级成无�
       return true
     },
   )
+})
+
+
+test('推理请求体按官方 SDK 构造：不伪造成立思考/上下文，也不塞多余业务字段', async (t) => {
+  const mod = await loadQwenwork(t)
+  const session = new mod.QwenworkSignerSession({
+    credential: { token: 'tok', machineId: 'machine-abc', user: { uid: 'u-1' } },
+    machineId: 'machine-abc',
+    cosyVersion: '1.1.32',
+    endpoint: 'https://example.test',
+  })
+  const body = JSON.parse(session.buildInferBody({
+    messages: [{ role: 'user', content: 'hi' }],
+    modelKey: 'pro',
+    requestId: 'req-1',
+    sessionId: 'sess-1',
+    maxOutputTokens: 4096,
+    isReasoning: true,
+  })) as Record<string, any>
+
+  // 官方 `Z4e()` 顶层字段：custom_model 恒在，可选字段缺省不出现。
+  assert.deepEqual(body.parameters, { max_tokens: 4096 })
+  assert.deepEqual(body.chat_context.extra.modelConfig, { key: 'pro', is_reasoning: true })
+  assert.equal(body.custom_model, null)
+  assert.equal('enable_thinking' in body.parameters, false)
+  assert.equal('context_length' in body.parameters, false)
+  assert.equal('business' in body, false)
+  assert.equal('custom_context' in body, false)
+  assert.equal('source_session_id' in body, false)
+  assert.equal('patches' in body, false)
+  assert.equal(body.model_config.source, 'system')
+  assert.equal('source' in body.chat_context.extra.modelConfig, false)
+
+  // 真正给出思考档位/上下文窗口时，官方字段才出现。
+  const explicit = JSON.parse(session.buildInferBody({
+    messages: [{ role: 'user', content: 'hi' }],
+    modelKey: 'pro',
+    requestId: 'req-2',
+    reasoningEffort: 'none',
+    contextWindow: 128_000,
+    business: { type: 'agent' },
+  })) as Record<string, any>
+  assert.deepEqual(explicit.parameters, {
+    max_tokens: 32_000,
+    reasoning_effort: 'none',
+    enable_thinking: false,
+    context_length: 128_000,
+  })
+  assert.deepEqual(explicit.business, { type: 'agent' })
+})
+
+test('目录解析保留官方 model_config 需要的 source/format/is_reasoning/server_scene', async (t) => {
+  const mod = await loadQwenwork(t)
+  const models = mod.qwenworkParseCatalog({
+    qwork: [{
+      key: 'qwen3.8-flash',
+      display_name: 'Qwen3.8-Flash',
+      max_input_tokens: 1_000_000,
+      is_vl: true,
+      is_reasoning: true,
+      source: 'system',
+      format: 'openai',
+      server_scene: 'qwork',
+    }],
+  })
+  assert.equal(models.length, 1)
+  assert.equal(models[0].isReasoning, true)
+  assert.equal(models[0].source, 'system')
+  assert.equal(models[0].format, 'openai')
+  assert.equal(models[0].serverScene, 'qwork')
+})
+
+// ── 多账号限流换号（2026-12-15 现网：一条限速就把整条渠道断掉） ──────────────
+
+/**
+ * 两把 Key + 假池：第一把返回现网中文限速文案，第二把正常返回 SSE。
+ * 关键断言：限流只记在第一把账号上，第二把仍能服务；没有把「一个账号受限」
+ * 放大成「整模型限流」的 429。
+ */
+test('中文额度限速时标记当前账号并换到下一把 Key', async (t) => {
+  const mod = await loadQwenwork(t)
+  const credential = (token) => ({ token, machineId: 'machine-abc', user: { uid: `u-${token}` } })
+  const limitedMessage = '今日文本额度已用完，当前处于限速模式：每 5 分钟可请求 1 次，请于 21:27:06 后重试。'
+  const limitedSse = ['data: ' + JSON.stringify({
+    statusCodeValue: 429,
+    body: JSON.stringify({ code: 429, message: limitedMessage }),
+  }), '', 'data: [DONE]', ''].join('\n')
+  const okSse = ['data: ' + JSON.stringify({
+    statusCodeValue: 200,
+    body: JSON.stringify({
+      choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }],
+    }),
+  }), '', 'data: [DONE]', ''].join('\n')
+  const seen = []
+  const fetchImpl = async (_url, init) => {
+    seen.push(JSON.parse(mod.qwenworkDecodeBody(init.body)))
+    return new Response(seen.length === 1 ? limitedSse : okSse, {
+      status: 200, headers: { 'content-type': 'text/event-stream' },
+    })
+  }
+  const entries = [
+    { id: 'qw-a', provider: 'qwenwork', enabled: true, credentialRef: 'QW_A', modelRateLimits: {} },
+    { id: 'qw-b', provider: 'qwenwork', enabled: true, credentialRef: 'QW_B', modelRateLimits: {} },
+  ]
+  const marks = []
+  const pool = {
+    getAvailableAccount: async (provider, modelId, tried) => {
+      const next = entries.find(e => !tried?.has(e.id))
+      return next ? { entry: next, credential: credential(next.id) } : null
+    },
+    updateModelRateLimit: async (accountId, modelId, resetAtMs) => {
+      marks.push({ accountId, modelId, resetAtMs })
+      const entry = entries.find(e => e.id === accountId)
+      if (entry) entry.modelRateLimits = { ...entry.modelRateLimits, [modelId]: resetAtMs }
+    },
+    listAccountsByProvider: () => entries,
+  }
+  const adapter = new mod.QwenworkLlmAdapter({
+    credentialRef: { provider: 'qwenwork', id: 'QWENWORK_CREDENTIAL' },
+    resolveCredential: async () => credential('qw-a'),
+    currentAccountId: async (_model, cred) => cred.token,
+    nextAccount: async (modelId, tried) => {
+      const next = await pool.getAvailableAccount('qwenwork', modelId, tried)
+      return next ? { accountId: next.entry.id, credential: next.credential } : undefined
+    },
+    accountPool: pool,
+    cosyVersion: '1.1.32',
+    fetchImpl,
+  })
+  const events = []
+  for await (const event of adapter.stream({ model: 'qwen3.8-flash', messages: [{ role: 'user', content: 'hi' }] })) {
+    events.push(event)
+  }
+  assert.deepEqual(events.filter(e => e.type === 'text-delta').map(e => e.text), ['ok'])
+  assert.equal(seen.length, 2, '第一把 Key 限速后必须重发一次')
+  assert.equal(marks.length, 1, '只标记真实撞限流的账号')
+  assert.equal(marks[0].accountId, 'qw-a')
+  assert.ok(marks[0].resetAtMs > Date.now(), '解禁时刻必须在未来')
+})
+
+test('全部账号都限速时抛 429 QUOTA_EXCEEDED 并带最早解禁时刻', async (t) => {
+  const mod = await loadQwenwork(t)
+  const limited = '今日文本额度已用完，当前处于限速模式：每 5 分钟可请求 1 次，请于 21:27:06 后重试。'
+  const sse = ['data: ' + JSON.stringify({
+    statusCodeValue: 429, body: JSON.stringify({ code: 429, message: limited }),
+  }), '', 'data: [DONE]', ''].join('\n')
+  const entries = [
+    { id: 'qw-a', provider: 'qwenwork', enabled: true, modelRateLimits: {} },
+    { id: 'qw-b', provider: 'qwenwork', enabled: true, modelRateLimits: {} },
+  ]
+  const pool = {
+    getAvailableAccount: async (_p, _m, tried) => {
+      const next = entries.find(e => !tried?.has(e.id))
+      return next ? { entry: next, credential: { token: next.id, machineId: 'm', user: { uid: 'u' } } } : undefined
+    },
+    updateModelRateLimit: async (accountId, modelId, resetAtMs) => {
+      const entry = entries.find(e => e.id === accountId)
+      if (entry) entry.modelRateLimits = { ...entry.modelRateLimits, [modelId]: resetAtMs }
+    },
+    listAccountsByProvider: () => entries,
+  }
+  const adapter = new mod.QwenworkLlmAdapter({
+    credentialRef: { provider: 'qwenwork', id: 'QWENWORK_CREDENTIAL' },
+    resolveCredential: async () => ({ token: 'qw-a', machineId: 'm', user: { uid: 'u' } }),
+    currentAccountId: async (_m, cred) => cred.token,
+    nextAccount: async (modelId, tried) => {
+      const next = await pool.getAvailableAccount('qwenwork', modelId, tried)
+      return next ? { accountId: next.entry.id, credential: next.credential } : undefined
+    },
+    accountPool: pool,
+    cosyVersion: '1.1.32',
+    fetchImpl: async () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  let error
+  try {
+    for await (const _event of adapter.stream({ model: 'qwen3.8-flash', messages: [] })) { /* drain */ }
+  } catch (caught) { error = caught }
+  assert.ok(error, '全账号限流必须报错')
+  assert.equal(error.code, 'QUOTA_EXCEEDED')
+  assert.equal(error.status, 429)
+  assert.ok(error.failure?.providerRetryAfterMs > 0, '必须把最早解禁时刻交给宿主，客户端才能正确等待')
 })

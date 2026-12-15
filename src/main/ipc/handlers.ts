@@ -2423,13 +2423,15 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
       console.warn(`[IPC] Rejected openExternal for protocol ${protocol}`)
       throw new Error(`Refused to open a ${protocol} URL`)
     }
-    const desktop = getHost().desktop
-    if (!desktop) {
+    // 系统链接处理器在窗口 Electron 宿主（本地网关）上存在 `system`，桌面宿主上
+    // 还有 `desktop`（同时实现 SystemCapabilities）。无头 daemon 两者都没有。
+    const system = getHost().system ?? getHost().desktop
+    if (!system) {
       // 浏览器客户端自己开链接；无头宿主不能假装它已经打开了。
       return { opened: false, url }
     }
     try {
-      await desktop.openWithSystemHandler(url)
+      await system.openWithSystemHandler(url)
       return { opened: true, url }
     } catch (error) {
       console.error('[APP_OPEN_EXTERNAL] Error:', error)

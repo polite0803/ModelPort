@@ -461,7 +461,7 @@ const SUBSCRIPTION_REQUIRED_PATTERN =
   /subscription (?:is )?required|requires? (?:an? )?(?:active |paid )?subscription|no active subscription|not subscribed|subscription (?:expired|inactive)|订阅(?:已)?(?:过期|失效|到期)|需要订阅|请先订阅|升级(?:到|至)?(?:付费|专业|Pro)/i
 
 const QUOTA_WINDOW_EXHAUSTED_PATTERN =
-  /free[ _-]?usage[ _-]?limit|daily (?:limit|quota|count) (?:exceeded|reached)|billing daily count exceeded|exceeded your current quota|quota (?:exceeded|exhausted|reached)|usage limit (?:reached|exceeded)|(?:\d+[ -]?hour|hourly|daily|weekly|monthly) usage quota|所有通道.*均受限|所有账号均受限|账号池中的账号当前均不可用/i
+  /free[ _-]?usage[ _-]?limit|daily (?:limit|quota|count) (?:exceeded|reached)|billing daily count exceeded|exceeded your current quota|quota (?:exceeded|exhausted|reached)|usage limit (?:reached|exceeded)|(?:\d+[ -]?hour|hourly|daily|weekly|monthly) usage quota|所有通道.*均受限|所有账号均受限|账号池中的账号当前均不可用|(?:今日|当日).*额度.*(?:已用完|已用尽|耗尽)|限速模式/i
 
 /**
  * 上游明写的额度窗复位时刻，返回距现在还有多少毫秒。
@@ -510,6 +510,18 @@ const QUOTA_RESET_MAX_MS = 31 * 24 * 60 * 60 * 1000
 
 const QUOTA_RESET_AT_PATTERN =
   /reset at (?:(\d{4})-)?(\d{2})-(\d{2})[ T](\d{2}:\d{2}:\d{2})\s*([+-]\d{2}:?\d{2}|UTC|GMT)\b/i
+
+/**
+ * 中文额度窗文案（2026-12-15 现网 qwenwork 原文）：
+ * 「今日文本额度已用完，当前处于限速模式：每 5 分钟可请求 1 次，请于 21:27:06 后重试」。
+ * 判据必须组合命中「额度用完/限速」与「后重试」两件事，裸 429 / rate limit
+ * 仍然是分钟级限流，不升级成额度窗耗尽。
+ */
+function isChannelQuotaWindowMessage(message: string): boolean {
+  if (/(?:今日|当日).*额度.*(?:已用完|已用尽|耗尽)/.test(message)) return true
+  return /限速模式/.test(message)
+    && /请于\s*\d{1,2}:\d{2}:\d{2}\s*后重试/.test(message)
+}
 
 /**
  * 哪些状态码值得**换下一家**。
@@ -825,6 +837,7 @@ export function isRecoverableChannelFailure(message: string | undefined): boolea
     // 按普通 502 计入账号故障上限的话，三家限流就把整条链判死，而池里其余候选
     // 其实都活着（2026-11-01 远程日志：这一类在真流量里排第 2 多）。
     || /均在限流中|频率超限/.test(message)
+    || isChannelQuotaWindowMessage(message)
     // opencode 匿名槽的同义文案：「所有通道对该模型均受限（…(free_usage_limit)）」。
     // 与 buddy 的「所有账号均受限」同义，只是多了「通道」二字 —— 原先只认
     // 「所有账号均受限」这一支，于是它被当成普通 502 账号故障，白白吃掉

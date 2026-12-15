@@ -30,7 +30,8 @@ import type { TransientSkip } from './autoRouter'
  * Load Balancer
  */
 export class LoadBalancer {
-  private roundRobinIndex: Map<string, number> = new Map()
+  /** 上次选中的账号，按候选集合身份分键（模型 + 该模型下全部账号）。 */
+  private roundRobinCursor: Map<string, string> = new Map()
   private failedAccounts: Map<string, { count: number; lastFailTime: number }> = new Map()
   private static readonly FAIL_THRESHOLD = 3
   private static readonly RECOVERY_TIME = 60000 // 1 minute
@@ -99,9 +100,10 @@ export class LoadBalancer {
     }
 
     // 会话亲和排在策略之前、用户点名之后：缓存域跟着账号走，换号就是全冷一次。
-    // `getAvailableAccounts` 只在 failover 策略下剔除失败账号，其余策略仍会把它
-    // 放进候选 —— 所以这里必须自己判一次，否则亲和会把一个刚失败的号硬塞回来。
-    if (affinityAccountId) {
+    // 但同一家同模型有多把 Key 时，无条件的亲和会把会话永久钉在一把 Key 上 ——
+    // 这正是「一把限速就断流」的成因；多 Key 时退回轮询，仍由模型级粘性保证
+    // 同一会话落在同一模型和同一家。
+    if (affinityAccountId && new Set(candidates.map(c => c.account.id)).size === 1) {
       const familiar = candidates.find(c => c.account.id === affinityAccountId)
       if (familiar && !this.isAccountInFailure(affinityAccountId)) {
         return familiar
@@ -427,14 +429,18 @@ export class LoadBalancer {
    * Round Robin strategy
    */
   private selectRoundRobin(candidates: AccountSelection[]): AccountSelection {
-    const providerIds = [...new Set(candidates.map(c => c.provider.id))]
-    const key = providerIds.join(',')
-
-    const currentIndex = this.roundRobinIndex.get(key) || 0
-    const selected = candidates[currentIndex % candidates.length]
-
-    this.roundRobinIndex.set(key, (currentIndex + 1) % candidates.length)
-
+    // 游标按「这次请求实际能用的账号集合」分键：模型与账号一变就是新的一轮，
+    // 不再用 provider 列表做 key 让所有模型共享一个索引（那会跳过/重复账号）。
+    const identity = candidates.map(c => c.account.id).sort().join(',')
+    const key = `${candidates[0]!.actualModel}\u0000${identity}`
+    const lastId = this.roundRobinCursor.get(key)
+    const index = lastId === undefined
+      ? 0
+      : candidates.findIndex(c => c.account.id === lastId) + 1
+    const selected = index <= 0 || index >= candidates.length
+      ? candidates[0]!
+      : candidates[index]!
+    this.roundRobinCursor.set(key, selected.account.id)
     return selected
   }
 
@@ -475,7 +481,7 @@ export class LoadBalancer {
       return this.selectRoundRobin(healthyCandidates)
     }
 
-    const sortedCandidates = candidates.sort((a, b) => {
+    const sortedCandidates = [...candidates].sort((a, b) => {
       const failureA = this.failedAccounts.get(a.account.id)
       const failureB = this.failedAccounts.get(b.account.id)
 
@@ -499,7 +505,7 @@ export class LoadBalancer {
    * Reset Round Robin index
    */
   resetRoundRobinIndex(): void {
-    this.roundRobinIndex.clear()
+    this.roundRobinCursor.clear()
   }
 
   /**

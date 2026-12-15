@@ -98,8 +98,11 @@ test('the prompt dialog prefills with HTML escaping and always settles', () => {
   //   rejected the save - editing a gateway was impossible;
   // - the window's own X button fires no IPC, so the promise stayed pending and its two
   //   `ipcMain.once` listeners stayed behind to swallow the *next* dialog's submit.
+  // 'xml' is the QR observer's serialized SVG document (a whole machine-generated
+  // document, same class as the html document) - never a user-typed value.
   for (const call of shellMain.matchAll(/encodeURIComponent\((\w+)\)/g)) {
-    assert.equal(call[1], 'html', 'only a whole document may be percent-encoded, never a value')
+    assert.ok(call[1] === 'html' || call[1] === 'xml',
+      'only a whole document may be percent-encoded, never a value')
   }
   assert.match(shellMain, /escapeHtml\(entry\.name\)/, 'a gateway name is user-typed and lands in page text')
   // The dialog's own prefills live in gatewayPromptPage.ts now; this list keeps the file

@@ -1786,9 +1786,37 @@ export function rankCandidates(
   }))
 
   scored.sort((a, b) => {
+    const sameModel = a.candidate.providerId === b.candidate.providerId
+      && a.candidate.displayName === b.candidate.displayName
+    if (sameModel) {
+      // 只有两侧都带真实派发读数时才让账本压过分数的 dispersion 噪声：
+      // 同一 provider + 模型的多把 Key 必须按「谁派得少谁先上」轮转，否则
+      // 千分之一量级的 hash 抖动就足以把刚派过的那把 Key 又顶回队首，一直
+      // 压到它撞限速。手搓候选/纯模型账本没有账号级读数（`undefined`）时
+      // 完全走原分数逻辑，避免拿不存在的账去改评分排序。
+      // 跨模型也不在这里按派发数比较：各自的账来自不同模型的历史，会冲掉
+      // fairness/份额那一层已经算好的次序。
+      const countA = a.candidate.dispatchCount
+      const countB = b.candidate.dispatchCount
+      if (typeof countA === 'number' && typeof countB === 'number') {
+        if (countA !== countB) return countA - countB
+        const accountOrder = a.candidate.accountId.localeCompare(b.candidate.accountId)
+        if (accountOrder !== 0) return accountOrder
+      }
+    }
     if (b.score !== a.score) return b.score - a.score
-    const keyA = `${a.candidate.providerId}:${a.candidate.displayName}:${a.candidate.accountId}`
-    const keyB = `${b.candidate.providerId}:${b.candidate.displayName}:${b.candidate.accountId}`
+    // 同分先让派发少的账号上前；同模型多 Key 时固定按 accountId 的字典序会
+    // 把每一轮都压在同一把 Key 上，这里把账号级读数作为第二道轮转判据。
+    if (sameModel) {
+      const countA = a.candidate.dispatchCount ?? 0
+      const countB = b.candidate.dispatchCount ?? 0
+      if (countA !== countB) return countA - countB
+    }
+    const keyA = `${hashString(a.candidate.accountId).toString(36)}:${a.candidate.providerId}:${a.candidate.displayName}`
+    const keyB = `${hashString(b.candidate.accountId).toString(36)}:${b.candidate.providerId}:${b.candidate.displayName}`
+    const rotatedA = (hashString(keyA) + seed) % 100000
+    const rotatedB = (hashString(keyB) + seed) % 100000
+    if (rotatedA !== rotatedB) return rotatedA - rotatedB
     return keyA.localeCompare(keyB)
   })
 
@@ -1803,13 +1831,20 @@ export function rankCandidates(
     ordered = orderByWeightedDeficit(scored, options.weightedDispatch)
   } else if (fairness !== undefined) {
     const lead = Math.max(0, Math.round(fairness.lead))
-    const minDispatches = pool.reduce(
-      (min, candidate) => Math.min(min, candidate.dispatchCount ?? 0),
-      Number.POSITIVE_INFINITY
-    )
-    const ceiling = minDispatches + lead
-    const eligible = scored.filter(item => (item.candidate.dispatchCount ?? 0) <= ceiling)
-    const deferred = scored.filter(item => (item.candidate.dispatchCount ?? 0) > ceiling)
+    // 缺席表示这一格没有派发账（老测试直接手搓候选、或纯模型级账本未覆盖新账号），
+    // 与 0 分开处理：它不是「派过 0 次」，而是这把尺子没有读数。读数为 0 的候选
+    // 已经参与轮转比较，缺席的候选只按原分数走，别把两种语义混成一个 0。
+    const known = pool
+      .map(candidate => candidate.dispatchCount)
+      .filter((count): count is number => typeof count === 'number')
+    const minDispatches = known.length === 0 ? undefined : Math.min(...known)
+    const ceiling = minDispatches === undefined ? undefined : minDispatches + lead
+    const eligible = ceiling === undefined
+      ? scored
+      : scored.filter(item => item.candidate.dispatchCount === undefined || item.candidate.dispatchCount <= ceiling)
+    const deferred = ceiling === undefined
+      ? []
+      : scored.filter(item => item.candidate.dispatchCount !== undefined && item.candidate.dispatchCount > ceiling)
     if (deferred.length > 0) ordered = [...eligible, ...deferred]
   }
 

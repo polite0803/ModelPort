@@ -110,16 +110,59 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
   if (window.__MODEL_PORT_QR_OBSERVER__) return
   window.__MODEL_PORT_QR_OBSERVER__ = true
   const looksSquare = (w, h) => w >= 80 && h >= 80 && Math.abs(w - h) <= Math.max(w, h) * 0.25
-  const qrHint = (node) => {
-    const label = [node.className, node.id, node.getAttribute('alt') ?? ''].join(' ').toLowerCase()
-    return /qr|qrcode|scan|二维码|扫码/.test(label)
+  const labelOf = (node) => {
+    const attr = (name) => (node.getAttribute ? node.getAttribute(name) : '') || ''
+    const cls = typeof node.className === 'string' ? node.className : (node.className && node.className.baseVal) || ''
+    return [cls, node.id, attr('data-testid'), attr('aria-label'), attr('alt')].join(' ').toLowerCase()
   }
-  // 防盗链的二维码图（豆包/小米都在用）从应用页面直接热链会裂图：在登录页
-  // 自己的上下文里带着 Cookie 取回，转成 data URL 再回传，渲染层不再二次加载。
+  const qrHint = (node) => /qr|qrcode|scan|二维码|扫码/.test(labelOf(node))
+  // 二维码图片的提示有时挂在祖先容器上（例如小米 iframe 里的图没有自己的 class）。
+  const hintedWithin = (node) => {
+    let cur = node
+    for (let depth = 0; cur !== null && depth < 3; depth += 1, cur = cur.parentElement) {
+      if (qrHint(cur)) return true
+    }
+    return false
+  }
+  // 隐藏窗口里没有人工点击：豆包首页的「登录」入口、小米账号页的扫码切换都要
+  // 按已知控件点一次，否则页面停在无二维码的首页或密码表单页永远抓不到码。
+  let entryAttempts = 0
+  let entryClickedAt = 0
+  const clickLoginEntry = () => {
+    // 登录面板/扫码框一旦出现就不再点击入口；页面刚加载时事件监听可能还没绑上，
+    // 前三次间隔短一些重试，之后放慢避免空转。
+    if (document.querySelector('[data-testid="qrcode_image"], .mi-login-qrcode__wrap') !== null) return
+    const cooldown = entryAttempts < 3 ? 1200 : 5000
+    if (entryClickedAt !== 0 && Date.now() - entryClickedAt < cooldown) return
+    for (const selector of [
+      '[data-testid="to_login_button"]',
+      'button[aria-label="扫码登录"]',
+      '.qr-switch-wrap',
+    ]) {
+      const node = document.querySelector(selector)
+      if (node === null) continue
+      entryAttempts += 1
+      entryClickedAt = Date.now()
+      try { node.click() } catch {}
+      return
+    }
+  }
+  // 同源 iframe 也要查：小米账号的二维码在 account.xiaomi.com/pass/lp 的 iframe 里。
+  const docs = () => {
+    const list = [document]
+    for (const frame of document.querySelectorAll('iframe')) {
+      try {
+        if (frame.contentDocument !== null) list.push(frame.contentDocument)
+      } catch {}
+    }
+    return list
+  }
+  // 防盗链的二维码图在登录页自己的上下文里带着 Cookie 取回，转成 data URL 再回传，
+  // 渲染层不再二次加载。
   const toDataUrl = async (src) => {
     if (/^data:image\\//i.test(src)) return src
     try {
-      const response = await fetch(src, { credentials: 'include' })
+      const response = await fetch(src, { credentials: 'include', signal: AbortSignal.timeout(5000) })
       if (!response.ok) return ''
       const blob = await response.blob()
       if (!/^image\\//i.test(blob.type || '')) return ''
@@ -131,9 +174,9 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
       })
     } catch { return '' }
   }
-  const canvasSrcs = () => {
+  const canvasSrcs = (root) => {
     const found = []
-    for (const node of document.querySelectorAll('canvas')) {
+    for (const node of root.querySelectorAll('canvas')) {
       if (!looksSquare(node.width, node.height)) continue
       try {
         const src = node.toDataURL('image/png')
@@ -142,13 +185,43 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
     }
     return found
   }
-  const imgSrcs = () => {
+  // 豆包把二维码画成内联 <svg>（rect + clipPath，不是 canvas/img）：序列化成 SVG data URL。
+  const svgSize = (node) => {
+    const rect = node.getBoundingClientRect()
+    if (rect.width >= 80 && rect.height >= 80) return rect
+    const w = parseFloat(node.getAttribute('width') || '') || 0
+    const h = parseFloat(node.getAttribute('height') || '') || 0
+    if (w > 0 || h > 0) return { width: w, height: h }
+    const parts = (node.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number)
+    return parts.length === 4 ? { width: parts[2], height: parts[3] } : { width: 0, height: 0 }
+  }
+  const svgSrcs = (root) => {
     const found = []
-    for (const node of document.querySelectorAll('img')) {
-      const src = node.getAttribute('src') || ''
+    for (const node of root.querySelectorAll('svg')) {
+      const box = svgSize(node)
+      if (!looksSquare(box.width, box.height)) continue
+      if (!hintedWithin(node)) continue
+      try {
+        const xml = new XMLSerializer().serializeToString(node)
+        if (xml.length < 512) continue
+        found.push('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml))
+      } catch {}
+    }
+    return found
+  }
+  const imgSrcs = (root) => {
+    const found = []
+    for (const node of root.querySelectorAll('img')) {
+      const attrSrc = node.getAttribute('src') || ''
+      let src = attrSrc
+      // 相对地址按所在文档（可能是同源 iframe）的 baseURI 解析，fetch 时才不会打到错路径。
+      if (!/^(data:image\\/|https?:\\/\\/)/i.test(src)) {
+        if (src === '' || /^[a-z][a-z0-9+.-]*:/i.test(src)) continue
+        try { src = new URL(src, root.baseURI || document.baseURI).href } catch { continue }
+      }
       if (!/^(data:image\\/|https?:\\/\\/)/i.test(src)) continue
       if (src.startsWith('data:image/') && src.length < 512) continue
-      if (!qrHint(node) && !looksSquare(node.naturalWidth || 0, node.naturalHeight || 0)) continue
+      if (!hintedWithin(node) && !looksSquare(node.naturalWidth || 0, node.naturalHeight || 0)) continue
       found.push(src)
     }
     return found
@@ -156,20 +229,27 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
   let converting = false
   const publish = () => {
     if (window.__MODEL_PORT_QR__ !== undefined || converting) return
-    for (const src of canvasSrcs()) { window.__MODEL_PORT_QR__ = src; return }
-    const imgs = imgSrcs()
-    for (const src of imgs) {
-      if (/^data:image\\//i.test(src)) { window.__MODEL_PORT_QR__ = src; return }
-    }
-    if (imgs.length === 0) return
-    converting = true
-    ;(async () => {
+    for (const root of docs()) {
+      for (const src of canvasSrcs(root)) { window.__MODEL_PORT_QR__ = src; return }
+      for (const src of svgSrcs(root)) { window.__MODEL_PORT_QR__ = src; return }
+      const imgs = imgSrcs(root)
       for (const src of imgs) {
-        const data = await toDataUrl(src)
-        if (data !== '') { window.__MODEL_PORT_QR__ = data; break }
+        if (/^data:image\\//i.test(src)) { window.__MODEL_PORT_QR__ = src; return }
       }
-      converting = false
-    })()
+      if (imgs.length > 0) {
+        converting = true
+        ;(async () => {
+          try {
+            for (const src of imgs) {
+              const data = await toDataUrl(src)
+              if (data !== '') { window.__MODEL_PORT_QR__ = data; return }
+            }
+          } finally { converting = false }
+        })()
+        return
+      }
+    }
+    clickLoginEntry()
   }
   const observer = new MutationObserver(publish)
   observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] })
