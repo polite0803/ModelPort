@@ -51,7 +51,7 @@ import { isMimoCredentialUsable, type MimoAuth } from './mimo-auth.js'
 import { mimoDisplayName, mimoIdentityOf, parseMimoCredential } from './mimo.js'
 import type { DoubaoAuth } from './doubao-auth.js'
 import { DOUBAO } from './doubao-product.js'
-import { isDoubaoCredentialUsable, parseDoubaoCredential, resolveDoubaoCredential } from './doubao-auth.js'
+import { isDoubaoCredentialUsable, normalizeDoubaoCredential, parseDoubaoCredential, resolveDoubaoCredential } from './doubao-auth.js'
 import { QWENWORK } from './qwenwork-product.js'
 import {
   isQwenworkCredentialUsable,
