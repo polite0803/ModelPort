@@ -106,8 +106,11 @@ export function startDoubaoBrowserLogin(
       throw error
     })
   activeJobs.set(jobId, { session, result })
-  void result.catch(() => undefined).finally(() => {
-    activeJobs.delete(jobId)
+  // 成功的结果必须留给 finish 消费：success 进度事件先发给界面，finish
+  // 随后跨进程到达，若在这里顺手删任务，finish 永远查无此单——扫码成功后
+  // 必报「登录失败」（2026-12-15 用户实测）。失败路径就地清理即可。
+  void result.catch(() => {
+    if (activeJobs.get(jobId)?.result === result) activeJobs.delete(jobId)
   })
   return jobId
 }
@@ -116,7 +119,10 @@ export function startDoubaoBrowserLogin(
 export async function finishDoubaoBrowserLogin(jobId: string): Promise<DoubaoLoginResult> {
   const job = activeJobs.get(jobId)
   if (job === undefined) throw new Error('登录任务不存在或已结束，请重新发起')
-  return job.result
+  // 消费完再删：成功路径的任务由 finish 收尾，失败路径由上面的 catch 清理。
+  const value = await job.result
+  activeJobs.delete(jobId)
+  return value
 }
 
 /** 显示同一个官方网页窗口，供短信/滑块等必须交互的登录分支使用。 */

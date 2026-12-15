@@ -114,29 +114,62 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
     const label = [node.className, node.id, node.getAttribute('alt') ?? ''].join(' ').toLowerCase()
     return /qr|qrcode|scan|二维码|扫码/.test(label)
   }
-  const candidate = () => {
-    // 官方登录页的二维码：优先画布（qrcode 库普遍画在 canvas 上），其次
-    // 带 qr 提示的图片，最后才是近似方形的图片。头像 / 装饰图按形状过滤掉。
+  // 防盗链的二维码图（豆包/小米都在用）从应用页面直接热链会裂图：在登录页
+  // 自己的上下文里带着 Cookie 取回，转成 data URL 再回传，渲染层不再二次加载。
+  const toDataUrl = async (src) => {
+    if (/^data:image\\//i.test(src)) return src
+    try {
+      const response = await fetch(src, { credentials: 'include' })
+      if (!response.ok) return ''
+      const blob = await response.blob()
+      if (!/^image\\//i.test(blob.type || '')) return ''
+      return await new Promise((resolve) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => resolve('')
+        reader.readAsDataURL(blob)
+      })
+    } catch { return '' }
+  }
+  const canvasSrcs = () => {
+    const found = []
     for (const node of document.querySelectorAll('canvas')) {
       if (!looksSquare(node.width, node.height)) continue
       try {
         const src = node.toDataURL('image/png')
-        if (src.length >= 1024) return src
+        if (src.length >= 1024) found.push(src)
       } catch {}
     }
+    return found
+  }
+  const imgSrcs = () => {
+    const found = []
     for (const node of document.querySelectorAll('img')) {
       const src = node.getAttribute('src') || ''
       if (!/^(data:image\\/|https?:\\/\\/)/i.test(src)) continue
       if (src.startsWith('data:image/') && src.length < 512) continue
       if (!qrHint(node) && !looksSquare(node.naturalWidth || 0, node.naturalHeight || 0)) continue
-      return src
+      found.push(src)
     }
-    return ''
+    return found
   }
+  let converting = false
   const publish = () => {
-    if (window.__MODEL_PORT_QR__ !== undefined) return
-    const src = candidate()
-    if (src !== '') window.__MODEL_PORT_QR__ = src
+    if (window.__MODEL_PORT_QR__ !== undefined || converting) return
+    for (const src of canvasSrcs()) { window.__MODEL_PORT_QR__ = src; return }
+    const imgs = imgSrcs()
+    for (const src of imgs) {
+      if (/^data:image\\//i.test(src)) { window.__MODEL_PORT_QR__ = src; return }
+    }
+    if (imgs.length === 0) return
+    converting = true
+    ;(async () => {
+      for (const src of imgs) {
+        const data = await toDataUrl(src)
+        if (data !== '') { window.__MODEL_PORT_QR__ = data; break }
+      }
+      converting = false
+    })()
   }
   const observer = new MutationObserver(publish)
   observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] })
@@ -2016,6 +2049,15 @@ async function browserLoginFinish(
       ? { ...payload, nickname: nickname.trim() }
       : payload
     return await shellBrowserLoginDesktop(origin).saveBrowserLoginCredential(channel, withNickname) as ChannelRpcResult
+  } catch (error) {
+    // 登录任务结束/取消/凭据缺失都要让界面看到真实原因，而不是兜底文案。
+    return {
+      ok: false,
+      error: {
+        code: 'login_failed',
+        message: error instanceof Error ? error.message : '登录已完成或已取消',
+      },
+    }
   } finally {
     browserLoginSessions.delete(jobId)
   }

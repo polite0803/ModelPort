@@ -2546,6 +2546,15 @@ export function Channels() {
                     src={credentialAdd.qrDataUrl}
                     alt={t('channels.credential.qrReady')}
                     className="mx-auto h-48 w-48 rounded-md bg-white p-2"
+                    onError={() => setCredentialAdd(current => {
+                      // 官方图床拒绝应用页面热链时二维码会裂图：清掉裂图、
+                      // 直接把官方登录窗口带到前台，登录链路不在这里断。
+                      if (current === null || current.qrDataUrl === undefined) return current
+                      if (current.busy === true && current.loginJobId !== undefined) {
+                        void revealLoginWindow(current.channel.id, current.loginJobId)
+                      }
+                      return { ...current, qrDataUrl: undefined, loginPhase: 'browser' }
+                    })}
                   />
                 )}
                 {credentialAdd.loginPhase !== undefined && credentialAdd.qrDataUrl === undefined && (
