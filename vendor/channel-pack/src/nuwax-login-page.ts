@@ -31,6 +31,7 @@ export const NUWAX_LOGIN_PAGE_PATHS = {
   login: '/nuwax/login',
   smsSend: '/nuwax/sms/send',
   smsVerify: '/nuwax/sms/verify',
+  captchaConfig: '/nuwax/captcha-config',
 } as const
 
 /** 一次登录流程的句柄。 */
@@ -124,6 +125,36 @@ interface HandleDeps {
   settleOk: (value: NuwaxLoginResult) => void
 }
 
+/**
+ * 读取官方公开租户配置里的验证码 scene/prefix。
+ *
+ * 2026-12-15 起 `code/send` 强校验阿里云无痕验证码：不带 `captchaVerifyParam`
+ * 一律 `code:0001 校验参数异常`。scene 与 prefix 是租户级公开配置
+ * （`GET /api/tenant/config` 匿名可读），在服务端读取并只把这两个字段交给本地页，
+ * 不硬编码、不把整份租户配置（含密钥字段）暴露出去。
+ */
+async function readCaptchaConfig(deps: HandleDeps): Promise<{ sceneId: string; prefix: string } | undefined> {
+  try {
+    const resp = await deps.fetcher(`${deps.apiBase}/api/tenant/config`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!resp.ok) return undefined
+    const payload = await resp.json() as {
+      code?: string | number
+      data?: { openCaptcha?: number; captchaSceneId?: string; captchaPrefix?: string }
+    }
+    if (String(payload.code) !== '0000' && payload.code !== 0 && payload.code !== '0') return undefined
+    const data = payload.data
+    if (data?.openCaptcha !== 1) return undefined
+    if (typeof data.captchaSceneId !== 'string' || data.captchaSceneId.length === 0) return undefined
+    if (typeof data.captchaPrefix !== 'string' || data.captchaPrefix.length === 0) return undefined
+    return { sceneId: data.captchaSceneId, prefix: data.captchaPrefix }
+  } catch {
+    return undefined
+  }
+}
+
 async function handleRequest(
   request: IncomingMessage,
   response: ServerResponse,
@@ -133,6 +164,11 @@ async function handleRequest(
   if (request.method === 'GET' && url.pathname === NUWAX_LOGIN_PAGE_PATHS.login) {
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     response.end(renderNuwaxLoginPage())
+    return
+  }
+  if (request.method === 'GET' && url.pathname === NUWAX_LOGIN_PAGE_PATHS.captchaConfig) {
+    const config = await readCaptchaConfig(deps)
+    jsonOk(response, { enabled: config !== undefined, ...config })
     return
   }
   if (request.method === 'POST' && url.pathname === NUWAX_LOGIN_PAGE_PATHS.smsSend) {
@@ -224,6 +260,7 @@ export function renderNuwaxLoginPage(): string {
            background:#4f7cff; color:#fff; font-size:14px; cursor:pointer; }
   button:disabled { opacity:.5; cursor:not-allowed; }
   #send { width:auto; margin-top:0; padding:10px 12px; white-space:nowrap; background:#2f3542; }
+  #captcha { min-height:8px; }
   .msg { min-height:18px; margin-top:12px; font-size:13px; color:#ff7a7a; }
   .msg.ok { color:#5ad18a; }
 </style></head>
@@ -235,13 +272,16 @@ export function renderNuwaxLoginPage(): string {
   <label for="code">验证码</label>
   <div class="row"><input id="code" inputmode="numeric" placeholder="6 位验证码" autocomplete="one-time-code">
     <button id="send" type="button">发送验证码</button></div>
+  <div id="captcha"></div>
   <button id="submit" type="button">登录</button>
   <div class="msg" id="msg"></div>
 </div>
+<script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
 <script>
   var phoneEl=document.getElementById('phone'), codeEl=document.getElementById('code');
   var sendEl=document.getElementById('send'), submitEl=document.getElementById('submit');
   var msgEl=document.getElementById('msg');
+  var captchaToken='', captchaReady=false, captchaEl=document.getElementById('captcha');
   function say(text,ok){ msgEl.textContent=text||''; msgEl.className='msg'+(ok?' ok':''); }
   async function post(path,body){
     var res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -249,11 +289,51 @@ export function renderNuwaxLoginPage(): string {
     if(!res.ok||data.ok===false) throw new Error(data.error||('请求失败 '+res.status));
     return data;
   }
+  function runCaptcha(){
+    return new Promise(function(resolve,reject){
+      if(!captchaReady){ reject(new Error('验证码组件未就绪，请稍后重试')); return; }
+      captchaToken='';
+      try{
+        window.initAliyunCaptcha({
+          SceneId:window.__nuwaxCaptcha.sceneId, prefix:window.__nuwaxCaptcha.prefix,
+          region:'cn', mode:'popup', captchaStyle:'popup',
+          element:'#captcha',
+          verifyType:'3.0',
+          success:function(token){ captchaToken=token||''; resolve(captchaToken); },
+          error:function(){ reject(new Error('验证码验证失败，请重试')); }
+        });
+      }catch(e){ reject(e); }
+    });
+  }
+  (async function initCaptcha(){
+    try{
+      var res=await fetch('${NUWAX_LOGIN_PAGE_PATHS.captchaConfig}');
+      var cfg=await res.json();
+      if(!cfg.enabled){ say('上游未启用验证码，仍可尝试发送'); return; }
+      window.__nuwaxCaptcha=cfg;
+      await new Promise(function(resolve,reject){
+        var waited=0;
+        (function poll(){
+          if(typeof window.initAliyunCaptcha==='function'){ resolve(); return; }
+          if(waited>10000){ reject(new Error('验证码组件加载超时')); return; }
+          waited+=200; setTimeout(poll,200);
+        })();
+      });
+      captchaReady=true;
+    }catch(e){ say(e.message||String(e)); }
+  })();
   sendEl.addEventListener('click',async function(){
     var phone=phoneEl.value.trim(); if(!phone){say('请填写手机号');return;}
     sendEl.disabled=true; say('正在发送…',true);
-    try{ await post('${NUWAX_LOGIN_PAGE_PATHS.smsSend}',{phone:phone}); say('验证码已发送',true); }
-    catch(e){ say(e.message||String(e)); } finally{ sendEl.disabled=false; }
+    try{
+      if(window.__nuwaxCaptcha&&window.__nuwaxCaptcha.enabled){
+        if(!captchaToken) await runCaptcha();
+        if(!captchaToken) throw new Error('验证码未完成');
+      }
+      await post('${NUWAX_LOGIN_PAGE_PATHS.smsSend}',{phone:phone,captchaVerifyParam:captchaToken||undefined});
+      captchaToken=''; say('验证码已发送',true);
+    }
+    catch(e){ say(e.message||String(e)); captchaToken=''; } finally{ sendEl.disabled=false; }
   });
   submitEl.addEventListener('click',async function(){
     var phone=phoneEl.value.trim(), code=codeEl.value.trim();
