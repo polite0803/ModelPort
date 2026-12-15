@@ -164,6 +164,9 @@ export interface BrowserLoginOptions {
   timeoutMs?: number
   /** 默认隐藏；需要短信/滑块等交互时由 UI 调用 reveal() 显示同一窗口。 */
   hidden?: boolean
+  /** Cookie 读取范围与登录态判据按渠道注入，避免把某个站的 Cookie 名写死在 host 里。 */
+  cookieDomains: readonly string[]
+  sessionCookieNames: readonly string[]
   onProgress?(event: BrowserLoginProgress): void
 }
 

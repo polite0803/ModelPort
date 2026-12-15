@@ -140,3 +140,21 @@ test('两个小米账号的百分比取最小值，不相加成 200%', () => {
   assert.equal(summary.remaining, 35)
   assert.equal(summary.remainingUnit, 'percent')
 })
+
+test('文心快码人民币额度单列，绝不折算或相加进积分', () => {
+  const cnyRow = {
+    accountId: 'comate-1',
+    nickname: 'polite0803',
+    balance: { total: 1270.84, unit: 'cny' },
+  }
+  const onlyCny = summarizeChannelCredits([cnyRow])
+  assert.equal(onlyCny.remaining, 1270.84)
+  assert.equal(onlyCny.remainingUnit, 'cny')
+  assert.equal(onlyCny.accounts[0].unit, 'cny')
+
+  // 积分与人民币并存：总额只含积分，cny 留在明细行，标记混计。
+  const mixed = summarizeChannelCredits([cnyRow, creditRow])
+  assert.equal(mixed.remaining, 4428.19)
+  assert.equal(mixed.mixedUnits, true)
+  assert.equal(mixed.accounts.find(a => a.accountId === 'comate-1')?.unit, 'cny')
+})

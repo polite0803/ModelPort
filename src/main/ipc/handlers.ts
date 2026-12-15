@@ -7,6 +7,12 @@ import {
   revealDoubaoBrowserLogin,
   startDoubaoBrowserLogin,
 } from '../runtime/doubaoLogin'
+import {
+  cancelMimoBrowserLogin,
+  finishMimoBrowserLogin,
+  revealMimoBrowserLogin,
+  startMimoBrowserLogin,
+} from '../runtime/mimoLogin'
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import axios from 'axios'
@@ -1900,6 +1906,66 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     }
     return accountChannelManager.rpc('doubao.addAccount', {
       cookie: login.cookieHeader,
+      ...(typeof nickname === 'string' && nickname.trim() !== '' ? { nickname: nickname.trim() } : {}),
+    })
+  })
+
+  // MiMo（小米）「浏览器登录」：打开官方 Web Studio 的小米账号登录页，
+  // 由官方 JS 生成二维码并处理短信/密码分支。Cookie 只留在主进程，
+  // 最后交给渠道包新增的 `mimo.addAccount` 校验并落盘。
+  registerMainHandler(IpcChannels.MIMO_BROWSER_LOGIN_START, async () => {
+    try {
+      return { ok: true, jobId: startMimoBrowserLogin() }
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: error instanceof Error && error.name === 'DesktopOnlyError' ? 'desktop-only' : 'login_failed',
+          message: error instanceof Error ? error.message : '当前宿主不支持 MiMo 网页登录',
+        },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.MIMO_BROWSER_LOGIN_REVEAL, async (_, jobId: string) => {
+    try {
+      revealMimoBrowserLogin(jobId)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        error: { code: 'login_failed', message: error instanceof Error ? error.message : '无法打开登录窗口' },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.MIMO_BROWSER_LOGIN_CANCEL, async (_, jobId: string) => {
+    try {
+      cancelMimoBrowserLogin(jobId)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        error: { code: 'login_failed', message: error instanceof Error ? error.message : '取消登录失败' },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.MIMO_BROWSER_LOGIN_FINISH, async (_, jobId: string, nickname?: string) => {
+    let login
+    try {
+      login = await finishMimoBrowserLogin(jobId)
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: error instanceof Error && error.message.includes('取消') ? 'cancelled' : 'login_failed',
+          message: error instanceof Error ? error.message : 'MiMo 登录失败',
+        },
+      }
+    }
+    return accountChannelManager.rpc('mimo.addAccount', {
+      credential: JSON.stringify(login.credential),
       ...(typeof nickname === 'string' && nickname.trim() !== '' ? { nickname: nickname.trim() } : {}),
     })
   })

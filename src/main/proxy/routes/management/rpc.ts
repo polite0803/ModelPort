@@ -48,6 +48,10 @@ const NOT_EXPOSED: readonly string[] = [
   IpcChannels.DOUBAO_BROWSER_LOGIN_REVEAL,
   IpcChannels.DOUBAO_BROWSER_LOGIN_CANCEL,
   IpcChannels.DOUBAO_BROWSER_LOGIN_FINISH,
+  IpcChannels.MIMO_BROWSER_LOGIN_START,
+  IpcChannels.MIMO_BROWSER_LOGIN_REVEAL,
+  IpcChannels.MIMO_BROWSER_LOGIN_CANCEL,
+  IpcChannels.MIMO_BROWSER_LOGIN_FINISH,
 ]
 
 function fail(ctx: Context, status: number, code: string, message: string, channel: string): ManagementApiResponse {

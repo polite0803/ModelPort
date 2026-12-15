@@ -1,12 +1,23 @@
 /**
- * Loomy 工作区域协议（2026-12-10 抓包修正）。
+ * Loomy 工作区域协议（2026-12-15 字段名更正）。
  *
- * 事故形态：官方 Loomy 2.0 客户端显示积分 **0**，而 ModelPort 账号渠道显示
- * **5000**。原因是两边读的是两套账：
- * - 官方 2.0：`GET https://loomy.xunfei.cn/api/workspace/auth/points-summary`
- *   （Bearer session，响应 `{"success":true,"data":{…}}`）
- * - 我们：`GET https://loomyad.xunfei.cn/api/v1/points/records`
- *   （`{"code":"000000","data":{…}}`，仍回注册奖励 5000）
+ * ## 为什么重写这个测试
+ *
+ * 上一版测试用**臆造的字段名**（`permanentBalance` / `dailyBalance` /
+ * `currentBalance` / `dailyQuota` / `dailyConsumed` / `alreadyProcessed`）
+ * 造样本，把一个**真缺陷**锁死了：这些字段名在官方 2.0.0 客户端源码里
+ * **全仓 0 命中**（官方读的是 `permanent` / `daily`）。于是
+ * `readLoomyWorkspaceCredit` 永远读不到 → `?? 0` 把「读不到」写成 **0** →
+ * 面板永远显示「剩余积分 0」，且选号器把有永久积分的号判成 `none` 档
+ * **直接从候选里剔除**。
+ *
+ * 本版改用**真实响应形状**（2026-12-15 活体抓包）：
+ * ```
+ * GET https://loomy.xunfei.cn/api/workspace/auth/points-summary
+ * {"success":true,"data":{"permanent":0,"daily":0,
+ *  "dailyCheckIn":{"status":"available","amount":5000,
+ *                  "businessDate":"2026-12-15","resetsAt":"2026-12-15T16:00:00.000Z"}}}
+ * ```
  *
  * 判据放在零导入的 `loomy.ts`，可直接 import 真实现。
  */
@@ -24,23 +35,24 @@ import {
   loomyWorkspaceHeaders,
   parseLoomyEnvelope,
   parseLoomyWorkspaceEnvelope,
+  readLoomyDailyCheckIn,
   readLoomyWorkspaceCredit,
 } from '../../vendor/channel-pack/src/loomy.ts'
 
 const ROOT = process.cwd()
 
-/** 抓包原文（官方 2.0，2026-12-10 23:08:05）。 */
+/** 活体抓包原文（官方 2.0.0，2026-12-15）。 */
 const OFFICIAL_SAMPLE = {
   success: true,
   data: {
-    alreadyProcessed: true,
-    currentBalance: 0,
-    permanentBalance: 0,
-    dailyBalance: 0,
-    dailyQuota: 0,
-    dailyConsumed: 0,
-    dailyCycleDate: '2026-12-10',
-    registerReward: 0,
+    permanent: 0,
+    daily: 0,
+    dailyCheckIn: {
+      status: 'available',
+      amount: 5000,
+      businessDate: '2026-12-15',
+      resetsAt: '2026-12-15T16:00:00.000Z',
+    },
   },
 }
 
@@ -69,35 +81,53 @@ test('工作区域失败信封的文案在 error，不在 desc', () => {
   assert.equal(parsed.message, '会话已失效')
 })
 
-test('官方 0 分就是 0，不是「读不到」', () => {
+test('官方 0 分就是 0，但签到态要能读出来（今日 5000 可领取未领）', () => {
   assert.deepEqual(readLoomyWorkspaceCredit(OFFICIAL_SAMPLE.data), {
     permanent: 0,
     daily: 0,
     total: 0,
-    dailyQuota: 0,
-    dailyConsumed: 0,
-    dailyCycleDate: '2026-12-10',
+    dailyCheckInStatus: 'available',
+    dailyQuota: 5000,
+    dailyCycleDate: '2026-12-15',
+    dailyResetsAt: '2026-12-15T16:00:00.000Z',
   })
 })
 
-test('有余额时两个池分开读，总分取 currentBalance', () => {
+test('有余额时两个池分开读，总分 = permanent + daily（服务端不返回总分）', () => {
   assert.deepEqual(
-    readLoomyWorkspaceCredit({ permanentBalance: 15000, dailyBalance: 4992, currentBalance: 19992, dailyQuota: 5000 }),
-    { permanent: 15000, daily: 4992, total: 19992, dailyQuota: 5000, dailyConsumed: undefined, dailyCycleDate: undefined },
+    readLoomyWorkspaceCredit({ permanent: 15000, daily: 4992 }),
+    { permanent: 15000, daily: 4992, total: 19992 },
   )
 })
 
-test('总分缺失时用两池之和；两池都缺返回 null（不编造 0）', () => {
-  assert.equal(readLoomyWorkspaceCredit({ permanentBalance: 10, dailyBalance: 5 })?.total, 15)
-  assert.equal(readLoomyWorkspaceCredit({ dailyBalance: 5 }), null)
+test('两池都缺返回 null（不编造 0）', () => {
+  assert.equal(readLoomyWorkspaceCredit({ permanent: 10, daily: 5 })?.total, 15)
+  assert.equal(readLoomyWorkspaceCredit({ daily: 5 }), null)
   assert.equal(readLoomyWorkspaceCredit(null), null)
   assert.equal(readLoomyWorkspaceCredit([]), null)
 })
 
-test('工作区域用 Bearer、业务域用 token，两者都带官方身份头', () => {
+test('回归：臆造的旧字段名（permanentBalance / currentBalance）读不到', () => {
+  // 这些字段名在官方 2.0.0 源码里不存在（官方读 permanent / daily）。
+  // 若实现又改回读它们，本用例必须失败。
+  assert.equal(readLoomyWorkspaceCredit({ permanentBalance: 15000, currentBalance: 19992 }), null)
+})
+
+test('dailyCheckIn 四个字段缺一即视为无有效签到态（与官方判据一致）', () => {
+  assert.equal(readLoomyDailyCheckIn(OFFICIAL_SAMPLE.data.dailyCheckIn)?.status, 'available')
+  assert.equal(readLoomyDailyCheckIn({ ...OFFICIAL_SAMPLE.data.dailyCheckIn, status: 'weird' }), null)
+  assert.equal(readLoomyDailyCheckIn({ ...OFFICIAL_SAMPLE.data.dailyCheckIn, amount: -1 }), null)
+  assert.equal(readLoomyDailyCheckIn({ ...OFFICIAL_SAMPLE.data.dailyCheckIn, amount: 1.5 }), null)
+  assert.equal(readLoomyDailyCheckIn({ ...OFFICIAL_SAMPLE.data.dailyCheckIn, businessDate: '2026/12/15' }), null)
+  assert.equal(readLoomyDailyCheckIn({ ...OFFICIAL_SAMPLE.data.dailyCheckIn, resetsAt: 'not-a-date' }), null)
+  assert.equal(readLoomyDailyCheckIn(undefined), null)
+})
+
+test('工作区域与业务域的鉴权头：工作区域两个都发，业务域只发 token', () => {
   const workspace = loomyWorkspaceHeaders('abc')
+  // 官方 2.0.0 的工作区取数走 `headers.set('token', account.session)`（小写 token）。
+  assert.equal(workspace.token, 'abc')
   assert.equal(workspace.Authorization, 'Bearer abc')
-  assert.equal(workspace.token, undefined, '工作区域不认小写 token')
 
   const business = loomyBusinessHeaders('abc')
   assert.equal(business.token, 'abc')
@@ -112,7 +142,7 @@ test('工作区域用 Bearer、业务域用 token，两者都带官方身份头'
 
 test('UA 与 x-loomy-client 的版本永远是同一段', () => {
   const identity = loomyIdentityHeaders('2.3.1')
-  assert.match(identity['User-Agent']!, /Loomy\/2\.3\.1 /)
+  assert.match(identity['User-Agent']!, /Loomy\/2.3\.1 /)
   assert.equal(identity['x-loomy-client'], 'loomy-desktop/2.3.1')
 
   const previous = process.env.MODELPORT_LOOMY_VERSION
@@ -141,4 +171,26 @@ test('余额链路真的切到工作区域：不再用 loomyad 的 points/record
     '余额又读回旧账本（会显示官方已不存在的 5000）',
   )
   assert.equal(LOOMY_WORKSPACE_BASE, 'https://loomy.xunfei.cn/api/workspace')
+})
+
+test('签到端点必须是工作区的 points/daily-check-in（业务域 first-login 已 404）', () => {
+  const source = readFileSync(
+    join(ROOT, 'vendor', 'channel-pack', 'src', 'loomy-credits.ts'),
+    'utf8',
+  )
+  assert.match(source, /'\/points\/daily-check-in'/)
+  assert.doesNotMatch(source, /'\/points\/first-login'/)
+  // 写端点必须走工作区域作用域。
+  assert.match(source, /businessDate: detail\.dailyCycleDate/)
+})
+
+test('选号分档的字段名与上游一致（permanent / daily，不是 permanentBalance / dailyBalance）', () => {
+  const rank = readFileSync(
+    join(ROOT, 'vendor', 'channel-pack', 'src', 'loomy-balance-rank.ts'),
+    'utf8',
+  )
+  assert.match(rank, /balance\.daily/)
+  assert.match(rank, /balance\.permanent/)
+  assert.doesNotMatch(rank, /balance\.dailyBalance/)
+  assert.doesNotMatch(rank, /balance\.permanentBalance/)
 })

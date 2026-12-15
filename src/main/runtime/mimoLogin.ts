@@ -1,0 +1,129 @@
+/**
+ * MiMo（小米）账号的浏览器自动登录（桌面端专用）。
+ *
+ * 旧流程要求用户先装小米 MiMo 客户端，再从凭据库里抄
+ * `passToken/cUserId/userId` 三个 Cookie；这里改为打开官方 Web Studio 的
+ * 小米账号登录页，让官方 JS 完成二维码/短信/密码认证，主进程只在隔离
+ * 的 Electron session 里读取登录后的 Cookie。
+ *
+ * 进度事件只携带登录状态和官方二维码图片，绝不携带 Cookie。Cookie
+ * 最终交给渠道包的 `mimo.addAccount` RPC 校验并写入账号池。
+ */
+import {
+  getHost,
+  requireDesktop,
+  type BrowserCookie,
+  type BrowserLoginProgress,
+  type BrowserLoginSession,
+} from './host'
+import { IpcChannels } from '../ipc/channels'
+
+/** 官方 Web Studio 登录入口：302 到小米账号登录，完成后回到 MiMo Studio。 */
+const MIMO_LOGIN_URL = 'https://aistudio.xiaomimimo.com/open-apis/v1/genLoginUrl?currentPath=/?forcePage=claw'
+/** 内存 partition：不持久化，进程退出即消失。 */
+const MIMO_LOGIN_PARTITION = 'modelport-mimo-login'
+/** 小米账号登录域与 MiMo 业务域都要读取；`passToken` 落在业务域。 */
+const MIMO_COOKIE_DOMAINS = ['xiaomimimo.com', 'mimo.mi.com', 'xiaomi.com'] as const
+/** 登录态判据：passToken 非空才是 MiMo 可重试的凭据。 */
+const MIMO_SESSION_COOKIE_NAMES = ['passToken'] as const
+
+export interface MimoLoginResult {
+  /** 可直接交给 `mimo.addAccount` 序列化的 MiMo 凭据。 */
+  credential: {
+    passToken: string
+    cUserId?: string
+    userId?: string
+    savedAtMs: number
+    /**
+     * `passToken` 实际所在的 Cookie 域。
+     *
+     * ⚠️ 必须带上：小米�� `passToken` 是 **host-only cookie**，只对签发它的
+     * host 有效。登录入口是 `mimo.mi.com`（它 302 过去），而 API 在
+     * `mimo-server-cn.xiaomimimo.com` —— 两个域不在同一棵树下。把域记下来，
+     * 取数时才种到正确的域上；否则上游永远 401，却被误报成
+     * 「凭据未配置或缺少 passToken」（2026-12-15 用户报障）。
+     */
+    cookieDomain?: string
+  }
+}
+
+/** 登录进度事件的载荷。只含状态与二维码图片，绝不携带 Cookie。 */
+export interface MimoLoginProgress extends BrowserLoginProgress {
+  jobId: string
+}
+
+interface LoginJob {
+  session: BrowserLoginSession
+  /** start 时只调用一次 waitForSession，finish 等待同一份结果。 */
+  result: Promise<MimoLoginResult>
+}
+
+/** 当前在等的登录任务；一个时刻只允许一个 MiMo 登录对话框。 */
+const activeJobs = new Map<string, LoginJob>()
+
+/** 只保留 MiMo 业务真正需要的三个 Cookie；其余小米登录 Cookie 不写进凭据。 */
+export function buildMimoCredential(cookies: readonly BrowserCookie[]): MimoLoginResult['credential'] {
+  const wanted = new Map<string, string>()
+  /** cookie 名 → 它实际所在的域。 */
+  const domains = new Map<string, string>()
+  for (const item of cookies) {
+    if (!['passToken', 'cUserId', 'userId'].includes(item.name)) continue
+    if (item.value === '' || item.value === 'EXPIRED') continue
+    wanted.set(item.name, item.value)
+    const domain = (item.domain ?? '').trim().toLowerCase().replace(/^\./, '')
+    if (domain.length > 0 && !domains.has(item.name)) domains.set(item.name, domain)
+  }
+  const passToken = wanted.get('passToken') ?? ''
+  if (passToken === '') throw new Error('未取得 MiMo 登录态，请重新登录')
+  // 记下 passToken 的真实域：它是 host-only cookie，种错域等于没带。
+  const cookieDomain = domains.get('passToken')
+  return {
+    passToken,
+    ...wanted.has('cUserId') ? { cUserId: wanted.get('cUserId')! } : {},
+    ...wanted.has('userId') ? { userId: wanted.get('userId')! } : {},
+    savedAtMs: Date.now(),
+    ...cookieDomain !== undefined ? { cookieDomain } : {},
+  }
+}
+
+/** 启动 MiMo 官方网页登录。返回的 jobId 用来收进度和取消。 */
+export function startMimoBrowserLogin(): string {
+  const desktop = requireDesktop('mimo-browser-login')
+  const jobId = `mimo-login-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const publish = (event: BrowserLoginProgress): void => {
+    getHost().push(IpcChannels.MIMO_LOGIN_PROGRESS, { jobId, ...event } satisfies MimoLoginProgress)
+  }
+  const session = desktop.openBrowserLogin({
+    url: MIMO_LOGIN_URL,
+    partition: MIMO_LOGIN_PARTITION,
+    hidden: true,
+    cookieDomains: MIMO_COOKIE_DOMAINS,
+    sessionCookieNames: MIMO_SESSION_COOKIE_NAMES,
+    onProgress: publish,
+  })
+  const result = session.waitForSession().then(({ cookies }) => ({ credential: buildMimoCredential(cookies) }))
+  activeJobs.set(jobId, { session, result })
+  void result.catch(() => undefined).finally(() => {
+    activeJobs.delete(jobId)
+  })
+  return jobId
+}
+
+/** 完成登录：await start 已经启动的那一次等待，成功后才把凭据交给调用方。 */
+export async function finishMimoBrowserLogin(jobId: string): Promise<MimoLoginResult> {
+  const job = activeJobs.get(jobId)
+  if (job === undefined) throw new Error('登录任务不存在或已结束，请重新发起')
+  return job.result
+}
+
+/** 显示同一个官方网页窗口，供短信/滑块等必须交互的登录分支使用。 */
+export function revealMimoBrowserLogin(jobId: string): void {
+  activeJobs.get(jobId)?.session.reveal()
+}
+
+/** 取消登录：关闭窗口、清空内存 partition，等待由窗口关闭事件 settle。 */
+export function cancelMimoBrowserLogin(jobId: string): void {
+  const job = activeJobs.get(jobId)
+  if (job === undefined) return
+  void job.session.dispose()
+}

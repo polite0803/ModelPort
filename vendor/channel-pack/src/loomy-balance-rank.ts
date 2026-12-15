@@ -15,9 +15,14 @@
  *
  * | 档位 | 判据 | 含义 |
  * |---|---|---|
- * | 1 | `dailyBalance > 0` | 有今日赠送额度（每天 5000，**优先用**） |
- * | 2 | `permanentBalance > 0` | 只剩永久积分 |
+ * | 1 | `daily > 0` | 有今日赠送额度（**优先用**） |
+ * | 2 | `permanent > 0` | 只剩永久积分 |
  * | 3 | 其余（含**查询失败**） | 无可用余额 |
+ *
+ * ⚠️ 字段名与**上游响应**一致（工作区 `points-summary` 的 `permanent` / `daily`），
+ * 不是「余额后缀」式的自造名 —— 2026-12-15 修正：此前叫 `permanentBalance` /
+ * `dailyBalance`，与上游字段对不上，导致分档恒为 0、账号被判成 `none` 档
+ * **直接从候选里剔除**。
  *
  * ⚠️ **档内保持传入顺序**（= 用户在 Channel Pack 拖拽的手动顺序），**不重排** ——
  * 与 `getAvailableAccount` 的既有语义一致（用户明确要求）。
@@ -30,9 +35,9 @@
 
 /** 账号余额档位。数字越小越优先。 */
 export const LOOMY_BALANCE_TIER = Object.freeze({
-  /** 有今日赠送额度（`dailyBalance > 0`）—— 优先消耗它（每天刷新、不用会浪费）。 */
+  /** 有今日赠送额度（`daily > 0`）—— 优先消耗它（每天刷新、不用会浪费）。 */
   daily: 0,
-  /** 只剩永久积分（`permanentBalance > 0`）。 */
+  /** 只剩永久积分（`permanent > 0`）。 */
   permanent: 1,
   /** 无余额 / 查询失败。 */
   none: 2,
@@ -44,9 +49,9 @@ export type LoomyBalanceTier = (typeof LOOMY_BALANCE_TIER)[keyof typeof LOOMY_BA
 export interface LoomyAccountBalance {
   id: string
   /** 今日赠送额度余额；`undefined` = 查询失败。 */
-  dailyBalance?: number
+  daily?: number
   /** 永久积分余额；`undefined` = 查询失败。 */
-  permanentBalance?: number
+  permanent?: number
 }
 
 /**
@@ -79,15 +84,15 @@ export interface LoomyTierOptions {
  */
 export function loomyBalanceTier(
   balance: {
-    dailyBalance?: number
-    permanentBalance?: number
+    daily?: number
+    permanent?: number
   },
   options: LoomyTierOptions = {},
 ): LoomyBalanceTier {
-  const daily = positiveNumber(balance.dailyBalance)
+  const daily = positiveNumber(balance.daily)
   if (daily > 0) return LOOMY_BALANCE_TIER.daily
   if (options.allowPermanent === false) return LOOMY_BALANCE_TIER.none
-  const permanent = positiveNumber(balance.permanentBalance)
+  const permanent = positiveNumber(balance.permanent)
   if (permanent > 0) return LOOMY_BALANCE_TIER.permanent
   return LOOMY_BALANCE_TIER.none
 }

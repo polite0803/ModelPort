@@ -21,7 +21,7 @@ import {
   Undo2,
   UserMinus,
 } from 'lucide-react'
-import type { DoubaoLoginProgress } from '../../../shared/api'
+import type { DoubaoLoginProgress, MimoLoginProgress } from '../../../shared/api'
 import type {
   ChannelAccountView,
   ChannelAutoCheckin,
@@ -175,9 +175,12 @@ interface CredentialAddState {
   apiKey: string
   nickname: string
   busy: boolean
-  /** 豆包官方网页登录任务；只在主进程持有 Cookie，这里只有 jobId/二维码图片。 */
+  /** 自动网页登录失败后，是否展示手工凭据入口。 */
+  manual: boolean
+  /** 官方网页登录任务；只在主进程持有 Cookie，这里只有 jobId/二维码图片。 */
   loginJobId?: string
-  loginPhase?: DoubaoLoginProgress['phase']
+  loginProvider?: 'doubao' | 'mimo'
+  loginPhase?: DoubaoLoginProgress['phase'] | MimoLoginProgress['phase']
   qrDataUrl?: string
   error?: string
 }
@@ -540,7 +543,7 @@ export function Channels() {
           .then(result => {
             if (!result.ok) {
               setCredentialAdd(prev => prev === null || prev.loginJobId !== current.loginJobId ? prev : {
-                ...prev, busy: false, error: result.error?.message ?? t('channels.credential.qrFailed'),
+                ...prev, busy: false, manual: true, error: result.error?.message ?? t('channels.credential.qrFailed'),
               })
               return
             }
@@ -550,7 +553,7 @@ export function Channels() {
           })
           .catch(() => {
             setCredentialAdd(prev => prev === null || prev.loginJobId !== current.loginJobId ? prev : {
-              ...prev, busy: false, error: t('channels.credential.qrFailed'),
+              ...prev, busy: false, manual: true, error: t('channels.credential.qrFailed'),
             })
           })
       }
@@ -561,12 +564,61 @@ export function Channels() {
         ...(payload.phase === 'failed' || payload.phase === 'timeout' || payload.phase === 'cancelled'
           ? {
             busy: false,
+            manual: true,
             error: t(`channels.credential.qr${payload.phase[0].toUpperCase()}${payload.phase.slice(1)}`),
           }
           : {}),
       }
     })
   }), [t, toast, refresh])
+
+  // MiMo 官方网页登录进度：与豆包同一套二维码传输边界——渲染层只拿二维码图片，
+  // passToken/cUserId/userId 只在主进程里交给 `mimo.addAccount`。
+  useEffect(() => window.electronAPI.channels.onMimoLoginProgress(payload => {
+    setCredentialAdd(current => {
+      if (current === null || current.channel.id !== 'mimo' || current.loginJobId !== payload.jobId) return current
+      if (payload.phase === 'success') {
+        void window.electronAPI.channels.mimoBrowserLoginFinish(current.loginJobId!, current.nickname)
+          .then(result => {
+            if (!result.ok) {
+              setCredentialAdd(prev => prev === null || prev.loginJobId !== current.loginJobId ? prev : {
+                ...prev, busy: false, manual: true, error: result.error?.message ?? t('channels.credential.mimoQrFailed'),
+              })
+              return
+            }
+            setCredentialAdd(null)
+            toast({ title: t('channels.credential.mimoAdded') })
+            void refresh()
+          })
+          .catch(() => {
+            setCredentialAdd(prev => prev === null || prev.loginJobId !== current.loginJobId ? prev : {
+              ...prev, busy: false, manual: true, error: t('channels.credential.mimoQrFailed'),
+            })
+          })
+      }
+      return {
+        ...current,
+        loginPhase: payload.phase,
+        ...(payload.qrDataUrl !== undefined ? { qrDataUrl: payload.qrDataUrl } : {}),
+        ...(payload.phase === 'failed' || payload.phase === 'timeout' || payload.phase === 'cancelled'
+          ? {
+            busy: false,
+            manual: true,
+            error: t(`channels.credential.${payload.phase === 'failed' ? 'mimoQrFailed' : payload.phase === 'timeout' ? 'mimoQrTimeout' : 'mimoQrCancelled'}`),
+          }
+          : {}),
+      }
+    })
+  }), [t, toast, refresh])
+
+  // 豆包 / MiMo 点「添加账号」后直接进入官方网页登录，不再先展示一张手工 Cookie
+  // 表单；只有自动登录失败或用户主动点「手工填写」时才回落到表单。
+  useEffect(() => {
+    const current = credentialAdd
+    if (current === null || current.busy || current.manual || current.loginJobId !== undefined) return
+    if (current.channel.id === 'doubao') void startDoubaoQrLogin(current)
+    if (current.channel.id === 'mimo') void startMimoWebLogin(current)
+  }, [credentialAdd])
 
   // 「走系统代理」是整份配置里的一格；写入走 `config.update`，其它窗口/管理 API
   // 改了同一格时靠 `CONFIG_CHANGED` 同步，不在这里维护第二份状态。
@@ -704,13 +756,16 @@ export function Channels() {
   }
 
   const openCredentialAdd = (channel: ChannelView) => {
-    setCredentialAdd({ channel, apiKey: '', nickname: '', busy: false })
+    setCredentialAdd({ channel, apiKey: '', nickname: '', busy: false, manual: false })
   }
 
   const closeCredentialAdd = () => {
     const current = credentialAdd
     if (current?.loginJobId !== undefined) {
-      void window.electronAPI.channels.doubaoBrowserLoginCancel(current.loginJobId)
+      const cancel = current.loginProvider === 'mimo'
+        ? window.electronAPI.channels.mimoBrowserLoginCancel
+        : window.electronAPI.channels.doubaoBrowserLoginCancel
+      void cancel(current.loginJobId)
     }
     setCredentialAdd(null)
   }
@@ -758,16 +813,19 @@ export function Channels() {
   }
 
   /** 豆包官方网页扫码登录：只拉起任务，二维码通过进度事件回到本页。 */
-  const startDoubaoQrLogin = async () => {
-    const current = credentialAdd
-    if (current === null || current.busy || current.channel.id !== 'doubao') return
-    setCredentialAdd({ ...current, busy: true, error: undefined, loginPhase: 'starting', qrDataUrl: undefined })
+  const startDoubaoQrLogin = async (current: CredentialAddState | null = credentialAdd) => {
+    if (current === null || current.channel.id !== 'doubao') return
+    setCredentialAdd({
+      ...current, busy: true, error: undefined, loginProvider: 'doubao',
+      loginPhase: 'starting', qrDataUrl: undefined,
+    })
     try {
       const result = await window.electronAPI.channels.doubaoBrowserLoginStart()
       if (!result.ok || result.jobId === undefined) {
         setCredentialAdd(prev => prev === null ? null : {
           ...prev,
           busy: false,
+          manual: true,
           error: result.error?.message ?? t('channels.credential.qrFailed'),
         })
         return
@@ -778,7 +836,34 @@ export function Channels() {
       setCredentialAdd(prev => prev === null ? null : {
         ...prev,
         busy: false,
+        manual: true,
         error: error instanceof Error ? error.message : t('channels.credential.qrFailed'),
+      })
+    }
+  }
+
+  /** MiMo 官方网页登录：只拉起任务，二维码通过进度事件回到本页。 */
+  const startMimoWebLogin = async (current: CredentialAddState | null = credentialAdd) => {
+    if (current === null || current.channel.id !== 'mimo') return
+    setCredentialAdd({
+      ...current, busy: true, error: undefined, loginProvider: 'mimo',
+      loginPhase: 'starting', qrDataUrl: undefined,
+    })
+    try {
+      const result = await window.electronAPI.channels.mimoBrowserLoginStart()
+      if (!result.ok || result.jobId === undefined) {
+        setCredentialAdd(prev => prev === null ? null : {
+          ...prev, busy: false, manual: true, error: result.error?.message ?? t('channels.credential.mimoQrFailed'),
+        })
+        return
+      }
+      setCredentialAdd(prev => prev === null ? null : { ...prev, loginJobId: result.jobId })
+    } catch (error) {
+      setCredentialAdd(prev => prev === null ? null : {
+        ...prev,
+        busy: false,
+        manual: true,
+        error: error instanceof Error ? error.message : t('channels.credential.mimoQrFailed'),
       })
     }
   }
@@ -1550,6 +1635,8 @@ export function Channels() {
             && creditState.remainingUnit === 'token'
           const percentHeader = creditState !== undefined && creditState !== 'loading'
             && creditState.remainingUnit === 'percent'
+          const cnyHeader = creditState !== undefined && creditState !== 'loading'
+            && creditState.remainingUnit === 'cny'
           const modelState = models[channel.id]
           const modelList = Array.isArray(modelState) ? modelState : []
           const modelsOpen = openModels[channel.id] === true
@@ -1698,7 +1785,7 @@ export function Channels() {
                               ? t('channels.creditsLimited')
                               : creditState !== undefined && creditState.status === 'no-endpoint'
                                 ? t('channels.creditsNoEndpoint')
-                                : creditState !== undefined && creditState.status === 'unknown'
+                                : creditState !== undefined && creditState.status === 'no-record'
                                   ? t('channels.creditsUnknown')
                                   : creditState !== undefined && creditState.unsupported === true
                                     ? t('channels.creditsUnsupported')
@@ -1723,9 +1810,11 @@ export function Channels() {
                             ? t('channels.creditsQuota')
                             : percentHeader
                               ? t('channels.statCreditsPercent')
-                              : creditState.remainingUnit === 'token'
-                                ? t('channels.statCreditsToken')
-                                : t('channels.statCredits')}
+                              : cnyHeader
+                                ? t('channels.statCreditsCny')
+                                : creditState.remainingUnit === 'token'
+                                  ? t('channels.statCreditsToken')
+                                  : t('channels.statCredits')}
                       </span>
                       {creditState.reported > 0 && (
                         <span>
@@ -1756,7 +1845,7 @@ export function Channels() {
                             ? t('channels.creditsLimited')
                             : account.status === 'no-endpoint'
                               ? t('channels.creditsNoEndpoint')
-                              : account.status === 'unknown'
+                              : account.status === 'no-record'
                                 ? t('channels.creditsUnknown')
                                 : undefined
                         const at = account.lastAt !== undefined
@@ -1766,7 +1855,7 @@ export function Channels() {
                           ? t('channels.creditsLastSuccess', { time: at })
                           : account.status === 'limited'
                             ? t('channels.creditsLastLimited', { time: at })
-                            : account.status === 'unknown'
+                            : account.status === 'no-record'
                               ? t('channels.creditsNoRecord')
                               : undefined
                         const note = [statusNote, account.note].filter(Boolean).join('；')
@@ -1795,6 +1884,9 @@ export function Channels() {
                                       )}
                                       {account.remaining !== undefined && account.unit === 'percent' && (
                                         <span className="text-muted-foreground">%</span>
+                                      )}
+                                      {account.remaining !== undefined && account.unit === 'cny' && (
+                                        <span className="text-muted-foreground"> 元</span>
                                       )}
                                     </span>
                                   )}
@@ -2368,15 +2460,30 @@ export function Channels() {
         <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
             <DialogTitle>{t('channels.credential.title', { name: credentialAdd?.channel.name })}</DialogTitle>
-            <DialogDescription>{t('channels.credential.hint')}</DialogDescription>
+            <DialogDescription>
+              {credentialAdd?.manual === true
+                ? (credentialAdd?.channel.id === 'mimo'
+                  ? t('channels.credential.mimoManualHint')
+                  : t('channels.credential.manualHint'))
+                : credentialAdd?.channel.id === 'mimo'
+                  ? t('channels.credential.mimoHint')
+                  : credentialAdd?.channel.id === 'doubao'
+                    ? t('channels.credential.hint')
+                    : undefined}
+            </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-3 text-sm">
+
+            {(credentialAdd?.manual === true
+              || (credentialAdd?.channel.id !== 'doubao' && credentialAdd?.channel.id !== 'mimo')) && (
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground" htmlFor="channel-credential-key">
                 {credentialAdd?.channel.id === 'doubao'
                   ? t('channels.credential.keyLabelDoubao')
-                  : t('channels.credential.keyLabel')}
+                  : credentialAdd?.channel.id === 'mimo'
+                    ? t('channels.credential.mimoKeyLabel')
+                    : t('channels.credential.keyLabel')}
               </label>
               <Input
                 id="channel-credential-key"
@@ -2387,12 +2494,15 @@ export function Channels() {
                 value={credentialAdd?.apiKey ?? ''}
                 placeholder={credentialAdd?.channel.id === 'doubao'
                   ? t('channels.credential.keyPlaceholderDoubao')
-                  : t('channels.credential.keyPlaceholder')}
+                  : credentialAdd?.channel.id === 'mimo'
+                    ? t('channels.credential.mimoKeyPlaceholder')
+                    : t('channels.credential.keyPlaceholder')}
                 onChange={event => setCredentialAdd(current => current === null
                   ? null
                   : { ...current, apiKey: event.target.value, error: undefined })}
               />
             </div>
+            )}
 
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground" htmlFor="channel-credential-nickname">
@@ -2413,20 +2523,9 @@ export function Channels() {
             {credentialAdd?.error !== undefined && (
               <p className="text-destructive">{credentialAdd.error}</p>
             )}
-            <p className="text-xs text-muted-foreground">{t('channels.credential.anonymousHint')}</p>
-            {credentialAdd?.channel.id === 'doubao' && (
+            {(credentialAdd?.channel.id === 'doubao' || credentialAdd?.channel.id === 'mimo')
+              && credentialAdd.manual !== true && (
               <div className="space-y-2 rounded-md border bg-muted/30 p-3">
-                <p className="text-xs text-muted-foreground">{t('channels.credential.qrLoginHint')}</p>
-                {credentialAdd.loginPhase !== undefined && credentialAdd.qrDataUrl === undefined && (
-                  <p className="text-xs">
-                    {t(credentialAdd.loginPhase === 'starting' ? 'channels.credential.qrStarting'
-                      : credentialAdd.loginPhase === 'browser' ? 'channels.credential.qrBrowser'
-                      : credentialAdd.loginPhase === 'success' ? 'channels.credential.qrSuccess'
-                      : credentialAdd.loginPhase === 'failed' ? 'channels.credential.qrFailed'
-                      : credentialAdd.loginPhase === 'timeout' ? 'channels.credential.qrTimeout'
-                      : 'channels.credential.qrStartingTitle')}
-                  </p>
-                )}
                 {credentialAdd.loginPhase === 'qr' && credentialAdd.qrDataUrl !== undefined && (
                   <p className="text-xs">{t('channels.credential.qrReady')}</p>
                 )}
@@ -2437,6 +2536,18 @@ export function Channels() {
                     className="mx-auto h-48 w-48 rounded-md bg-white p-2"
                   />
                 )}
+                {credentialAdd.loginPhase !== undefined && credentialAdd.qrDataUrl === undefined && (
+                  <p className="text-xs text-muted-foreground">
+                    {t(credentialAdd.channel.id === 'mimo'
+                      ? `channels.credential.mimo${credentialAdd.loginPhase[0].toUpperCase()}${credentialAdd.loginPhase.slice(1)}`
+                      : credentialAdd.loginPhase === 'starting' ? 'channels.credential.qrStarting'
+                        : credentialAdd.loginPhase === 'browser' ? 'channels.credential.qrBrowser'
+                          : credentialAdd.loginPhase === 'success' ? 'channels.credential.qrSuccess'
+                            : credentialAdd.loginPhase === 'failed' ? 'channels.credential.qrFailed'
+                            : credentialAdd.loginPhase === 'timeout' ? 'channels.credential.qrTimeout'
+                            : 'channels.credential.qrStartingTitle')}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -2444,51 +2555,36 @@ export function Channels() {
           <DialogFooter className="gap-2">
             <Button
               variant="outline"
-              disabled={credentialAdd?.busy === true && credentialAdd?.channel.id !== 'doubao'}
+              disabled={credentialAdd?.busy === true && credentialAdd?.channel.id !== 'doubao' && credentialAdd?.channel.id !== 'mimo'}
               onClick={() => closeCredentialAdd()}
             >
-              {credentialAdd?.channel.id === 'doubao' && credentialAdd.busy === true
+              {(credentialAdd?.channel.id === 'doubao' || credentialAdd?.channel.id === 'mimo') && credentialAdd.busy === true
                 ? t('channels.credential.qrCancel')
                 : t('common.cancel')}
             </Button>
-            {credentialAdd?.channel.id === 'doubao' && (
+            {(credentialAdd?.channel.id !== 'doubao' && credentialAdd?.channel.id !== 'mimo')
+              || credentialAdd?.manual === true ? (
               <>
                 <Button
                   variant="secondary"
-                  disabled={credentialAdd.busy === true || credentialAdd.loginJobId === undefined}
-                  onClick={() => {
-                    if (credentialAdd.loginJobId !== undefined) {
-                      void window.electronAPI.channels.doubaoBrowserLoginReveal(credentialAdd.loginJobId)
-                    }
-                  }}
+                  disabled={credentialAdd?.busy === true || credentialAdd?.channel.credentialAdd?.anonymous === undefined}
+                  onClick={() => void submitCredentialAdd('anonymous')}
                 >
-                  {t('channels.credential.qrOpenBrowser')}
+                  {t('channels.credential.addAnonymous')}
                 </Button>
                 <Button
-                  disabled={credentialAdd.busy === true}
-                  onClick={() => void startDoubaoQrLogin()}
+                  disabled={credentialAdd?.busy === true || credentialAdd?.channel.credentialAdd?.withKey === undefined}
+                  onClick={() => void submitCredentialAdd('key')}
                 >
-                  {credentialAdd.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  {t('channels.credential.qrLogin')}
+                  {credentialAdd?.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {credentialAdd?.channel.id === 'doubao'
+                    ? t('channels.credential.addKeyDoubao')
+                    : credentialAdd?.channel.id === 'mimo'
+                      ? t('channels.credential.mimoAddKey')
+                      : t('channels.credential.addKey')}
                 </Button>
               </>
-            )}
-            <Button
-              variant="secondary"
-              disabled={credentialAdd?.busy === true || credentialAdd?.channel.credentialAdd?.anonymous === undefined}
-              onClick={() => void submitCredentialAdd('anonymous')}
-            >
-              {t('channels.credential.addAnonymous')}
-            </Button>
-            <Button
-              disabled={credentialAdd?.busy === true || credentialAdd?.channel.credentialAdd?.withKey === undefined}
-              onClick={() => void submitCredentialAdd('key')}
-            >
-              {credentialAdd?.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {credentialAdd?.channel.id === 'doubao'
-                ? t('channels.credential.addKeyDoubao')
-                : t('channels.credential.addKey')}
-            </Button>
+            ) : null}
           </DialogFooter>
         </DialogContent>
       </Dialog>

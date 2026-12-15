@@ -60,7 +60,7 @@ import type {
 import type { AggregateCreditQueryResult } from '../../../shared/aggregateCredit'
 import type { DeclaredQuotaLimit } from '../../../shared/declaredQuota'
 import type { DockerUpdateCheck, DockerUpdateStatus } from '../../../shared/dockerUpdate'
-import type { DoubaoLoginProgress } from '../../../shared/api'
+import type { DoubaoLoginProgress, MimoLoginProgress } from '../../../shared/api'
 import type {
   BackupApplyResult,
   BackupExportOptions,
@@ -787,6 +787,12 @@ interface ChannelsAPI {
   doubaoBrowserLoginCancel: (jobId: string) => Promise<ChannelRpcResult>
   doubaoBrowserLoginFinish: (jobId: string, nickname?: string) => Promise<ChannelRpcResult>
   onDoubaoLoginProgress: (callback: (payload: DoubaoLoginProgress) => void) => () => void
+  /** MiMo（小米）官方网页登录：进度只含二维码图片，三个凭据 Cookie 只留在主进程。 */
+  mimoBrowserLoginStart: () => Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
+  mimoBrowserLoginReveal: (jobId: string) => Promise<ChannelRpcResult>
+  mimoBrowserLoginCancel: (jobId: string) => Promise<ChannelRpcResult>
+  mimoBrowserLoginFinish: (jobId: string, nickname?: string) => Promise<ChannelRpcResult>
+  onMimoLoginProgress: (callback: (payload: MimoLoginProgress) => void) => () => void
   credits: (id: string) => Promise<ChannelCredits>
   /** 一次问完多家渠道的积分：远程 UI 上是 1 笔管理面请求，不是每家 1 笔。 */
   creditsAll: (ids: string[]) => Promise<Record<string, ChannelCredits>>

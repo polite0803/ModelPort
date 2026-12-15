@@ -16,7 +16,10 @@ test('没有数字积分时显示额度状态，而不是 0/N 个账号有读数
   const source = readFileSync(PAGE, 'utf8')
   assert.match(source, /creditState\.status === 'available'/, '面板必须读额度状态')
   assert.match(source, /creditState\.status === 'limited'/)
-  assert.match(source, /creditState\.status === 'unknown'/)
+  assert.match(source, /creditState\.status === 'no-record'/)
+  // 「待确认」退休：从无可观测记录是一个明确事实，不该与「查不到」混用一个词
+  // （2026-12-15 用户报障：所有账号渠道的积分「待确认」全是错的）。
+  assert.doesNotMatch(source, /creditState\.status === 'unknown'/)
   assert.match(source, /channels\.creditsStatus/, '明细标题必须能显示“额度状态”')
   assert.match(source, /channels\.creditsLastSuccess/)
   assert.match(source, /channels\.creditsNoRecord/)

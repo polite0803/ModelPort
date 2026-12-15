@@ -166,8 +166,8 @@ export class LoomyBalanceSelector {
     return {
       id: account.id,
       ok: true,
-      dailyBalance: detail.daily,
-      permanentBalance: detail.permanent,
+      daily: detail.daily,
+      permanent: detail.permanent,
     }
   }
 

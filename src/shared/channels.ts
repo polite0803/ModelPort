@@ -225,22 +225,28 @@ export interface ChannelCredits {  /**
    */
   remaining?: number
   /** `remaining` 的口径；缺省 `'credit'`（表头写「剩余积分」）。只在整渠道都是 token 计量时给出。 */
-  remainingUnit?: 'token' | 'credit' | 'percent'
+  remainingUnit?: 'token' | 'credit' | 'percent' | 'cny'
   /** Accounts that answered with a usable balance. */
   reported: number
   /** The channel does not expose a balance endpoint at all. */
   unsupported?: boolean
   /**
-   * 渠道没有数字余额、但能给出额度状态时的读数（目前用于 Comate）。
+   * 渠道没有数字余额、但能给出额度状态时的读数。
    *
    * - `limited`：当前套餐额度受限，服务端会回退到 `note` 里的 Auto 模型；
    * - `available`：额度可用，但上游不提供剩余数字；
-   * - `unknown`：状态不可判定（接口失败/账号未登录）；
+   * - `no-record`：**从无可观测记录**——账号刚登录、还没发过任何请求，
+   *   所以既谈不上可用也谈不上用尽。这不是错误，只需发一条消息即可观测到；
    * - `no-endpoint`：该渠道没有可查询的余额端点，面板不显示猜测数字。
+   *
+   * ⚠️ 「查不到」**不是**状态：查询失败走 `error`（界面渲染成红色原因），
+   * 凭据缺失也走 `error`。把它们塞进 status 会让面板显示「待确认」，
+   * 而「待确认」既不是可用也不是不可用，对用户毫无信息量
+   * （2026-12-15 用户报障：四个账号渠道的积分「待确认」全是错的）。
    *
    * ⚠️ 与 `remaining` 互斥：有数字余额时不要设置 status。
    */
-  status?: 'limited' | 'available' | 'unknown' | 'no-endpoint'
+  status?: 'limited' | 'available' | 'no-record' | 'no-endpoint'
   /** 额度状态的说明文本（上游文案优先），用于面板 tooltip。 */
   note?: string
   /** Whole-call failure (network, credentials); per-account causes live on the rows. */
@@ -259,10 +265,13 @@ export interface ChannelCredits {  /**
     /** `false` when the account is parked; its reading is shown but not summed into `remaining`. */
     enabled?: boolean
     remaining?: number
-    /** `remaining` 的口径；缺省 `'credit'`。`'token'`/`'percent'` 的行不参与积分总额相加。 */
-    unit?: 'token' | 'credit' | 'percent'
-    /** 无数字余额时的额度状态（`no-endpoint`：该账号所属渠道没有可查询的余额端点）。 */
-    status?: 'limited' | 'available' | 'unknown' | 'no-endpoint'
+    /** `remaining` 的口径；缺省 `'credit'`。`'token'`/`'percent'`/`'cny'` 的行不参与积分总额相加。 */
+    unit?: 'token' | 'credit' | 'percent' | 'cny'
+    /**
+     * 无数字余额时的额度状态（`no-record`＝从无可观测记录；`no-endpoint`＝
+     * 该账号所属渠道没有可查询的余额端点）。查询失败走 `error`，不进 status。
+     */
+    status?: 'limited' | 'available' | 'no-record' | 'no-endpoint'
     /** 状态说明（上游文案 / 最近一次请求结果），用于明细行与 tooltip。 */
     note?: string
     /** 最近一次能证明该状态的 Auto 请求时刻（毫秒）；`unknown` 时可能缺失。 */
@@ -294,8 +303,8 @@ export interface CreditsChannelState {
 
 const quotaStatusOf = (
   value: unknown,
-): 'limited' | 'available' | 'unknown' | 'no-endpoint' | undefined =>
-  value === 'limited' || value === 'available' || value === 'unknown' || value === 'no-endpoint'
+): 'limited' | 'available' | 'no-record' | 'no-endpoint' | undefined =>
+  value === 'limited' || value === 'available' || value === 'no-record' || value === 'no-endpoint'
     ? value
     : undefined
 
@@ -319,6 +328,8 @@ export function summarizeChannelCredits(
   let tokenCount = 0
   let percentCount = 0
   let percentTotal = 0
+  let cnyCount = 0
+  let cnyTotal = 0
   let reported = 0
   const accounts = rows.map(row => {
     const rawPercent = typeof row.remainingPercent === 'number'
@@ -330,9 +341,11 @@ export function summarizeChannelCredits(
     const remaining = rawPercent === undefined && typeof row.balance?.total === 'number'
       ? row.balance.total
       : rawPercent
-    const unit: 'token' | 'credit' | 'percent' = row.balance?.unit === 'token'
+    const unit: 'token' | 'credit' | 'percent' | 'cny' = row.balance?.unit === 'token'
       ? 'token'
-      : rawPercent !== undefined ? 'percent' : 'credit'
+      : row.balance?.unit === 'cny'
+        ? 'cny'
+        : rawPercent !== undefined ? 'percent' : 'credit'
     if (remaining !== undefined) {
       reported += 1
       if (row.enabled !== false) {
@@ -344,6 +357,10 @@ export function summarizeChannelCredits(
           // 多账号时取最小剩余比例，不把百分比累加成 >100。
           percentTotal = percentCount === 0 ? remaining : Math.min(percentTotal, remaining)
           percentCount += 1
+        } else if (unit === 'cny') {
+          // 人民币额度不是积分，绝不折算或相加进 creditTotal。
+          cnyTotal += remaining
+          cnyCount += 1
         } else {
           creditTotal += remaining
           creditCount += 1
@@ -366,17 +383,19 @@ export function summarizeChannelCredits(
   const status = quotaStatusOf(channel?.status)
   // 表头写的是「剩余积分」，故积分桶优先；整渠道只有 token/百分比时改表头并带单位，
   // 多种口径并存时其余只出现在明细行里（`mixedUnits` 让界面把这件事说明白）。
-  const tokenOnly = creditCount === 0 && tokenCount > 0 && percentCount === 0
-  const percentOnly = creditCount === 0 && tokenCount === 0 && percentCount > 0
+  const tokenOnly = creditCount === 0 && tokenCount > 0 && percentCount === 0 && cnyCount === 0
+  const percentOnly = creditCount === 0 && tokenCount === 0 && percentCount > 0 && cnyCount === 0
+  const cnyOnly = creditCount === 0 && tokenCount === 0 && percentCount === 0 && cnyCount > 0
   return {
     reported,
     accounts,
-    ...(creditCount > 0 || tokenCount > 0 || percentCount > 0
-      ? { remaining: Math.round((creditCount > 0 ? creditTotal : tokenCount > 0 ? tokenTotal : percentTotal) * 100) / 100 }
+    ...(creditCount > 0 || tokenCount > 0 || percentCount > 0 || cnyCount > 0
+      ? { remaining: Math.round((creditCount > 0 ? creditTotal : tokenCount > 0 ? tokenTotal : cnyCount > 0 ? cnyTotal : percentTotal) * 100) / 100 }
       : {}),
     ...percentOnly ? { remainingUnit: 'percent' as const } : {},
     ...tokenOnly ? { remainingUnit: 'token' as const } : {},
-    ...creditCount > 0 && tokenCount + percentCount > 0 ? { mixedUnits: true } : {},
+    ...cnyOnly ? { remainingUnit: 'cny' as const } : {},
+    ...creditCount > 0 && tokenCount + percentCount + cnyCount > 0 ? { mixedUnits: true } : {},
     ...status !== undefined ? { status } : {},
     ...typeof channel?.note === 'string' && channel.note.length > 0 ? { note: channel.note } : {},
   }

@@ -198,7 +198,9 @@ export interface CreditBalance {
    */
   expiredTotal: number
   /**
-   * 这份余额的**计量口径**（`'token'` / `'credit'`，缺省按积分）。
+   * 这份余额的**计量口径**（`'token'` / `'credit'` / `'cny'`，缺省按积分）。
+   * `'cny'` 是人民币额度（文心快码 `autoModelCheck` 的 `remaining_quota`），
+   * 既不是积分也不是 token —— 汇总层必须单列，绝不折算进积分。
    *
    * ## 为什么要在汇总层带单位（2026-11-11 华为云码道真实缺陷）
    *
@@ -211,7 +213,7 @@ export interface CreditBalance {
    * ⇒ 消费方规则：**只有同口径的余额才能相加**；不同口径必须分行显示并各自带单位
    * （与 {@link normalizeCreditUnit} 的「token 与积分不互相折算」同一条裁定）。
    */
-  unit?: 'token' | 'credit'
+  unit?: 'token' | 'credit' | 'cny'
 }
 
 /**

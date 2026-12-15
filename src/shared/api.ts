@@ -121,6 +121,9 @@ export interface DoubaoLoginProgress {
   message?: string
 }
 
+/** 只含登录状态与官方二维码图片，绝不携带 passToken/cUserId/userId。 */
+export type MimoLoginProgress = DoubaoLoginProgress
+
 /** How this object reaches the main process: IPC in the shell, HTTP against a daemon. */
 export interface ApiWire {
   /**
@@ -1122,6 +1125,24 @@ const channelsAPI = {
     const handler = (_event: unknown, payload: DoubaoLoginProgress) => callback(payload)
     wire.on(IpcChannels.DOUBAO_LOGIN_PROGRESS, handler)
     return () => wire.off(IpcChannels.DOUBAO_LOGIN_PROGRESS, handler)
+  },
+
+  // MiMo（小米）官方网页登录：start 打开隐藏窗口并推二维码，finish 才把
+  // 主进程读到的三个持久化 Cookie 交给 `mimo.addAccount` 落盘。
+  mimoBrowserLoginStart: (): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> =>
+    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_START),
+  mimoBrowserLoginReveal: (jobId: string): Promise<ChannelRpcResult> =>
+    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_REVEAL, jobId),
+  mimoBrowserLoginCancel: (jobId: string): Promise<ChannelRpcResult> =>
+    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_CANCEL, jobId),
+  mimoBrowserLoginFinish: (jobId: string, nickname?: string): Promise<ChannelRpcResult> =>
+    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_FINISH, jobId, nickname),
+  onMimoLoginProgress: (
+    callback: (payload: MimoLoginProgress) => void,
+  ): (() => void) => {
+    const handler = (_event: unknown, payload: MimoLoginProgress) => callback(payload)
+    wire.on(IpcChannels.MIMO_LOGIN_PROGRESS, handler)
+    return () => wire.off(IpcChannels.MIMO_LOGIN_PROGRESS, handler)
   },
 
   credits: (id: string): Promise<ChannelCredits> =>

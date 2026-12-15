@@ -90,7 +90,7 @@ function makeHarness(success: boolean) {
   const fetcher = async (url: string, init: RequestInit) => {
     calls.push({ url, init })
     return new Response(JSON.stringify(success
-      ? { success: true, data: { currentBalance: 0, permanentBalance: 0, dailyBalance: 0 } }
+      ? { success: true, data: { permanent: 0, daily: 0 } }
       : { success: false, code: '100002', error: '会话已失效' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -109,7 +109,7 @@ test('Loomy 凭据探测走工作区账本与 Bearer，不再读业务域的旧 
   assert.equal(calls[0]!.url, 'https://loomy.xunfei.cn/api/workspace/auth/points-summary')
   const headers = new Headers(calls[0]!.init.headers)
   assert.equal(headers.get('authorization'), 'Bearer session-abc')
-  assert.equal(headers.get('token'), null, '工作区不认小写 token 头')
+  assert.equal(headers.get('token'), 'session-abc', '工作区官方用小写 token 头')
   assert.equal(headers.get('x-loomy-client')?.startsWith('loomy-desktop/'), true)
 })
 

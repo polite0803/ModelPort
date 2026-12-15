@@ -177,6 +177,11 @@ export const IpcChannels = {
   DOUBAO_BROWSER_LOGIN_CANCEL: 'doubao:browserLoginCancel',
   DOUBAO_BROWSER_LOGIN_FINISH: 'doubao:browserLoginFinish',
   DOUBAO_LOGIN_PROGRESS: 'doubao:loginProgress',
+  MIMO_BROWSER_LOGIN_START: 'mimo:browserLoginStart',
+  MIMO_BROWSER_LOGIN_REVEAL: 'mimo:browserLoginReveal',
+  MIMO_BROWSER_LOGIN_CANCEL: 'mimo:browserLoginCancel',
+  MIMO_BROWSER_LOGIN_FINISH: 'mimo:browserLoginFinish',
+  MIMO_LOGIN_PROGRESS: 'mimo:loginProgress',
 
   ACCOUNTS_GET_ALL: 'accounts:getAll',
   ACCOUNTS_GET_BY_ID: 'accounts:getById',

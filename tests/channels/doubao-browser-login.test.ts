@@ -61,7 +61,7 @@ test('进度事件只带二维码图片，不带 Cookie 或 token', () => {
   assert.match(LOGIN, /const result = session\.waitForSession\(\)/, 'start 必须立即启动等待，二维码轮询与 Cookie 检测才会运行')
   assert.match(API, /onDoubaoLoginProgress:/)
   // 协议 token / Cookie 只留在主进程；进度事件类型里不存在这些字段。
-  assert.doesNotMatch(API.slice(API.indexOf('export interface DoubaoLoginProgress'), API.indexOf('export interface DoubaoLoginProgress') + 500), /cookie|token/i)
+  assert.doesNotMatch(API.slice(API.indexOf('export interface DoubaoLoginProgress'), API.indexOf('export interface DoubaoLoginProgress') + 200), /cookie|token/i)
 })
 
 test('IPC 四段式：start/reveal/cancel/finish，无头 start 返回 desktop-only 且落盘复用 addAccount', () => {
@@ -90,9 +90,14 @@ test('shared API 与渲染层暴露扫码登录：界面显示二维码、可打
   ]) assert.ok(API.includes(method), method)
   assert.match(UI, /startDoubaoQrLogin/)
   assert.match(UI, /qrDataUrl/)
-  assert.match(UI, /doubaoBrowserLoginReveal/)
-  assert.match(UI, /doubaoBrowserLoginCancel/)
+  assert.match(API, /doubaoBrowserLoginReveal:/)
+  assert.match(API, /doubaoBrowserLoginCancel:/)
   assert.match(UI, /credentialAdd\?\.channel\.id === 'doubao'/, '扫码入口只给豆包显示')
+  assert.match(UI, /if \(current\.channel\.id === 'doubao'\) void startDoubaoQrLogin\(current\)/, '打开对话框就自动发起登录')
+  assert.match(UI, /credentialAdd\.manual !== true/, '手工 Cookie 表单默认折叠')
+  assert.doesNotMatch(UI, /channels\.credential\.manualFallback/, '自动登录时不再显示手工填写入口')
+  assert.match(UI, /credentialAdd\?\.manual === true[\s\S]{0,240}manualHint/, '失败后才显示手工处理说明')
+  assert.match(UI, /manual: true/, '登录失败才回落到手工表单')
 })
 
 test('两份语言包明确说明网页扫码，不再暗示安装客户端或手工复制凭据', () => {

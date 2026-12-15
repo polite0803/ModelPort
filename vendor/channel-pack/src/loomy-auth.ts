@@ -222,7 +222,7 @@ export class LoomyAuth extends Service {
     await this.ctx.credentials.set(ref, JSON.stringify(credential))
     this.lastRefreshError = undefined
 
-    // 尽力初始化每日额度（与官方登录后行为一致；失败不影响登录）。
+    // 尽力领取今日赠送额度（与官方登录后行为一致；失败不影响登录）。
     try {
       await claimLoomyDailyQuota(credential, this.product, this.fetchImpl)
     } catch (error) {
@@ -259,8 +259,9 @@ export class LoomyAuth extends Service {
 
     this.lastRefreshError = undefined
 
-    // 尽力调用 first-login 初始化每日额度（与官方登录后行为一致）。
-    // ⚠️ 失败**不影响登录**：这只是额度初始化，登录本身已经成功。
+    // 尽力领取今日赠送额度（与官方登录后行为一致：官方 2.0.0 登录后走
+    // `points/daily-check-in`）。
+    // ⚠️ 失败**不影响登录**：这只是额度领取，登录本身已经成功。
     try {
       await claimLoomyDailyQuota(credential, this.product, this.fetchImpl)
     } catch (error) {

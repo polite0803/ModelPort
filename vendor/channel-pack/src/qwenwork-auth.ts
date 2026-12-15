@@ -286,3 +286,65 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener('abort', abort, { once: true })
   })
 }
+
+/**
+ * 额度端点（2026-12-15 核实官方桌面客户端后新增）。
+ *
+ * ⚠️ 这批 `/api/v1/adapter/user/*` 走**纯 Bearer**，**不需要** COSY 签名 ——
+ * COSY 签名只服务 `/algo/api/v2/*`（模型目录与推理）。这是官方客户端
+ * `openApiJsonRequest` 的口径：`Authorization: Bearer <device token>`。
+ *
+ * ModelPort 存的 `QwenworkCredential.token` 就是官方客户端拿来当 Bearer 的
+ * 那个 device token（`/api/v1/deviceToken/poll` → `token`），鉴权口径一致。
+ */
+export const QWENWORK_ACCOUNT_CONTEXT_PATH =
+  '/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing'
+export const QWENWORK_WALLETS_PATH = '/api/v1/adapter/user/wallets'
+
+export interface QwenworkOpenApiOptions {
+  base?: string
+  fetchImpl?: typeof fetch
+  timeoutMs?: number
+}
+
+/**
+ * 打一个 `/api/v1/adapter/user/*` OpenAPI 端点（纯 Bearer）。
+ *
+ * 返回解析后的 JSON；非 2xx 抛错（错误文案带 HTTP 状态与响应片段）。
+ */
+export async function qwenworkOpenApiGet(
+  path: string,
+  token: string,
+  options: QwenworkOpenApiOptions = {},
+): Promise<unknown> {
+  const doFetch = options.fetchImpl ?? globalThis.fetch
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), options.timeoutMs ?? 15_000)
+  let response: Response
+  try {
+    response = await doFetch(`${options.base ?? QWENWORK_BASE_URL}${path}`, {
+      method: 'GET',
+      headers: {
+        accept: 'application/json',
+        'user-agent': 'qoderwork/1.0.5',
+        authorization: `Bearer ${token}`,
+        'x-request-id': randomUUID(),
+      },
+      signal: ac.signal,
+    })
+  } catch (error) {
+    throw new Error(`qwenwork: 额度查询失败（网络错误）：${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    clearTimeout(timer)
+  }
+  const text = await response.text().catch(() => '')
+  if (!response.ok) {
+    throw new Error(`qwenwork: 额度查询被拒绝（HTTP ${response.status}）：${text.slice(0, 200)}`)
+  }
+  if (text === '') return undefined
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    throw new Error('qwenwork: 额度查询响应不是合法 JSON')
+  }
+}

@@ -132,14 +132,21 @@ function openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
           ): void => {
             if (settled) return
             settled = true
-            clearWaiters()
+            // 必须先 settle 再清理：clearWaiters 会把 pendingResolve/pendingReject 置空，
+            // 反序调用会让成功路径的 Promise 永远悬着。
             finish(result, phase)
+            clearWaiters()
           }
           const rejectWith = (error: Error, phase: 'cancelled' | 'timeout' | 'failed'): void => done({ ok: false, error }, phase)
 
-          onClosed = (): void => rejectWith(new Error('登录窗口已关闭，未获取到登录态'), 'cancelled')
+          const settledByDone = (): boolean => settled
+          onClosed = (): void => {
+            if (!settledByDone()) rejectWith(new Error('登录窗口已关闭，未获取到登录态'), 'cancelled')
+          }
           current.on('closed', onClosed)
-          timer = setTimeout(() => rejectWith(new Error('登录超时，请重试'), 'timeout'), timeoutMs)
+          timer = setTimeout(() => {
+            if (!settledByDone()) rejectWith(new Error('登录超时，请重试'), 'timeout')
+          }, timeoutMs)
           timer.unref?.()
 
           // 抓官方页面渲染出来的二维码 data URL；只发图片，不发 token 或 Cookie。
@@ -160,11 +167,11 @@ function openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
           poller = setInterval(() => {
             void (async () => {
               if (current.isDestroyed()) return
-              const found = await sessionCookies(options.partition)
-              if (!hasLoginCookie(found)) return
-              // 等辅助 Cookie 落定，避免刚抓到 sessionid 时 msToken 还没写进来。
+              const found = await sessionCookies(options.partition, options.cookieDomains)
+              if (!hasLoginCookie(found, options.sessionCookieNames)) return
+              // 等辅助 Cookie 落定，避免刚抓到主 Cookie 时其它字段还没写进来。
               await new Promise(resolveDone => setTimeout(resolveDone, 600))
-              done({ ok: true, value: await sessionCookies(options.partition) }, 'success')
+              done({ ok: true, value: await sessionCookies(options.partition, options.cookieDomains) }, 'success')
             })().catch(() => {
               // 单次读取失败（进程关闭等）不算登录失败；下一轮再来。
             })
@@ -187,24 +194,31 @@ function openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
     cancel() {
       // 主动取消与普通关窗走同一个 Promise settle 路径，避免 dispose() 触发
       // `closed` 事件时再发一遍终态或把取消误报成“窗口已关闭”。
-      finish({ ok: false, error: new Error('已取消登录') }, 'cancelled')
-      clearWaiters()
       void dispose()
     },
     dispose,
   }
 }
 
-async function sessionCookies(partition: string): Promise<BrowserCookie[]> {
-  const cookies = await session.fromPartition(partition).cookies.get({ domain: 'doubao.com' })
-  return cookies.map(({ name, value, domain }) => ({ name, value, domain }))
+async function sessionCookies(partition: string, domains: readonly string[]): Promise<BrowserCookie[]> {
+  const found: BrowserCookie[] = []
+  const seen = new Set<string>()
+  for (const domain of domains) {
+    const cookies = await session.fromPartition(partition).cookies.get({ domain })
+    for (const { name, value, domain: cookieDomain } of cookies) {
+      const key = `${cookieDomain ?? ''}\u0000${name}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      found.push({ name, value, domain: cookieDomain })
+    }
+  }
+  return found
 }
 
-function hasLoginCookie(cookies: readonly BrowserCookie[]): boolean {
-  return cookies.some(item => LOGIN_COOKIE_NAMES.has(item.name) && item.value !== '')
+function hasLoginCookie(cookies: readonly BrowserCookie[], names: readonly string[]): boolean {
+  const wanted = new Set(names)
+  return cookies.some(item => wanted.has(item.name) && item.value !== '' && item.value !== 'EXPIRED')
 }
-
-const LOGIN_COOKIE_NAMES = new Set(['sessionid', 'sessionid_ss'])
 
 /** 在第三方页面里装一个只读 DOM 观察者，把官方二维码的 data URL 推给主进程。 */
 const QR_OBSERVER_SCRIPT = `(() => {

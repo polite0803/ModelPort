@@ -48,7 +48,7 @@ import type { NuwaxCredential } from './nuwax.js'
 import { fetchNuwaxCreditSummary } from './nuwax-credits.js'
 import { MIMO } from './mimo-product.js'
 import { isMimoCredentialUsable, type MimoAuth } from './mimo-auth.js'
-import { parseMimoCredential } from './mimo.js'
+import { mimoDisplayName, mimoIdentityOf, parseMimoCredential } from './mimo.js'
 import type { DoubaoAuth } from './doubao-auth.js'
 import { DOUBAO } from './doubao-product.js'
 import { isDoubaoCredentialUsable, parseDoubaoCredential, resolveDoubaoCredential } from './doubao-auth.js'
@@ -60,17 +60,23 @@ import {
 } from './qwenwork.js'
 import { randomUUID } from 'node:crypto'
 import {
+  QWENWORK_ACCOUNT_CONTEXT_PATH,
   qwenworkApplyRefresh,
   qwenworkCreateLoginChallenge,
   qwenworkCredentialFromLogin,
+  qwenworkOpenApiGet,
   qwenworkPollDeviceTokenOnce,
   qwenworkRequestRefresh,
   type QwenworkLoginChallenge,
 } from './qwenwork-auth.js'
+import {
+  parseQwenworkAccountQuota,
+  type QwenworkQuotaBucket,
+} from './qwenwork-credits.js'
 import { doubaoDisplayName, doubaoShortError } from './doubao-auth.js'
 import { doubaoIdentityOf, type DoubaoCredential } from './doubao.js'
 import { COMATE } from './comate-product.js'
-import { parseComateCredential, readComateFreeQuota } from './comate.js'
+import { fetchComateFreeQuota, parseComateCredential, readComateFreeQuota } from './comate.js'
 import { LOOMY } from './loomy-product.js'
 import { fetchLoomyCreditDetailResult } from './loomy-credits.js'
 import { creditExpiringWindowDays } from './credit-expiry-window.js'
@@ -2521,22 +2527,13 @@ function registerChannelPackEndpoints(
           })
           return { ok: true, value: { accountId: id, loginUrl: started.loginUrl } }
         } else if (provider === MIMO.id) {
-          // MiMo 没有可自动打开的授权页：先用占位条目登记账号，凭据由用户在
-          // 凭据库里写入 `{passToken,cUserId,userId}` 后点「刷新凭据」探测。
-          await pool.addAccount({
-            id,
-            provider: MIMO.id,
-            nickname: id,
-            enabled: true,
-            credentialRef: refName,
-            refreshable: false,
-            createdAt: Date.now(),
-          })
+          // 表单型 account.create 不带凭据；网页登录由桌面端四段式登录写入
+          // `mimo.addAccount`，这里早返回，避免留下没有凭据的占位账号。
           return {
             ok: false,
             error: {
-              code: 'manual-credential-required',
-              message: 'MiMo 需要先在小米 MiMo 官方客户端登录，再把 passToken/cUserId/userId 写入凭据库；账号占位已创建。',
+              code: 'bad-request',
+              message: 'MiMo 请使用「网页登录」自动获取凭据，或用高级表单填入凭据 JSON。',
             },
           }
         } else if (provider === QWENWORK.id) {
@@ -2623,6 +2620,36 @@ function registerChannelPackEndpoints(
           id,
           provider: DOUBAO.id,
           nickname: doubaoDisplayName(credential, id),
+          enabled: true,
+          credentialRef: refName,
+          refreshable: false,
+          createdAt: Date.now(),
+        })
+        return { ok: true, value: { accountId: id } }
+      }
+
+      case 'mimo.addAccount': {
+        const req = payload as { credential?: unknown; apiKey?: unknown; nickname?: unknown }
+        const raw = req.credential ?? req.apiKey
+        if (typeof raw !== 'string') {
+          return { ok: false, error: { code: 'bad-request', message: '请先完成 MiMo 网页登录' } }
+        }
+        const credential = parseMimoCredential(raw)
+        if (credential === undefined || !isMimoCredentialUsable(credential)) {
+          return { ok: false, error: { code: 'bad-request', message: 'MiMo 凭据缺少 passToken，请重新登录' } }
+        }
+        const uid = mimoIdentityOf(credential)
+        if (uid === '' || uid === undefined) {
+          return { ok: false, error: { code: 'bad-request', message: '无法从登录态读出 MiMo 账号标识，请重新登录' } }
+        }
+        const id = typeof req.nickname === 'string' && req.nickname.trim() !== ''
+          ? `mimo-${req.nickname.trim()}` : `mimo-${uid}`
+        const refName = `MIMO_ACCOUNT_${id.replace(/[^A-Za-z0-9_-]/g, '_')}`
+        await ctx.credentials.set(credentialRef(refName), JSON.stringify(credential))
+        await pool.addAccount({
+          id,
+          provider: MIMO.id,
+          nickname: mimoDisplayName(credential, id),
           enabled: true,
           credentialRef: refName,
           refreshable: false,
@@ -3491,8 +3518,14 @@ function registerChannelPackEndpoints(
           }
         }
         if (req.provider === LOOMY.id) {
-          // Loomy 没有独立的「签到状态」端点：每日额度由 `POST /points/first-login`
-          // 发放；如实返回 null，由 claimAll 内部处理幂等。
+          // Loomy 的签到状态在**余额端点**里（工作区 `auth/points-summary` 的
+          // `dailyCheckIn.status`：`available` / `claimed` / `inactive`），
+          // 没有单独的签到状态端点。
+          //
+          // ⚠️ 这里**如实返回 null**而不是捏造状态对象：余额端点是**每账号一次
+          // HTTP 请求**，而这个 RPC 是「批量状态查询」的高频路径 —— 为它逐账号
+          // 打一次上游、把面板打开动作变成 N 个请求并不划算。签到幂等由
+          // `claimLoomyDailyQuota` 内部按 `dailyCheckIn.status` 判定。
           const accounts = await pool.listAccounts(req.provider)
           return {
             ok: true,
@@ -3729,10 +3762,10 @@ function registerChannelPackEndpoints(
           }
         }
         if (req.provider === LOOMY.id) {
-          // Loomy 的「签到」= `POST /points/first-login`（触发每日赠送额度）。
-          // ⚠️ 语义**不是**「+5000 积分」：`dailyBalance = dailyQuota - dailyConsumed`，
-          // 消耗后不回补。文案由 claimLoomyDailyQuota 的 already-claimed 表达。
-          // 领取流程自带幂等判据（`alreadyProcessed`），故不做额外预检。
+          // Loomy 的「签到」= 工作区 `POST /points/daily-check-in`（领取今日赠送额度）。
+          // ⚠️ 语义**不是**「+5000 积分」：额度上限由服务端下发
+          // （`dailyCheckIn.amount`），消耗后不回补。
+          // 幂等判据是 `dailyCheckIn.status === 'claimed'`（官方同款判据）。
           const values: RpcCreditsClaimAccountResult[] = []
           for (const account of accounts) {
             const resolved = await ctx.credentials.resolve(credentialRef(account.credentialRef))
@@ -3918,25 +3951,61 @@ function registerChannelPackEndpoints(
             const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
             const credential = resolved === undefined ? undefined : parseMimoCredential(resolved.value)
             if (credential === undefined || !isMimoCredentialUsable(credential)) {
-              values.push({ accountId: entry.id, nickname: entry.nickname, balance: null, error: '凭据未配置或缺少 passToken' })
-              continue
-            }
-            try {
-              const percent = await mimo.fetchBalance(credential)
-              // 小米是积分制，但账号会话里的 `/api/user/usage` 只给「额度剩余
-              // 百分比」，不是积分个数。旧实现把 percent 标成 `unit:'credit'`，
-              // 面板于是把它累加成「剩余积分 85.5」（2026-12-15 用户指正）。
-              // 百分比照常展示，语义独立，不折算、不进积分总额。
+              // 区分「凭据表没有这一项 / 解密失败」与「凭据在但 JSON 里没有 passToken」——
+              // 旧账号是这两种情况之一，都需要重新扫码登录；笼统说「缺少 passToken」
+              // 让用户以为是自己没填对，而不是账号需要重建（2026-12-15 报障）。
               values.push({
                 accountId: entry.id,
                 nickname: entry.nickname,
                 balance: null,
-                remainingPercent: percent,
-                status: percent === undefined ? 'unknown' : undefined,
-                note: percent === undefined
-                  ? '额度百分比读取失败；请到小米 Token Plan 控制台查看积分'
-                  : '小米按积分计费；这是额度剩余百分比，不是积分数量，精确积分请到 Token Plan 控制台查看',
-                error: percent === undefined ? '额度读取失败' : undefined,
+                error: resolved === undefined
+                  ? '凭据已失效或无法读取，请在渠道页删除该账号后重新扫码登录'
+                  : '账号登录态已过期，请在渠道页删除该账号后重新扫码登录',
+              })
+              continue
+            }
+            try {
+              // 小米是**积分制**，所以优先取真正的积分数（个）：
+              // `GET /open-apis/user/mimo-claw/tokenPlanUsage` →
+              // `creditUsed` / `creditTotal` / `creditRemaining`
+              // （2026-12-15 核实官方 Studio bundle 后新增的端点）。
+              //
+              // ⚠️ `/api/user/usage` 的 `percent` **不是积分数** —— 官方桌面
+              // 客户端自己也只从那个端点读百分比。百分比只作辅助展示，
+              // **不折算、不冒充积分**。
+              const usage = await mimo.fetchTokenPlanUsage(credential)
+              const percent = usage === undefined
+                ? await mimo.fetchBalance(credential)
+                : undefined
+              const remaining = usage?.creditRemaining
+              const total = usage?.creditTotal
+              // 官方 UI 的百分比是自己算的（used / total），不是上游字段。
+              const derivedPercent = usage !== undefined
+                && remaining !== undefined && total !== undefined && total > 0
+                ? Math.max(0, Math.min(100, (remaining / total) * 100))
+                : undefined
+              const displayPercent = derivedPercent ?? percent
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                // 积分数：读不到就是 null，**绝不编 0**、绝不用百分比冒充。
+                balance: remaining === undefined
+                  ? null
+                  : {
+                      total: remaining,
+                      packages: [],
+                      expiredTotal: 0,
+                      unit: 'credit',
+                    },
+                ...(displayPercent !== undefined ? { remainingPercent: displayPercent } : {}),
+                note: remaining !== undefined
+                  ? `小米 Token Plan 剩余积分 ${remaining}${total !== undefined ? ` / ${total}` : ''}`
+                  : usage !== undefined
+                    ? '小米按积分计费，但上游没给出剩余积分数量；请到小米 Token Plan 控制台查看'
+                    : '小米按积分计费；账号会话没读到积分数量，请到小米 Token Plan 控制台查看',
+                // 查询失败走 `error`（界面渲染成红色原因），**不是** `status:'unknown'`：
+                // 「读不到」与「额度状态未知」是两件事，后者会让面板显示「待确认」。
+                error: usage === undefined && percent === undefined ? '积分读取失败' : undefined,
               })
             } catch (error) {
               values.push({
@@ -3951,7 +4020,7 @@ function registerChannelPackEndpoints(
             ok: true,
             value: {
               accounts: values,
-              note: '小米按积分计费；当前账号会话只能读到额度剩余百分比，精确积分请到小米 Token Plan 控制台查看。',
+              note: '小米按积分计费；面板读的是 Token Plan 剩余积分（个），百分比由已用/总量派生，不折算其它口径。',
             } satisfies RpcCreditsBalancesResponse,
           }
         }
@@ -3992,25 +4061,103 @@ function registerChannelPackEndpoints(
         }
         if (req.provider === QWENWORK.id) {
           // 千问办公按**积分**计费（生成内容 / 处理文档 / 制作 PPT 等消耗积分），
-          // 而且有免费积分可领取 —— 之前那句「没有可用的余额查询端点」把计费
-          // 口径说成不存在，是错的（2026-12-15 用户指正）。
+          // 而且有免费积分可领取。
           //
-          // 渠道包确实没有该积分数的查询端点：不臆造 0、不冒充额度已用尽，
-          // 只如实报无法判定，并把「积分制 + 免费积分」的口径直接写在卡片上。
-          const values: RpcCreditsBalanceAccount[] = accounts.map((entry) => ({
-            accountId: entry.id,
-            nickname: entry.nickname,
-            enabled: entry.enabled,
-            balance: null,
-            status: 'no-endpoint',
-            note: '积分制，可领取免费积分；千问办公没有积分数查询接口，请到官方客户端/网页查看',
-          }))
+          // ⚠️ 端点一直存在，是本渠道包**从没实现过**（2026-12-15 核实官方桌面
+          // 客户端 `qwenworkcn-linux-amd64.deb` → asar 后确认）：
+          //   GET /api/v1/adapter/user/account-context?include=user,plan,quota,...
+          //     → quota.user_quota.{total,used,remaining,unit}
+          //   GET /api/v1/adapter/user/wallets → daily/monthly/longterm 三档钱包
+          // 这批是 OpenAPI，走**纯 Bearer**（device token），**不需要** COSY 签名
+          // —— COSY 签名只服务 `/algo/api/v2/*` 的模型目录与推理。
+          // 官方客户端自己把 `quota.user_quota.remaining` 当「余额/剩余积分」用。
+          const values: RpcCreditsBalanceAccount[] = []
+          for (const entry of accounts) {
+            const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+            const credential = resolved === undefined ? undefined : parseQwenworkCredential(resolved.value)
+            if (credential === undefined || !isQwenworkCredentialUsable(credential)) {
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                enabled: entry.enabled,
+                balance: null,
+                error: '凭据未配置或缺少 token，请重新登录千问办公',
+              })
+              continue
+            }
+            try {
+              const context = parseQwenworkAccountQuota(
+                await qwenworkOpenApiGet(QWENWORK_ACCOUNT_CONTEXT_PATH, credential.token),
+              )
+              const userQuota = context?.userQuota
+              const remaining = userQuota?.remaining
+              if (remaining === undefined) {
+                // 端点通了但没给出额度数字：**读不到 ≠ 没有余额**，绝不当 0。
+                values.push({
+                  accountId: entry.id,
+                  nickname: entry.nickname,
+                  enabled: entry.enabled,
+                  balance: null,
+                  error: context === undefined
+                    ? '积分读取失败：上游响应里没有额度数据'
+                    : '积分读取失败：上游没给出剩余积分数量',
+                })
+                continue
+              }
+              // 明细档：每日 / 月度 / 其它，各自带额度上限与剩余。
+              const packages: CreditBalance['packages'] = []
+              const addPackage = (
+                name: string,
+                bucket: QwenworkQuotaBucket | undefined,
+              ): void => {
+                if (bucket === undefined) return
+                packages.push({
+                  name,
+                  unit: 'credit',
+                  remaining: bucket.remaining,
+                  total: bucket.total,
+                  used: bucket.used,
+                  active: true,
+                  cycleStartTime: '',
+                  cycleEndTime: '',
+                  expiredTime: context?.expiresAt ?? '',
+                })
+              }
+              addPackage('每日额度', context?.dailyQuota)
+              addPackage('月度额度', context?.monthlyQuota)
+              addPackage('加购额度', context?.addOnQuota)
+              addPackage('其它额度', context?.otherQuota)
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                enabled: entry.enabled,
+                balance: {
+                  total: remaining,
+                  packages,
+                  expiredTotal: 0,
+                  unit: 'credit',
+                },
+                note: context?.planName !== undefined
+                  ? `${context.planName}：剩余积分 ${remaining}`
+                  : `剩余积分 ${remaining}`,
+              })
+            } catch (error) {
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                enabled: entry.enabled,
+                balance: null,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+          }
+          const reported = values.filter(row => row.balance !== null).length
           return {
             ok: true,
             value: {
               accounts: values,
-              status: 'no-endpoint',
-              note: '千问办公按积分计费，支持领取免费积分；没有积分数查询接口，面板不显示猜测数字。',
+              ...reported > 0 ? { status: 'available' as const } : {},
+              note: '千问办公按积分计费；读的是账户额度里的剩余积分（个），每日/月度等明细分档显示。',
             } satisfies RpcCreditsBalancesResponse,
           }
         }
@@ -4037,43 +4184,103 @@ function registerChannelPackEndpoints(
           }
         }
         if (req.provider === COMATE.id) {
-          // Comate 没有“剩余积分”数字（`daily_cost` 对试用账号返回 null）。
-          // 但免费额度是可观测的：适配器把最近一次 Auto-Free 的真实结果记在
-          // `readComateFreeQuota()`（成功 / QUOTA_EXCEED），这里只读、不请求。
-          // 面板显示“可用 / 已用尽 / 待确认”，用户发一条消息即可刷新感知。
+          // Comate 上游**没有**「剩余积分」数字，但有唯一能主动读的额度端点：
+          // 官方 CLI 的 `fetchQuota()` 打 `/api/v2/api/models/info/autoModelCheck`，
+          // `data.autoModel` 非空 ⇒ 额度已用尽（已被降级到 Auto 免费模式）。
+          // 这个查询**不消耗额度**，官方每轮会话开始都打一次。
+          // ⚠️ `daily_cost` 端点虽然存在，但它是**用户计费属性**查询，官方 CLI
+          // 自己都不消费它的返回值 —— 之前把它当额度端点是错误归因（2026-12-15 核实）。
+          //
+          // 主动查询失败时**不写「待确认」**：回落到进程内的请求记录
+          // （适配器记的最近一次 Auto-Free 结果），那是真实观测；
+          // 连它都没有才报 `no-record`，查询本身失败则走 `error` 通道。
           const rows: RpcCreditsBalancesResponse['accounts'] = []
           for (const entry of accounts) {
             const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
             const credential = resolved === undefined ? undefined : parseComateCredential(resolved.value)
             if (credential === undefined) {
+              // 凭据缺失是**错误**（用户要去登录），不是额度状态。
+              // 塞进 status 会让面板显示「尚无记录」，把一个要修的问题说成
+              // 「还没数据」——2026-12-15 用户报障：所有账号渠道的积分「待确认」全是错的。
               rows.push({
                 accountId: entry.id,
                 nickname: entry.nickname,
                 enabled: entry.enabled,
                 balance: null,
-                status: 'unknown',
-                note: '凭据未配置',
+                error: '凭据未配置，请在渠道页重新登录文心快码',
               })
               continue
             }
-            const free = readComateFreeQuota(credential.license)
+            const queried = await fetchComateFreeQuota(credential, {
+              apiOrigin: COMATE.apiOrigin,
+              apiPrefix: COMATE.apiPrefix,
+              clientVersion: COMATE.clientVersion,
+              clientName: COMATE.clientName,
+            }, {
+              fetcher: config.fetchFor?.(COMATE.id) ?? config.fetchImpl,
+            })
+            if ('error' in queried) {
+              // 查询失败 ≠ 额度未知。优先用进程内记录（真实观测过的结果），
+              // 记录也没有才把失败原因交给界面 —— 绝不用「待确认」糊过去。
+              const fallback = readComateFreeQuota(credential.license)
+              if (fallback.status === 'no-record') {
+                rows.push({
+                  accountId: entry.id,
+                  nickname: entry.nickname,
+                  enabled: entry.enabled,
+                  balance: null,
+                  error: queried.error,
+                })
+                continue
+              }
+              rows.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                enabled: entry.enabled,
+                balance: null,
+                status: fallback.status,
+                ...fallback.lastAt !== undefined ? { lastAt: fallback.lastAt } : {},
+                ...fallback.status === 'limited' && fallback.note !== undefined
+                  ? { note: fallback.note }
+                  : {},
+              })
+              continue
+            }
+            // 官方 autoModelCheck 的 data 里本来就有数字额度（used_quota /
+            // month_quota_limit / remaining_quota），官方 TUI 按人民币渲染。
+            // 有数字就报数字 + 单位 cny，不再只给「已用尽/可用」状态词。
+            const numbers = queried.numbers
             rows.push({
               accountId: entry.id,
               nickname: entry.nickname,
               enabled: entry.enabled,
-              balance: null,
-              status: free.status,
-              ...free.lastAt !== undefined ? { lastAt: free.lastAt } : {},
-              // available/unknown 的状态说明由界面按语言渲染；
-              // limited 保留上游原文（具体限额原因只有上游知道）。
-              ...free.status === 'limited' && free.note !== undefined ? { note: free.note } : {},
+              balance: numbers === undefined
+                ? null
+                : {
+                    // 剩余额度是人民币，不是「剩余积分」。单位 cny 让汇总层
+                    // 单列，不跟真正的积分相加（单位不换算铁律）。
+                    total: numbers.isUnlimited ? numbers.monthQuotaLimit : numbers.remainingQuota,
+                    packages: [],
+                    expiredTotal: 0,
+                    unit: 'cny',
+                  },
+              status: queried.status,
+              ...numbers !== undefined
+                ? {
+                    note: numbers.isUnlimited
+                      ? `本月无限额，已用 ¥${numbers.usedQuota.toFixed(2)}`
+                      : `本月额度 ¥${numbers.monthQuotaLimit.toFixed(2)}，已用 ¥${numbers.usedQuota.toFixed(2)}`,
+                  }
+                : queried.status === 'limited' && queried.note !== undefined
+                  ? { note: queried.note }
+                  : {},
             })
           }
           const status = rows.some(row => row.status === 'limited')
             ? 'limited'
             : rows.some(row => row.status === 'available')
               ? 'available'
-              : 'unknown'
+              : 'no-record'
           // 渠道级 note 只用于状态格 tooltip：优先带上上游限额文案。
           const note = rows.find(row => row.status === 'limited' && row.note !== undefined)?.note
           return {
@@ -4441,10 +4648,20 @@ function registerChannelPackEndpoints(
                 total: detail.total,
                 packages: [
                   { name: '永久积分', unit: '积分', remaining: detail.permanent, total: detail.permanent, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '' },
-                  { name: '每日赠送', unit: '积分', remaining: detail.daily, total: detail.daily, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '' },
+                  { name: '每日赠送', unit: '积分', remaining: detail.daily, total: detail.dailyQuota ?? detail.daily, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '' },
                 ],
                 expiredTotal: 0,
+                unit: 'credit',
               },
+              // 签到态说明：`available` = 今日额度可领但未领（此时 daily 仍是 0，
+              // 但**不是**「没有额度」）；`claimed` = 已领；`inactive` = 未开放。
+              note: detail.dailyCheckInStatus === 'available'
+                ? `今日赠送额度 ${detail.dailyQuota ?? '—'} 可领取（尚未领取）`
+                : detail.dailyCheckInStatus === 'claimed'
+                  ? `今日赠送额度已领取（剩余 ${detail.daily}）`
+                  : detail.dailyCheckInStatus === 'inactive'
+                    ? '今日赠送额度暂未开放'
+                    : undefined,
             })
           }
           return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }

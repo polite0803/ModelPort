@@ -75,7 +75,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     loginKind: 'browser',
     dailyCheckin: true,
     growthTasks: false,
-    description: '网页登录 Loomy，每日首次登录自动发放额度。',
+    description: '网页登录 Loomy；积分读工作区的永久积分与今日赠送额度两池（今日额度需在「一键领取」里签到）。',
   },
   {
     id: 'raccoon',
@@ -211,12 +211,13 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     upstreamIdentity: { declared: 'User-Agent: MiClaw/1.0 · Cookie: passToken/cUserId/userId + 短期 serviceToken（跟随 /api/user/xiaomi/me 重定向铸造）', risk: 'high' },
     name: 'MiMo (小米)',
     vendor: '小米',
-    // 官方桌面端 cookie 里已含登录态：此处按「浏览器登录」展示，实际由凭据库
-    // 写入 passToken/cUserId/userId；没有自动签到。
-    loginKind: 'browser',
+    // 支持网页登录自动抓取 Cookie；同时保留表单兜底（高级凭据 JSON），
+    // 与豆包同属「表单型」入口，二者都在页面里额外显示网页登录按钮。
+    loginKind: 'api-key',
+    credentialAdd: { withKey: 'mimo.addAccount' },
     dailyCheckin: false,
     growthTasks: false,
-    description: '小米 MiMo：使用官方客户端登录态中的 passToken/cUserId/userId 请求 OpenAI 兼容接口；按积分计费，账号会话只能读到额度剩余百分比（不是积分数量），精确积分请到 Token Plan 控制台查看；短期 serviceToken 在进程内铸造，没有签到端点。',
+    description: '小米 MiMo：使用官方客户端登录态中的 passToken/cUserId/userId 请求 OpenAI 兼容接口；按积分计费，账号会话可读 Token Plan 的剩余积分数（creditRemaining），百分比只作辅助展示；短期 serviceToken 在进程内铸造，没有签到端点。',
   },
   {
     id: 'doubao',
@@ -239,7 +240,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     loginKind: 'device-code',
     dailyCheckin: false,
     growthTasks: false,
-    description: '设备码登录千问办公，网关按官方 Cosy 协议签名转发；按积分计费（生成内容、处理文档、制作 PPT 等），有免费积分可领取，但没有供网关查询积分数量的端点；模型目录 5 分钟缓存。',
+    description: '设备码登录千问办公，网关按官方 Cosy 协议签名转发；按积分计费（生成内容、处理文档、制作 PPT 等），有免费积分可领取；余额读账户额度的剩余积分（每日/月度等明细分档）；模型目录 5 分钟缓存。',
   },
   {
     id: 'comate',
@@ -253,7 +254,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     // 额度由服务端按套餐/小时配额发放，没有签到端点。
     dailyCheckin: false,
     growthTasks: false,
-    description: '浏览器授权 Comate 账号，使用 Auto-Free 免费额度；agent 的工具调用会翻译成 Codex/Claude Code/Cline 类客户端的工具，在客户端工作区执行；网关不执行 shell/文件操作。',
+    description: '浏览器授权 Comate 账号，使用 Auto-Free 免费额度（主动查上游 autoModelCheck，读官方 TUI 同款人民币额度：已用/本月上限/剩余，单位元不折算成积分）；agent 的工具调用会翻译成 Codex/Claude Code/Cline 类客户端的工具，在客户端工作区执行；网关不执行 shell/文件操作。',
     // 工具由客户端执行：网关只做工具名/参数映射与结果回传。
     capabilities: { tools: true },
   },

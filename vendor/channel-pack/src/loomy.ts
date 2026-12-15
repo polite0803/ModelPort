@@ -56,6 +56,15 @@ export const LOOMY_OK_CODE = '000000'
 /** 登录失效码。收到它**不得重试**，应标记凭据失效并提示重新登录。 */
 export const LOOMY_AUTH_ERROR_CODE = '100002'
 
+/**
+ * 服务端要求安全验证时的错误码（领取类端点）。
+ *
+ * 来源：官方 2.0.0 `adapters/auth/workspace-client.js` —— 当响应体
+ * `code === 'FREE_REWARD_VERIFICATION_REQUIRED'` 时会带上验证码挑战字段。
+ * 本模块没有验证码通道，只能如实提示用户去官方客户端完成验证。
+ */
+export const LOOMY_REWARD_VERIFICATION_REQUIRED_CODE = 'FREE_REWARD_VERIFICATION_REQUIRED'
+
 /** 参数错误码（如未知 task key）。 */
 export const LOOMY_BAD_REQUEST_CODE = '100001'
 
@@ -148,55 +157,131 @@ export function parseLoomyWorkspaceEnvelope<T>(payload: unknown): LoomyEnvelope<
   return { ok: true, code: LOOMY_OK_CODE, message, data: record.data as T }
 }
 
-/** 工作区域积分快照（字段名与官方 2.0 响应一致）。 */
+/**
+ * 工作区域积分快照。
+ *
+ * ⚠️ 字段名以**官方 2.0.0 客户端源码**为准
+ * （`resources/app/src/application/points-service.js`）：
+ * ```js
+ * const permanent = amount(value.permanent, true), daily = amount(value.daily, true)
+ * // available = permanent + daily —— 服务端**不**返回总分，是客户端自己加的
+ * ```
+ * ⚠️ 2026-12-15 用户报障（讯飞积分反复修复未果）的根因就在这里：旧实现读的是
+ * `permanentBalance` / `dailyBalance` / `currentBalance` —— **这三个字段名在官方
+ * 客户端源码里根本不存在**（全量 grep 0 命中），于是读不到 → 走 `?? 0` → 面板
+ * 永远显示 0，且选号器把账号判成「无额度」档直接剔除。
+ */
 export interface LoomyWorkspaceCreditSnapshot {
-  /** 永久积分（`permanentBalance`）。 */
+  /** 永久积分（`permanent`）。 */
   permanent: number
-  /** 每日赠送池余额（`dailyBalance`）。 */
+  /** 每日赠送池余额（`daily`）。 */
   daily: number
-  /** 可用总分（`currentBalance`）。 */
+  /** 可用总分（**服务端不返回**，本模块按 `permanent + daily` 计算）。 */
   total: number
-  /** 每日额度上限（`dailyQuota`，可为 0）。 */
+  /** 今日签到状态（`dailyCheckIn.status`）：`available` = 可领取未领取。 */
+  dailyCheckInStatus?: string
+  /** 今日签到可领额度（`dailyCheckIn.amount`）—— 服务端下发的额度上限。 */
   dailyQuota?: number
-  /** 今日已消耗（`dailyConsumed`）。 */
-  dailyConsumed?: number
-  /** 额度所属业务日（`dailyCycleDate`）。 */
+  /** 额度所属业务日（`dailyCheckIn.businessDate`）。 */
   dailyCycleDate?: string
+  /** 下次重置时刻（`dailyCheckIn.resetsAt`）。 */
+  dailyResetsAt?: string
 }
 
 /** 把任意值读成有限数字；非法返回 undefined（不编造 0）。 */
 function readFinite(value: unknown): number | undefined {
+  if (value === null || value === undefined) return undefined
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
 /**
+ * 今日签到态（工作区 `dailyCheckIn`）。
+ *
+ * 官方 2.0.0 的判读规则（`application/points-service.js:49-55`）：
+ * `status ∈ {available, claimed, inactive}`，`amount` 是**服务端下发的额度上限**
+ * （所以**不需要**硬编码 5000），`businessDate` 是 `YYYY-MM-DD` 的业务日，
+ * `resetsAt` 是下次重置时刻。四个字段缺一即视为**无有效签到态**。
+ */
+export interface LoomyDailyCheckInState {
+  /** `available` = 今日额度可领取未领取；`claimed` = 已领取；`inactive` = 未开放。 */
+  status: string
+  /** 今日额度上限（服务端下发）。 */
+  amount: number
+  /** 业务日（`YYYY-MM-DD`）。 */
+  businessDate: string
+  /** 下次重置时刻。 */
+  resetsAt: string
+}
+
+const LOOMY_BUSINESS_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * 从响应里读 `dailyCheckIn` 状态；形状不对返回 `null`。
+ *
+ * ⚠️ 判据与官方一致（`dailyCheckInState`）：状态必须是三个已知值之一，
+ * `amount` 必须是**非负安全整数**，`businessDate` 必须是 `YYYY-MM-DD`，
+ * `resetsAt` 必须是可解析的时刻。任一不满足 ⇒ 不认这个签到态。
+ */
+export function readLoomyDailyCheckIn(value: unknown): LoomyDailyCheckInState | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const status = record.status
+  if (status !== 'available' && status !== 'claimed' && status !== 'inactive') return null
+  const amount = readFinite(record.amount)
+  if (amount === undefined || amount < 0 || !Number.isSafeInteger(amount)) return null
+  const businessDate = record.businessDate
+  if (typeof businessDate !== 'string' || !LOOMY_BUSINESS_DATE_RE.test(businessDate)) return null
+  const resetsAt = record.resetsAt
+  if (typeof resetsAt !== 'string' || !Number.isFinite(Date.parse(resetsAt))) return null
+  return { status, amount, businessDate, resetsAt }
+}
+
+/**
  * 从工作区域积分响应里读出两个池。
  *
- * 真实样本（2026-12-10 抓包，官方 2.0）：
+ * 真实样本（2026-12-15 活体抓包，官方 2.0.0 客户端）：
  * ```
- * {"success":true,"data":{"alreadyProcessed":true,"currentBalance":0,
- *  "permanentBalance":0,"dailyBalance":0,"dailyQuota":0,"dailyConsumed":0,
- *  "dailyCycleDate":"2026-12-10","registerReward":0}}
+ * {"success":true,"data":{"permanent":0,"daily":0,
+ *  "dailyCheckIn":{"status":"available","amount":5000,
+ *                  "businessDate":"2026-12-15","resetsAt":"2026-12-15T16:00:00.000Z"}}}
  * ```
- * 两个总量字段都缺时返回 `null`（形状不对），**绝不**把「读不到」写成 0。
+ *
+ * ⚠️ **没有** `permanentBalance` / `currentBalance` / `dailyQuota` /
+ * `dailyConsumed` / `dailyCycleDate` 这些字段（那是旧实现的臆造）。
+ * 总分由 `permanent + daily` 得出 —— 服务端不返回总分。
+ *
+ * 两个池都读不到时返回 `null`（形状不对），**绝不**把「读不到」写成 0。
  */
 export function readLoomyWorkspaceCredit(data: unknown): LoomyWorkspaceCreditSnapshot | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
   const record = data as Record<string, unknown>
-  const permanent = readFinite(record.permanentBalance)
-  const daily = readFinite(record.dailyBalance)
-  const total = readFinite(record.currentBalance)
-  if (permanent === undefined && total === undefined) return null
-  const permanentValue = permanent ?? 0
-  const dailyValue = daily ?? 0
+  const permanent = readFinite(record.permanent)
+  const daily = readFinite(record.daily)
+  // ⚠️ **任一池读不到 ⇒ 整个快照读不到**（返回 null），**不**把缺的那池补 0。
+  //
+  // 官方 2.0.0 的判据（`points-service.js:97`）：
+  // `available: permanent === null || daily === null ? null : amount(permanent + daily)`
+  // —— 缺一个就**没有**可用积分，而不是「另一个池是 0」。
+  //
+  // 这正是本次缺陷的形态：字段名读错 → 两个池都 undefined → 旧实现 `?? 0`
+  // 把「读不到」写成了 0 ⇒ 面板永远显示「剩余积分 0」，且选号器把账号判成
+  // `none` 档**直接从候选里剔除**。故此处必须返回 null（= 查不到），
+  // 由调用方如实报「读不到」，**绝不**显示 0。
+  if (permanent === undefined || daily === undefined) return null
+  const checkIn = readLoomyDailyCheckIn(record.dailyCheckIn)
   return {
-    permanent: permanentValue,
-    daily: dailyValue,
-    total: total ?? (permanentValue + dailyValue),
-    dailyQuota: readFinite(record.dailyQuota),
-    dailyConsumed: readFinite(record.dailyConsumed),
-    dailyCycleDate: typeof record.dailyCycleDate === 'string' ? record.dailyCycleDate : undefined,
+    permanent,
+    daily,
+    total: permanent + daily,
+    ...checkIn !== null
+      ? {
+          dailyCheckInStatus: checkIn.status,
+          dailyQuota: checkIn.amount,
+          dailyCycleDate: checkIn.businessDate,
+          dailyResetsAt: checkIn.resetsAt,
+        }
+      : {},
   }
 }
 
@@ -343,14 +428,19 @@ export function loomyBusinessHeaders(token: string): Record<string, string> {
 }
 
 /**
- * 工作区端点请求头（`/auth/points-summary`、`/points/first-login`）。
+ * 工作区端点请求头（`/auth/points-summary`、`/points/daily-check-in`）。
  *
- * ⚠️ 工作区**认 `Authorization: Bearer`、不认小写 `token`**（与业务域相反）。
+ * ⚠️ **两个头都发**（2026-12-15 更正）：官方 2.0.0 客户端的工作区取数走
+ * `workspace-fetch.js:31` —— `headers.set('token', account.session)`，即**小写
+ * `token` 头**。此前这里只发 `Authorization: Bearer`（JSDoc 还断言工作区不认
+ * `token`），与官方客户端不一致。实测两种写法都返回 200，故两个都发：
+ * 与官方客户端对齐，同时不冒「上游改判据」的风险。
  */
 export function loomyWorkspaceHeaders(token: string): Record<string, string> {
   return {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
+    token,
     ...loomyIdentityHeaders(),
   }
 }

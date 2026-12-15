@@ -61,11 +61,25 @@ test('成功响应仍返回两池明细，0 分不是查询失败', async (t) =>
   const { fetchLoomyCreditDetailResult } = await loadCredits(t)
   const result = await fetchLoomyCreditDetailResult(CREDENTIAL, PRODUCT, fetcherOf({
     success: true,
-    data: { currentBalance: 0, permanentBalance: 0, dailyBalance: 0 },
+    // 真实字段名（官方 2.0.0 读 `permanent` / `daily`）。
+    data: { permanent: 0, daily: 0 },
   }))
   assert.equal(result.ok, true)
   if (result.ok) {
-    assert.deepEqual(result.detail, { permanent: 0, daily: 0, total: 0, dailyQuota: undefined, dailyConsumed: undefined, dailyCycleDate: undefined })
+    assert.deepEqual(result.detail, { permanent: 0, daily: 0, total: 0 })
+  }
+})
+
+test('回归：上游字段读不到时是「读不到」，不是 0', async (t) => {
+  const { fetchLoomyCreditDetailResult } = await loadCredits(t)
+  const result = await fetchLoomyCreditDetailResult(CREDENTIAL, PRODUCT, fetcherOf({
+    success: true,
+    // 臆造的旧字段名 —— 官方响应里没有这些。
+    data: { permanentBalance: 15000, dailyBalance: 4992, currentBalance: 19992 },
+  }))
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.match(result.message, /格式无法识别/)
   }
 })
 

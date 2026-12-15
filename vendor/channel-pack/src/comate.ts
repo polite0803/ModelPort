@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { arch, hostname, platform, release } from 'node:os'
 import { COMATE } from './comate-product.js'
+import { fetchComateFreeQuota } from './comate-quota.js'
+
+export { fetchComateFreeQuota } from './comate-quota.js'
 
 /**
  * Comate 账号凭据。
@@ -36,15 +39,21 @@ export const COMATE_FREE_MODEL: ComateModelEntry = {
 /**
  * Comate 免费额度的**可观测状态**。
  *
- * 上游没有“剩余积分”数字（`daily_cost` 对试用账号返回 null），所以这里不编造
- * 余额，而是记录**最近一次 Auto-Free 请求的真实结果**：
- * - `available`：最近一次 Auto-Free 成功出流；
- * - `limited`：最近一次 Auto-Free 收到 `QUOTA_EXCEED`；
- * - `unknown`：本轮还没有 Auto-Free 请求，或记录已超过免费额度的 1 小时窗口。
+ * 上游**没有**「剩余积分」数字：能读到额度的唯一端点 `autoModelCheck`
+ * 只给布尔态（`data.autoModel` 非空 ⇒ 已降级到 Auto 免费模式）。
+ * （`daily_cost` 端点虽然存在，但它是**用户计费属性**查询，官方 CLI 自己都
+ * 不消费它的返回值 —— 2026-12-15 核实，之前把它当成额度端点是错误归因。）
+ * 所以这里不编造余额，只报「可用 / 已用尽 / 尚无记录」三态：
+ * - `available`：上游主动查询确认额度未用尽，或最近一次 Auto-Free 成功出流；
+ * - `limited`：上游确认额度已用尽，或最近一次 Auto-Free 收到 `QUOTA_EXCEED`；
+ * - `no-record`：上游没给出结论（`data` 为 null）且本轮还没有 Auto-Free 请求。
  *
- * 面板据此显示“可用 / 已用尽 / 待确认”，用户发送一条消息即可刷新感知。
+ * 面板据此显示“可用 / 已用尽 / 尚无记录”。
+ *
+ * ⚠️ 这里**没有** `unknown`：查询失败与凭据缺失走 `error` 通道，
+ * 「从没观测到」是一个明确的事实，不需要再套一层“不可判定”。
  */
-export type ComateFreeQuotaStatus = 'available' | 'limited' | 'unknown'
+export type ComateFreeQuotaStatus = 'available' | 'limited' | 'no-record'
 
 export interface ComateFreeQuotaReading {
   status: ComateFreeQuotaStatus
@@ -85,10 +94,10 @@ export function recordComateFreeQuota(
  */
 export function readComateFreeQuota(license: string): ComateFreeQuotaReading {
   const record = freeQuotaRecords.get(license)
-  if (record === undefined) return { status: 'unknown' }
+  if (record === undefined) return { status: 'no-record' }
   if (Date.now() - record.at > FREE_QUOTA_TTL_MS) {
     return {
-      status: 'unknown',
+      status: 'no-record',
       lastAt: record.at,
       ...record.note !== undefined ? { note: record.note } : {},
     }

@@ -87,6 +87,8 @@ export function startDoubaoBrowserLogin(): string {
     url: DOUBAO_LOGIN_URL,
     partition: DOUBAO_LOGIN_PARTITION,
     hidden: true,
+    cookieDomains: ['doubao.com'],
+    sessionCookieNames: [...SESSION_COOKIE_NAMES],
     onProgress: publish,
   })
   const result = session.waitForSession()

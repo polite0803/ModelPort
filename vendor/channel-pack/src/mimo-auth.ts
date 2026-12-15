@@ -9,10 +9,25 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
 import { MIMO_SERVER, mimoUsageHeaders, parseMimoCredential, parseMimoQuota, type MimoCredential } from './mimo.js'
+import {
+  parseMimoSubscription,
+  parseMimoTokenPlanUsage,
+  type MimoSubscription,
+  type MimoTokenPlanUsage,
+} from './mimo-credits.js'
 import { MIMO } from './mimo-product.js'
 import { MimoSession } from './mimo-session.js'
 
 export const MIMO_CREDENTIAL_REF = 'MIMO_ACCESS_TOKEN'
+
+/**
+ * Studio Web 的用户 API 宿主（`/open-apis/user/*`）。
+ *
+ * ⚠️ **它不在桌面服务器的域树上**：`mimo.mi.com` vs `mimo-server-cn.xiaomimimo.com`
+ * 是两棵不同的树，而 `passToken` 是 **host-only cookie** —— 只有登录态落在
+ * `mimo.mi.com` 时，这个端点才认我们的 cookie。
+ */
+export const MIMO_STUDIO_API = 'https://mimo.mi.com/studio/open-apis/user'
 
 /** 只读凭据；形状不对返回 undefined。 */
 export async function resolveMimoCredential(
@@ -25,7 +40,7 @@ export async function resolveMimoCredential(
 
 /** 该 provider 是否有足够的凭据材料。 */
 export function isMimoCredentialUsable(credential: MimoCredential | undefined): boolean {
-  return credential !== undefined && credential.passToken.length > 0
+  return credential !== undefined && credential.passToken.length > 0 && credential.passToken !== 'EXPIRED'
 }
 
 export class MimoAuth extends Service {
@@ -53,7 +68,9 @@ export class MimoAuth extends Service {
     accountId?: string,
   ): Promise<void> {
     const credential = await resolveMimoCredential(this.ctx, refName)
-    if (!isMimoCredentialUsable(credential)) throw new Error('mimo: 凭据未配置或缺少 passToken')
+    if (!isMimoCredentialUsable(credential)) {
+      throw new Error('mimo: 账号登录态已失效，请在渠道页删除该账号后重新扫码登录')
+    }
     await this.fetchBalance(credential)
     // 有效期未知（cookie 无 exp）：池里保留 refreshable=false，不能假装能续期。
     if (pool !== undefined && accountId !== undefined) {
@@ -77,6 +94,57 @@ export class MimoAuth extends Service {
     if (!response.ok) return undefined
     const quota = parseMimoQuota(await response.json())
     return quota?.percent
+  }
+
+  /**
+   * 读**积分数（个）**。
+   *
+   * ⚠️ `/api/user/usage` 的 `percent` **不是积分数**（官方桌面客户端自己也
+   * 只从那个端点读百分比）。真正含积分数的是 Studio 的
+   * `GET /open-apis/user/mimo-claw/tokenPlanUsage` → `creditUsed` /
+   * `creditTotal` / `creditRemaining`（2026-12-15 核实官方 bundle 后新增）。
+   *
+   * 读不到就返回 undefined —— **绝不折算、绝不编造**。
+   */
+  async fetchTokenPlanUsage(
+    credential: MimoCredential,
+  ): Promise<MimoTokenPlanUsage | undefined> {
+    const session = new MimoSession(credential, this.fetchImpl)
+    const serviceToken = await session.ensureSession()
+    const baseCookie = session.cookieHeader()
+    const cookie = `${baseCookie}${baseCookie.length > 0 ? '; ' : ''}serviceToken=${serviceToken}`
+    const response = await this.fetchImpl(`${MIMO_STUDIO_API}/mimo-claw/tokenPlanUsage`, {
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': MIMO_USER_AGENT,
+        'Cookie': cookie,
+      },
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (!response.ok) return undefined
+    return parseMimoTokenPlanUsage(await response.json())
+  }
+
+  /**
+   * 读**订阅/套餐**信息（`/api/user/xiaomi/subscription/self`）。
+   *
+   * 与积分端点不同，这个在桌面服务器（`mimo-server-cn`）上，**用现有凭据
+   * 就能读**。它的 `percent` 也仍是百分比，但能告诉我们账号有没有有效订阅
+   * （官方把 `resetDate === null` 解释为「无有效订阅」）。
+   */
+  async fetchSubscription(
+    credential: MimoCredential,
+  ): Promise<{ current?: MimoSubscription; subscriptions: MimoSubscription[] } | undefined> {
+    const session = new MimoSession(credential, this.fetchImpl)
+    const serviceToken = await session.ensureSession()
+    const baseCookie = session.cookieHeader()
+    const cookie = `${baseCookie}${baseCookie.length > 0 ? '; ' : ''}serviceToken=${serviceToken}`
+    const response = await this.fetchImpl(`${MIMO_SERVER}/api/user/xiaomi/subscription/self`, {
+      headers: mimoUsageHeaders(cookie),
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (!response.ok) return undefined
+    return parseMimoSubscription(await response.json())
   }
 }
 

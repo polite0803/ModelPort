@@ -23,6 +23,20 @@ export interface MimoCredential {
   cUserId?: string
   userId?: string
   savedAtMs?: number
+  /**
+   * `passToken` 所在的 Cookie 域（浏览器登录采集到的实际域）。
+   *
+   * ⚠️ **必须记**：小米的 `passToken` 是 **host-only cookie**（`Set-Cookie`
+   * 没有 `Domain=` 属性），所以它只对签发它的那个 host 有效。
+   * 登录入口不同，签发 host 就不同：
+   * - 走 `mimo.mi.com/studio` → `passToken` 属于 `mimo.mi.com`；
+   * - 走 `mimo-server-cn.xiaomimimo.com` → 属于该域。
+   *
+   * 两个域**不在同一棵树下**（`mi.com` vs `xiaomimimo.com`），把 `mimo.mi.com`
+   * 的 passToken 当成 `mimo-server-cn.xiaomimimo.com` 的用，上游永远收不到 →
+   * 401 → 被误报成「凭据未配置或缺少 passToken」（2026-12-15 用户报障）。
+   */
+  cookieDomain?: string
 }
 
 /** 用户展示用身份：优先账号 id，末尾附 passToken 摘要避免两账号同名。 */
@@ -44,13 +58,33 @@ export function mimoDisplayName(credential: MimoCredential, fallback: string): s
   return id !== undefined && id.length > 0 ? id : fallback
 }
 
-/** 把持久化 cookie 种进 jar；只种必需字段，不把未知 cookie 带给上游。 */
+/**
+ * 把持久化 cookie 种进 jar；只种必需字段，不把未知 cookie 带给上游。
+ *
+ * ⚠️ **两个域都要种**：`passToken` 是 host-only cookie，登录签发域
+ * （`cookieDomain`，通常是 `mimo.mi.com`）与 API 域
+ * （`mimo-server-cn.xiaomimimo.com`）是两棵不同的域树。会话建立
+ * （`GET /api/user/xiaomi/me`）发往 API 域，积分端点发往 studio 域 ——
+ * 只种其中一边，另一边就拿不到 passToken，上游 401，而用户界面看到的是
+ * 「凭据未配置或缺少 passToken」（2026-12-15 用户报障）。
+ *
+ * 旧凭据没有 `cookieDomain` 时，把两个候选域都种上，无需重新登录即可自愈。
+ */
 export function mimoSeedCookies(credential: MimoCredential): Record<string, Record<string, string>> {
   const cookies: Record<string, string> = {}
   if (credential.passToken.length > 0) cookies.passToken = credential.passToken
   if (credential.cUserId !== undefined && credential.cUserId.length > 0) cookies.cUserId = credential.cUserId
   if (credential.userId !== undefined && credential.userId.length > 0) cookies.userId = credential.userId
-  return { [new URL(MIMO_SERVER).hostname]: cookies }
+  const studioDomain = normalizeCookieDomain(credential.cookieDomain) ?? 'mimo.mi.com'
+  const apiDomain = new URL(MIMO_SERVER).hostname
+  return { [studioDomain]: cookies, [apiDomain]: cookies }
+}
+
+/** 归一 cookie 域：去前导点、转小写；空值返回 undefined。 */
+export function normalizeCookieDomain(domain: string | undefined): string | undefined {
+  if (typeof domain !== 'string') return undefined
+  const trimmed = domain.trim().toLowerCase().replace(/^\./, '')
+  return trimmed.length > 0 ? trimmed : undefined
 }
 
 export function mimoChatHeaders(cookieHeader: string): Record<string, string> {
@@ -75,12 +109,14 @@ export function parseMimoCredential(value: string): MimoCredential | undefined {
   try {
     const parsed = JSON.parse(value) as Partial<MimoCredential>
     if (typeof parsed !== 'object' || parsed === null) return undefined
-    if (typeof parsed.passToken !== 'string' || parsed.passToken.length === 0) return undefined
+    if (typeof parsed.passToken !== 'string' || parsed.passToken.length === 0 || parsed.passToken === 'EXPIRED') return undefined
+    const cookieDomain = normalizeCookieDomain(parsed.cookieDomain)
     return {
       passToken: parsed.passToken,
       ...typeof parsed.cUserId === 'string' ? { cUserId: parsed.cUserId } : {},
       ...typeof parsed.userId === 'string' ? { userId: parsed.userId } : {},
       ...typeof parsed.savedAtMs === 'number' ? { savedAtMs: parsed.savedAtMs } : {},
+      ...cookieDomain !== undefined ? { cookieDomain } : {},
     }
   } catch {
     return undefined

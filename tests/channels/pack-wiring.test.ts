@@ -87,8 +87,9 @@ test('Comate 免费额度用最近一次 Auto-Free 结果做状态，不再伪�
   assert.match(comate, /recordComateFreeQuota\(credential\.license, 'available'\)/)
   assert.match(comate, /recordComateFreeQuota\(credential\.license, 'limited'/)
   const rpc = readFileSync(RPC_FILE, 'utf8')
+  // Comate 已改为主动查上游 autoModelCheck，进程内记录只作失败回落。
+  assert.match(rpc, /await fetchComateFreeQuota\(credential/)
   assert.match(rpc, /readComateFreeQuota\(credential\.license\)/)
-  assert.match(rpc, /status: free\.status/)
   const lib = readFileSync(join(process.cwd(), 'vendor', 'channel-pack', 'src', 'comate.ts'), 'utf8')
   assert.match(lib, /FREE_QUOTA_TTL_MS/)
   assert.match(lib, /export function recordComateFreeQuota/)
