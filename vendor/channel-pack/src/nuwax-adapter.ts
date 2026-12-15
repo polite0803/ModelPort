@@ -5,7 +5,7 @@ import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { AccountPool, providerCatalogVisible } from './account-pool.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
-import { nuwaxOpenApiHeaders, type NuwaxCredential, type NuwaxRemoteModel, type NuwaxFallbackModel } from './nuwax.js'
+import { nuwaxOpenApiHeaders, nuwaxOpenApiJsonHeaders, type NuwaxCredential, type NuwaxRemoteModel, type NuwaxFallbackModel } from './nuwax.js'
 import { chatPath, openApiPaths, product } from './nuwax-product.js'
 import { extractConversationId, safeJson } from './nuwax-auth.js'
 import {
@@ -177,7 +177,7 @@ export class NuwaxAdapter extends LlmAdapter {
     try {
       resp = await this.fetchImpl(`${this.product.apiBase}${openApiPaths.conversationAdd}`, {
         method: 'POST',
-        headers: nuwaxOpenApiHeaders(apiKey),
+        headers: nuwaxOpenApiJsonHeaders(apiKey),
         body: JSON.stringify({ agentId }),
         ...signal !== undefined ? { signal } : {},
       })

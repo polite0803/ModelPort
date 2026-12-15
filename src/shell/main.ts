@@ -103,21 +103,40 @@ import type { ShellRouteCommand, ShellUpdateProgress } from '../shared/shellBrid
 
 
 const DEFAULT_BROWSER_LOGIN_TIMEOUT_MS = 5 * 60 * 1_000
+/** 自动抓二维码的宽限期；超过就弹出官方窗口让用户直接登录。 */
+const BROWSER_LOGIN_QR_REVEAL_AFTER_MS = 20_000
 
 const BROWSER_LOGIN_QR_SCRIPT = `(() => {
   if (window.__MODEL_PORT_QR_OBSERVER__) return
   window.__MODEL_PORT_QR_OBSERVER__ = true
-  const seen = new Set()
-  const publish = () => {
-    for (const node of document.querySelectorAll('img,canvas')) {
-      let src = ''
-      if (node.tagName === 'IMG') src = node.getAttribute('src') || ''
-      else if (node.tagName === 'CANVAS') { try { src = node.toDataURL('image/png') } catch {} }
-      if (!/^data:image\/(png|svg\+xml)/i.test(src) || src.length < 512) continue
-      if (seen.has(src)) continue
-      seen.add(src)
-      window.__MODEL_PORT_QR__ = src
+  const looksSquare = (w, h) => w >= 80 && h >= 80 && Math.abs(w - h) <= Math.max(w, h) * 0.25
+  const qrHint = (node) => {
+    const label = [node.className, node.id, node.getAttribute('alt') ?? ''].join(' ').toLowerCase()
+    return /qr|qrcode|scan|二维码|扫码/.test(label)
+  }
+  const candidate = () => {
+    // 官方登录页的二维码：优先画布（qrcode 库普遍画在 canvas 上），其次
+    // 带 qr 提示的图片，最后才是近似方形的图片。头像 / 装饰图按形状过滤掉。
+    for (const node of document.querySelectorAll('canvas')) {
+      if (!looksSquare(node.width, node.height)) continue
+      try {
+        const src = node.toDataURL('image/png')
+        if (src.length >= 1024) return src
+      } catch {}
     }
+    for (const node of document.querySelectorAll('img')) {
+      const src = node.getAttribute('src') || ''
+      if (!/^(data:image\\/|https?:\\/\\/)/i.test(src)) continue
+      if (src.startsWith('data:image/') && src.length < 512) continue
+      if (!qrHint(node) && !looksSquare(node.naturalWidth || 0, node.naturalHeight || 0)) continue
+      return src
+    }
+    return ''
+  }
+  const publish = () => {
+    if (window.__MODEL_PORT_QR__ !== undefined) return
+    const src = candidate()
+    if (src !== '') window.__MODEL_PORT_QR__ = src
   }
   const observer = new MutationObserver(publish)
   observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] })
@@ -164,6 +183,13 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
   }
 
   let qrTimer: NodeJS.Timeout | undefined
+  let revealTimer: NodeJS.Timeout | undefined
+  let qrCaptured = false
+  const markQrCaptured = (): void => {
+    qrCaptured = true
+    if (revealTimer !== undefined) clearTimeout(revealTimer)
+    revealTimer = undefined
+  }
   const emit = (event: BrowserLoginProgress): void => {
     options.onProgress?.(event)
   }
@@ -189,6 +215,7 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
     if (timer !== undefined) clearTimeout(timer)
     if (poller !== undefined) clearInterval(poller)
     if (qrTimer !== undefined) clearInterval(qrTimer)
+    if (revealTimer !== undefined) clearTimeout(revealTimer)
     if (window !== undefined && onClosed !== undefined) {
       try {
         window.off('closed', onClosed)
@@ -199,6 +226,7 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
     timer = undefined
     poller = undefined
     qrTimer = undefined
+    revealTimer = undefined
     onClosed = undefined
     pendingResolve = undefined
     pendingReject = undefined
@@ -220,6 +248,9 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
           nodeIntegration: false,
           contextIsolation: true,
           sandbox: true,
+          // 隐藏窗口里官方页面也要全速跑：visibilityState 保持 visible，
+          // requestAnimationFrame / 定时器不停，二维码才会真的画出来。
+          backgroundThrottling: false,
         },
       })
       window = current
@@ -262,8 +293,10 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
           qrTimer = setInterval(() => {
             void current.webContents.executeJavaScript('window.__MODEL_PORT_QR__ || ""')
               .then((src: unknown) => {
-                if (qrSent || typeof src !== 'string' || !src.startsWith('data:image/')) return
+                if (qrSent || typeof src !== 'string' || src === '') return
+                if (!/^(data:image\/|https?:\/\/)/i.test(src)) return
                 qrSent = true
+                markQrCaptured()
                 emit({ phase: 'qr', qrDataUrl: src })
                 if (qrTimer !== undefined) clearInterval(qrTimer)
                 qrTimer = undefined
@@ -271,6 +304,18 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
               .catch(() => undefined)
           }, 400)
           qrTimer.unref?.()
+
+          // 抓不到二维码不能干等 5 分钟：20 秒后自动把官方登录窗口带到前台，
+          // 用户直接在那个窗口扫码/短信登录，Cookie 走的还是同一条回传链路。
+          revealTimer = setTimeout(() => {
+            if (qrCaptured || settled) return
+            if (window !== undefined && !window.isDestroyed()) {
+              window.show()
+              window.focus()
+              emit({ phase: 'browser' })
+            }
+          }, BROWSER_LOGIN_QR_REVEAL_AFTER_MS)
+          revealTimer.unref?.()
 
           poller = setInterval(() => {
             void (async () => {

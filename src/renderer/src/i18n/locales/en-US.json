@@ -1990,7 +1990,7 @@
     "statCreditsToken": "Tokens left",
     "statCreditsPercent": "Quota left (%)",
     "statCreditsCny": "Quota left (CNY)",
-        "creditsPercentNote": "This is the remaining quota percentage, not a credit amount; units are never converted. See the provider console for exact credits.",
+    "creditsPercentNote": "This is the remaining quota percentage, not a credit amount; units are never converted. See the provider console for exact credits.",
     "systemProxy": {
       "label": "Use system proxy",
       "hint": "Turn off to connect this channel directly, ignoring the system or host proxy the app already uses",
@@ -2230,6 +2230,7 @@
       "mimoAddKey": "Add with this credential",
       "mimoQrLogin": "Web sign-in",
       "mimoQrLoginHint": "Open MiMo’s official web sign-in. Scan the QR code or use SMS verification; passToken/cUserId/userId are stored automatically — no desktop client needed.",
+      "mimoQr": "Loading the official QR code…",
       "mimoQrStarting": "Loading MiMo’s official sign-in page…",
       "mimoQrReady": "Scan the QR code with your Xiaomi account or finish signing in on the web page",
       "mimoQrBrowser": "The web sign-in window is open; finish QR or SMS verification",

@@ -45,7 +45,7 @@ async function loadNuwax(): Promise<NuwaxBundle> {
       stdin: {
         contents: [
           `export { NuwaxAuth, extractConversationId, safeJson } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-auth.ts'))}`,
-          `export { NuwaxAdapter } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-adapter.ts'))}`,
+          `export { NuwaxAdapter, nuwaxOpenApiJsonHeaders } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-adapter.ts'))}`,
         ].join('\n'),
         resolveDir: ROOT,
         loader: 'ts',
@@ -254,6 +254,28 @@ test('stream：无帧无内容 → 空响应报错（不静默 finish）', async
     collect(adapter.stream(baseGenerateOptions())),
     (error: unknown) => /空响应/.test((error as { message?: string })?.message ?? ''),
   )
+})
+
+test('stream：conversation/add 请求头使用 application/json（不再是 text/event-stream，避免 406）', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  let convAccept = ''
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) {
+      convAccept = String((init?.headers as Record<string, string> | undefined)?.Accept ?? '')
+      return jsonResponse({ code: '0000', data: 1769231 })
+    }
+    if (/\/api\/v1\/chat\/\d+$/.test(u)) {
+      return sseResponse([
+        { eventType: 'MESSAGE', data: { text: '好' } },
+        { eventType: 'FINAL_RESULT', data: { success: true, error: null, promptTokens: 10, completionTokens: 1, totalTokens: 11 } },
+      ])
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith(resolved, fetchImpl)
+  await collect(adapter.stream(baseGenerateOptions()))
+  assert.equal(convAccept, 'application/json')
 })
 
 test('stream：conversation/add 401 → refresh 补齐资源后重试成功', async () => {

@@ -1990,7 +1990,7 @@
     "statCreditsToken": "剩余 token",
     "statCreditsPercent": "额度剩余百分比",
     "statCreditsCny": "剩余额度（元）",
-        "creditsPercentNote": "这是额度剩余百分比，不是积分数量；单位不折算，精确积分请到对应厂商控制台查看。",
+    "creditsPercentNote": "这是额度剩余百分比，不是积分数量；单位不折算，精确积分请到对应厂商控制台查看。",
     "systemProxy": {
       "label": "走系统代理",
       "hint": "关闭后该渠道直连，不使用应用已配置的系统或宿主机代理",
@@ -2230,6 +2230,7 @@
       "mimoAddKey": "用这段凭据添加",
       "mimoQrLogin": "网页登录",
       "mimoQrLoginHint": "打开 MiMo 官方网页登录；扫码或短信验证后自动保存 passToken/cUserId/userId，无需安装客户端。",
+      "mimoQr": "正在获取官方二维码…",
       "mimoQrStarting": "正在加载 MiMo 官方登录页…",
       "mimoQrReady": "请用小米账号完成扫码或在网页中登录",
       "mimoQrBrowser": "已打开网页登录窗口；请完成扫码或短信验证",

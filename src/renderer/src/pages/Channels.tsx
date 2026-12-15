@@ -812,6 +812,12 @@ export function Channels() {
     void refresh()
   }
 
+  /** 手动把官方登录窗口带到前台：自动抓不到二维码时的兜底入口。 */
+  const revealLoginWindow = (channel: string, jobId: string) => {
+    if (channel === 'doubao') void window.electronAPI.channels.doubaoBrowserLoginReveal(jobId)
+    else if (channel === 'mimo') void window.electronAPI.channels.mimoBrowserLoginReveal(jobId)
+  }
+
   /** 豆包官方网页扫码登录：只拉起任务，二维码通过进度事件回到本页。 */
   const startDoubaoQrLogin = async (current: CredentialAddState | null = credentialAdd) => {
     if (current === null || current.channel.id !== 'doubao') return
@@ -2545,7 +2551,7 @@ export function Channels() {
                 {credentialAdd.loginPhase !== undefined && credentialAdd.qrDataUrl === undefined && (
                   <p className="text-xs text-muted-foreground">
                     {t(credentialAdd.channel.id === 'mimo'
-                      ? `channels.credential.mimo${credentialAdd.loginPhase[0].toUpperCase()}${credentialAdd.loginPhase.slice(1)}`
+                      ? `channels.credential.mimoQr${credentialAdd.loginPhase[0].toUpperCase()}${credentialAdd.loginPhase.slice(1)}`
                       : credentialAdd.loginPhase === 'starting' ? 'channels.credential.qrStarting'
                         : credentialAdd.loginPhase === 'browser' ? 'channels.credential.qrBrowser'
                           : credentialAdd.loginPhase === 'success' ? 'channels.credential.qrSuccess'
@@ -2553,6 +2559,16 @@ export function Channels() {
                             : credentialAdd.loginPhase === 'timeout' ? 'channels.credential.qrTimeout'
                             : 'channels.credential.qrStartingTitle')}
                   </p>
+                )}
+                {credentialAdd.busy === true && credentialAdd.loginJobId !== undefined && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full"
+                    onClick={() => void revealLoginWindow(credentialAdd.channel.id, credentialAdd.loginJobId!)}
+                  >
+                    {t('channels.credential.qrOpenBrowser')}
+                  </Button>
                 )}
               </div>
             )}
