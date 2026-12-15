@@ -24,6 +24,7 @@ async function loadQwenwork(testContext: { after: (fn: () => void) => void }) {
         `export * from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-auth.ts'))}`,
         `export * from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-cosy.ts'))}`,
         `export * from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-sse.ts'))}`,
+        `export * from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-adapter.ts'))}`,
         // 连同 LlmAdapter 包装一起打包，验证「无 token 时构造不抛错」这一真实加载路径。
         `export { QwenworkLlmAdapter } from ${JSON.stringify(join(VENDOR_SRC, 'qwenwork-llm.ts'))}`,
       ].join('\n'),
@@ -114,4 +115,62 @@ test('LlmAdapter 加载时不需要凭据：构造不再用空 token 触发校�
   })
   assert.ok(adapter instanceof Object)
   assert.equal(Array.isArray(await adapter.listModels('qwenwork')), true)
+})
+
+test('上游错误帧的 code/status 必须传到 LlmError，不能降级成无状态 502', async (t) => {
+  const mod = await loadQwenwork(t)
+  const credential = {
+    token: 'tok',
+    machineId: 'machine-abc',
+    user: { uid: 'u-1' },
+  }
+  const sse = ['data: ' + JSON.stringify({
+    statusCodeValue: 400,
+    body: JSON.stringify({ code: 400, message: 'Error in upstream response' }),
+  }), '', 'data: [DONE]', ''].join('\n')
+  const fetchImpl = async () => new Response(sse, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  })
+  const adapter = new mod.QwenworkProtocolAdapter({
+    credential,
+    machineId: credential.machineId,
+    cosyVersion: '1.1.32',
+    endpoint: 'https://example.test/v1/chat',
+    fetchImpl: fetchImpl as typeof fetch,
+  })
+
+  await assert.rejects(
+    adapter.stream({
+      messages: [{ role: 'user', content: 'hi' }],
+      modelKey: 'pro',
+      system: [],
+      maxOutputTokens: 16,
+    }).next(),
+    (error: unknown) => {
+      const upstream = error as { code?: unknown; status?: unknown; message?: string }
+      assert.equal(upstream.code, 'UPSTREAM')
+      assert.equal(upstream.status, 400)
+      assert.match(String(upstream.message), /Error in upstream response/)
+      return true
+    },
+  )
+
+  const llm = new mod.QwenworkLlmAdapter({
+    credentialRef: { provider: 'qwenwork', id: 'QWENWORK_CREDENTIAL' },
+    resolveCredential: async () => credential,
+    cosyVersion: '1.1.32',
+    fetchImpl: fetchImpl as typeof fetch,
+  })
+  await assert.rejects(
+    llm.stream({ model: 'pro', messages: [{ role: 'user', content: 'hi' }] }).next(),
+    (error: unknown) => {
+      const failure = error as { code?: unknown; status?: unknown; failure?: { status?: number }; message?: string }
+      assert.equal(failure.code, 'UPSTREAM')
+      assert.equal(failure.status, 400)
+      assert.equal(failure.failure?.status, 400)
+      assert.match(String(failure.message), /Error in upstream response/)
+      return true
+    },
+  )
 })

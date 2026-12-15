@@ -231,10 +231,19 @@ export class QwenworkLlmAdapter extends LlmAdapter {
       }
     } catch (error) {
       if (error instanceof LlmError) throw error
+      // 协议层把上游信封里的机读事实挂在错误上（SSE 帧的 code/status、HTTP 状态）；
+      // 只搬文案会把「上游明确说 400」变成宿主眼里的无状态 502，auto 路由随后把
+      // 多家候选的 502 收口成 503 no_available_model，并错误惩罚账号。
+      const upstream = error as { code?: unknown; status?: unknown }
+      const code = typeof upstream.code === 'string' && upstream.code !== '' ? upstream.code : 'UPSTREAM'
+      const status = typeof upstream.status === 'number' ? upstream.status : undefined
       throw new LlmError(
         `千问办公：${error instanceof Error ? error.message : String(error)}`,
-        'UPSTREAM',
-        { cause: error instanceof Error ? error : undefined },
+        code,
+        {
+          ...(status === undefined ? {} : { status }),
+          cause: error instanceof Error ? error : undefined,
+        },
       )
     }
 

@@ -31,6 +31,26 @@ export interface QwenworkAdapterOptions {
   catalog?: QwenworkCatalogStore
 }
 
+/**
+ * 协议层错误的机读事实。
+ *
+ * 上游 SSE 信封会把 HTTP 状态放在 `statusCodeValue` 里（可能是 400），但这里原本
+ * 只抛带文案的普通 `Error`；上层 `QwenworkLlmAdapter` 只能兜成无状态的
+ * `LlmError('UPSTREAM')`，宿主再把无状态错误兜成 502，最终 auto 路由把它收口成
+ * 503 `no_available_model`，并把账号记成故障。用户看到的错误体里明明写着
+ * `{"code":"400",...}`，网关却报 503，根因就在这里。
+ *
+ * 这两项只用于向上层传话，不改变错误文案；上层负责组装真正的 `LlmError`。
+ */
+type QwenworkProtocolError = Error & { code?: string; status?: number }
+
+function protocolError(message: string, code?: string, status?: number): QwenworkProtocolError {
+  const error = new Error(message) as QwenworkProtocolError
+  if (code !== undefined) error.code = code
+  if (status !== undefined) error.status = status
+  return error
+}
+
 /** 轻量适配器：不继承 LlmAdapter、不注册，避免误以为渠道已接线。 */
 export class QwenworkProtocolAdapter {
   private readonly fetchImpl: typeof fetch
@@ -80,9 +100,15 @@ export class QwenworkProtocolAdapter {
     })
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new Error(`qwenwork: 推理请求失败（HTTP ${response.status}）：${text.slice(0, 300)}`)
+      throw protocolError(
+        `qwenwork: 推理请求失败（HTTP ${response.status}）：${text.slice(0, 300)}`,
+        'UPSTREAM',
+        response.status,
+      )
     }
-    if (response.body === null) throw new Error('qwenwork: 推理响应没有 body')
+    if (response.body === null) {
+      throw protocolError('qwenwork: 推理响应没有 body', 'UPSTREAM')
+    }
     const reader = response.body.getReader()
     const parser = new QwenworkSseParser()
     let usedRawUsage = false
@@ -93,7 +119,11 @@ export class QwenworkProtocolAdapter {
         for (const payload of parser.push(value)) {
           const frame = qwenworkParseFrame(payload)
           if (frame.kind === 'error') {
-            throw new Error(`qwenwork: 上游错误 ${frame.code}: ${frame.message}`)
+            throw protocolError(
+              `qwenwork: 上游错误 ${frame.code}: ${frame.message}`,
+              frame.code,
+              frame.status,
+            )
           }
           if (frame.kind !== 'chunk') continue
           if (frame.content !== undefined) yield { type: 'text-delta', index: 0, text: frame.content }
