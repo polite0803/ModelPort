@@ -14,6 +14,7 @@
 
 import type { GatewayListSnapshot } from './shellList'
 import type { ClientSyncApplyResult, ClientSyncPreview } from './clientSync'
+import type { ChannelRpcResult } from './channels'
 import type { RouteMenuResult } from './types'
 
 /**
@@ -220,6 +221,22 @@ export interface ShellBridge {
    * remote origin always answers `none` - the page then keeps the connect form.
    */
   refreshGatewaySecret?(origin: string): Promise<{ status: string; secret?: string }>
+
+  /**
+   * 浏览器登录由控制台（Windows shell）托管：start 打开官方网页、二维码通过事件回传，
+   * finish 后凭据只在 shell 进程里交给渠道包。plain browser / 旧 shell 没有这项能力，
+   * 页面必须把「自动登录不可用」如实说出来，而不是假装已经登录。
+   *
+   * 方法带 `origin`：主进程逐次核对调用方是不是当前网关页面，防止任意页面借 shell
+   * 打开本地登录窗口。所有参数都是具名的，没有通用 invoke。
+   */
+  browserLogin?: {
+    start(channel: 'doubao' | 'mimo', origin: string): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
+    reveal(jobId: string, origin: string): Promise<ChannelRpcResult>
+    cancel(jobId: string, origin: string): Promise<ChannelRpcResult>
+    finish(jobId: string, origin: string, nickname?: string): Promise<ChannelRpcResult>
+    onProgress(callback: (payload: { jobId: string; phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'; qrDataUrl?: string; message?: string }) => void): () => void
+  }
 
   /**
    * Certificate trust for the console machine. Optional - a page in a plain browser has

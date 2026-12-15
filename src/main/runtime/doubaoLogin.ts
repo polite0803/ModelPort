@@ -76,11 +76,17 @@ export function hasDoubaoSessionCookie(cookies: readonly BrowserCookie[]): boole
  *
  * 桌面专用，`requireDesktop` 在无头宿主直接抛错；进程外不持有 Cookie。
  */
-export function startDoubaoBrowserLogin(): string {
+export function startDoubaoBrowserLogin(
+  publishOverride?: (payload: unknown) => void,
+): string {
   const desktop = requireDesktop('doubao-browser-login')
   const jobId = `doubao-login-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const publish = (event: BrowserLoginProgress): void => {
     // push 在没有窗口/没有 SSE 订阅者时是 no-op，不能让它阻断登录流程。
+    if (publishOverride !== undefined) {
+      publishOverride({ jobId, ...event })
+      return
+    }
     getHost().push(IpcChannels.DOUBAO_LOGIN_PROGRESS, { jobId, ...event } satisfies DoubaoLoginProgress)
   }
   const session = desktop.openBrowserLogin({

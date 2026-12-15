@@ -87,10 +87,16 @@ export function buildMimoCredential(cookies: readonly BrowserCookie[]): MimoLogi
 }
 
 /** 启动 MiMo 官方网页登录。返回的 jobId 用来收进度和取消。 */
-export function startMimoBrowserLogin(): string {
+export function startMimoBrowserLogin(
+  publishOverride?: (payload: unknown) => void,
+): string {
   const desktop = requireDesktop('mimo-browser-login')
   const jobId = `mimo-login-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const publish = (event: BrowserLoginProgress): void => {
+    if (publishOverride !== undefined) {
+      publishOverride({ jobId, ...event })
+      return
+    }
     getHost().push(IpcChannels.MIMO_LOGIN_PROGRESS, { jobId, ...event } satisfies MimoLoginProgress)
   }
   const session = desktop.openBrowserLogin({

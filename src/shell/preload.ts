@@ -22,8 +22,25 @@ import type {
   ShellUpgradeResult,
 } from '../shared/shellBridge'
 import type { ClientSyncApplyResult, ClientSyncPreview } from '../shared/clientSync'
+import type { ChannelRpcResult } from '../shared/channels'
 
 const bridge: ShellBridge = {
+  browserLogin: {
+    start: (channel, origin): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> =>
+      ipcRenderer.invoke('shell:browser-login-start', channel, origin),
+    reveal: (jobId, origin): Promise<ChannelRpcResult> =>
+      ipcRenderer.invoke('shell:browser-login-reveal', jobId, origin),
+    cancel: (jobId, origin): Promise<ChannelRpcResult> =>
+      ipcRenderer.invoke('shell:browser-login-cancel', jobId, origin),
+    finish: (jobId, origin, nickname): Promise<ChannelRpcResult> =>
+      ipcRenderer.invoke('shell:browser-login-finish', jobId, origin, nickname),
+    onProgress: (callback) => {
+      const handler = (_event: unknown, payload: any): void => callback(payload)
+      ipcRenderer.on('shell:browser-login-progress', handler)
+      return () => ipcRenderer.removeListener('shell:browser-login-progress', handler)
+    },
+  },
+
   openInBrowser: (): Promise<void> => ipcRenderer.invoke('shell:openInBrowser'),
   reconnect: (): Promise<void> => ipcRenderer.invoke('shell:reconnect'),
   quit: (): Promise<void> => ipcRenderer.invoke('shell:quit'),

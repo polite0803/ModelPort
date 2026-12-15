@@ -75,6 +75,9 @@ export async function bootstrapGateway(input: GatewayBootstrapInput = {}): Promi
   // Registers the same handler table the desktop window drives over IPC; on a headless
   // host it is the backing store for `/v1/management/rpc`. It carries no window dependency.
   await registerIpcHandlers(null)
+  // 登录窗口只能在带 BrowserWindow 的 shell 进程里开；网关里的这条通道要明确拒绝，
+  // 不能被管理 RPC 误当成「已经支持」。页面有 shell bridge 时走 shell，浏览器直连
+  // 时如实显示不支持，而不是返回 403 文案。
 
   const config = storeManager.getConfig()
   const host = config.proxyHost || '127.0.0.1'

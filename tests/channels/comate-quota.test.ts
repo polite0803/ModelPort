@@ -3,16 +3,17 @@ import assert from 'node:assert/strict'
 import { fetchComateFreeQuota } from '../../vendor/channel-pack/src/comate-quota.ts'
 
 /**
- * 文心快码额度查询的契约。
+ * 文心快码额度查询的契约（2026-12-15 逐行核对官方 dist 后更正）。
  *
- * 主动读官方 CLI 的 `/api/v2/api/models/info/autoModelCheck`。2026-12-15
- * 核实 `@comate/comatecli@2.0.0` 的 dist 后更正：响应 `data` 里**本来就有
- * 数字额度**（`used_quota`/`month_quota_limit`/`remaining_quota`/
- * `request_count`/`is_unlimited`），官方 TUI 按人民币渲染「已用 / 月上限」。
- * 此前只读 `autoModel` 状态、把数字丢了，面板只显示「已用尽/可用」——
- * 这是漏读，不是上游没有数字。`data.autoModel` 非空仍作超限标记。
+ * 官方 `@comate/comatecli@2.0.0` / `@comate/zulu@1.8.4` 把两件事拆成两个端点：
+ * - `autoModelCheck` 只给状态：`data.autoModel` 非空 ⇒ 已降级到 Auto 免费模式；
+ * - `daily_cost` 才给数字：`used_quota`/`month_quota_limit`/`remaining_quota`/
+ *   `request_count`/`is_unlimited`，TUI 按人民币渲染「已用 / 月上限」。
  *
- * 本测试钉住：面板必须主动查上游、读出数字、查询失败绝不编造。
+ * 上一版把数字字段错误地绑到 `autoModelCheck`，面板因此只能显示
+ * 「已用尽/可用」——这是取数端点归因错误，不是上游没有数字。
+ *
+ * 本测试钉住：状态与数字分别从两个官方端点读取；任一失败都不编造数字。
  */
 
 const credential = { license: 'probe-license-xyz' }
@@ -31,49 +32,66 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
-test('autoModelCheck：data.autoModel 非空 ⇒ 额度已用尽', async () => {
-  let seenUrl = ''
-  const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async (url: string) => {
-      seenUrl = String(url)
+/** 默认两个端点都成功；用例可覆盖任一路径。 */
+function routingFetcher(overrides: {
+  statusData?: unknown
+  status?: string
+  numbersData?: unknown
+  numbersStatus?: string
+  seen?: string[]
+} = {}): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = String(input)
+    overrides.seen?.push(url)
+    if (url.includes('autoModelCheck')) {
       return jsonResponse({
-        status: 'OK',
+        status: overrides.status ?? 'OK',
         message: '操作成功！',
-        data: { autoModel: 'ernie-free-auto', userActions: null },
+        data: overrides.statusData ?? { autoModel: '' },
       })
-    }) as unknown as typeof fetch,
+    }
+    if (url.includes('daily_cost')) {
+      return jsonResponse({
+        status: overrides.numbersStatus ?? 'OK',
+        message: '操作成功！',
+        data: overrides.numbersData ?? null,
+      })
+    }
+    return jsonResponse({ status: 'NOT_FOUND' }, 404)
+  }) as unknown as typeof fetch
+}
+
+test('autoModelCheck：data.autoModel 非空 ⇒ 额度已用尽，并带上游引导文案', async () => {
+  const seen: string[] = []
+  const result = await fetchComateFreeQuota(credential, endpoint, {
+    fetcher: routingFetcher({
+      seen,
+      statusData: {
+        autoModel: 'ernie-free-auto',
+        userActions: { cards: [{ message: '赠送额度已用尽，请升级套餐' }], headerMessage: '头部' },
+      },
+    }),
   })
   assert.equal(result.status, 'limited')
-  assert.match(String((result as { note?: string }).note), /ernie-free-auto/)
+  assert.equal((result as { note?: string }).note, '赠送额度已用尽，请升级套餐')
+  assert.ok(seen.some(url => url.includes('autoModelCheck?')))
   // 官方把 license 放在 `key` 查询参数里（不是 `license`）。
-  assert.match(seenUrl, /autoModelCheck\?/)
-  assert.match(seenUrl, /key=probe-license-xyz/)
+  assert.ok(seen.some(url => url.includes('key=probe-license-xyz')))
 })
 
-test('autoModelCheck：data.autoModel 为空 ⇒ 额度可用', async () => {
+test('daily_cost：官方 TUI 同款数字额度必须单独读出来', async () => {
+  const seen: string[] = []
   const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => jsonResponse({
-      status: 'OK',
-      message: '操作成功！',
-      data: { autoModel: '' },
-    })) as unknown as typeof fetch,
-  })
-  assert.equal(result.status, 'available')
-})
-
-test('autoModelCheck：官方 TUI 同款数字额度必须读出来', async () => {
-  const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => jsonResponse({
-      status: 'OK',
-      data: {
-        autoModel: '',
+    fetcher: routingFetcher({
+      seen,
+      numbersData: {
         used_quota: 229.16,
         month_quota_limit: 1500,
         remaining_quota: 1270.84,
         request_count: 128,
         is_unlimited: false,
       },
-    })) as unknown as typeof fetch,
+    }),
   })
   assert.equal(result.status, 'available')
   assert.ok('numbers' in result, '必须带出数字额度，不能再只给状态词')
@@ -83,47 +101,63 @@ test('autoModelCheck：官方 TUI 同款数字额度必须读出来', async () =
   assert.equal(numbers.remainingQuota, 1270.84)
   assert.equal(numbers.requestCount, 128)
   assert.equal(numbers.isUnlimited, false)
+  // 数字来自 daily_cost，不是 autoModelCheck。
+  assert.ok(seen.some(url => /daily_cost\?username=probe-license-xyz/.test(url)))
 })
 
-test('autoModelCheck：无限额账号给出 is_unlimited', async () => {
+test('daily_cost：无限额账号给出 is_unlimited 与月上限', async () => {
   const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => jsonResponse({
-      status: 'OK',
-      data: { autoModel: '', used_quota: 12.5, is_unlimited: true },
-    })) as unknown as typeof fetch,
+    fetcher: routingFetcher({
+      numbersData: { used_quota: 12.5, month_quota_limit: 1500, is_unlimited: true },
+    }),
   })
-  const numbers = (result as { numbers?: { isUnlimited: boolean } }).numbers
+  const numbers = (result as { numbers?: { isUnlimited: boolean; remainingQuota: number } }).numbers
   assert.equal(numbers?.isUnlimited, true)
+  assert.equal(numbers?.remainingQuota, 1500)
+})
+
+test('daily_cost 返回 null ⇒ 数字缺席，绝不编造 0', async () => {
+  const result = await fetchComateFreeQuota(credential, endpoint, {
+    fetcher: routingFetcher({ numbersData: null }),
+  })
+  assert.equal(result.status, 'available')
+  assert.equal('numbers' in result, false)
+})
+
+test('daily_cost 失败 ⇒ 数字缺席但状态照常返回', async () => {
+  const result = await fetchComateFreeQuota(credential, endpoint, {
+    fetcher: (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes('daily_cost')) return jsonResponse({ status: 'OK' }, 500)
+      return jsonResponse({ status: 'OK', data: { autoModel: '' } })
+    }) as unknown as typeof fetch,
+  })
+  assert.equal(result.status, 'available')
+  assert.equal('numbers' in result, false)
 })
 
 test('autoModelCheck：data 为 null ⇒ 可用（上游说「没有记录」，不是查询失败）', async () => {
   const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => jsonResponse({
-      status: 'OK',
-      message: '操作成功！',
-      data: null,
-    })) as unknown as typeof fetch,
+    fetcher: routingFetcher({ statusData: null }),
   })
-  // 官方对 data=null 同样按 `exceeded:false` 处理。
   assert.equal(result.status, 'available')
   assert.equal('error' in result, false)
 })
 
 test('autoModelCheck：上游报错 ⇒ 走 error 通道，绝不报「额度未知」', async () => {
   const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => jsonResponse({
-      status: 'INTERNAL_SERVER_ERROR',
-      message: '内部错误',
-      data: null,
-    })) as unknown as typeof fetch,
+    fetcher: routingFetcher({ status: 'INTERNAL_SERVER_ERROR' }),
   })
   assert.equal('error' in result, true)
-  assert.match(String((result as { error: string }).error), /额度查询失败/)
+  assert.match(String((result as { error: string }).error), /额度状态查询失败/)
 })
 
 test('autoModelCheck：网络异常 ⇒ 走 error 通道', async () => {
   const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => { throw new Error('ECONNRESET') }) as unknown as typeof fetch,
+    fetcher: (async (input: string | URL | Request) => {
+      if (String(input).includes('autoModelCheck')) throw new Error('ECONNRESET')
+      return jsonResponse({ status: 'OK', data: null })
+    }) as unknown as typeof fetch,
   })
   assert.equal('error' in result, true)
   assert.match(String((result as { error: string }).error), /ECONNRESET/)
@@ -131,22 +165,11 @@ test('autoModelCheck：网络异常 ⇒ 走 error 通道', async () => {
 
 test('autoModelCheck：HTTP 非 2xx ⇒ 走 error 通道', async () => {
   const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => jsonResponse({ status: 'OK' }, 500)) as unknown as typeof fetch,
+    fetcher: (async (input: string | URL | Request) => {
+      if (String(input).includes('autoModelCheck')) return jsonResponse({ status: 'OK' }, 500)
+      return jsonResponse({ status: 'OK', data: null })
+    }) as unknown as typeof fetch,
   })
   assert.equal('error' in result, true)
   assert.match(String((result as { error: string }).error), /HTTP 500/)
-})
-
-test('autoModelCheck：额度用尽时优先取上游引导文案', async () => {
-  const result = await fetchComateFreeQuota(credential, endpoint, {
-    fetcher: (async () => jsonResponse({
-      status: 'OK',
-      data: {
-        autoModel: 'ernie-free-auto',
-        userActions: { cards: [{ message: '赠送额度已用尽，请升级套餐' }], headerMessage: '头部' },
-      },
-    })) as unknown as typeof fetch,
-  })
-  assert.equal(result.status, 'limited')
-  assert.equal((result as { note?: string }).note, '赠送额度已用尽，请升级套餐')
 })

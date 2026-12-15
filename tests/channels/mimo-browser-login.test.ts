@@ -23,6 +23,9 @@ const UI = read('src/renderer/src/pages/Channels.tsx')
 const RPC = read('vendor/channel-pack/src/channel-pack-rpc.ts')
 const ZH = read('src/renderer/src/i18n/locales/zh-CN.json')
 const EN = read('src/renderer/src/i18n/locales/en-US.json')
+const SHELL_PRELOAD = read('src/shell/preload.ts')
+const SHELL_MAIN = read('src/shell/main.ts')
+const HEADLESS = read('src/renderer/src/api/headless.ts')
 
 test('MiMo 登录走官方网页入口，只保留三个业务 Cookie，不要求客户端', () => {
   assert.doesNotMatch(LOGIN, /from ['"]electron['"]/, '共享 handler 闭包不能 import electron')
@@ -94,6 +97,10 @@ test('渲染层显示 MiMo 网页登录按钮和二维码，文案不再要求�
   assert.match(UI, /if \(current\.channel\.id === 'mimo'\) void startMimoWebLogin\(current\)/, '打开对话框就自动发起登录')
   assert.match(UI, /credentialAdd\.manual !== true/, '手工凭据表单默认折叠')
   assert.doesNotMatch(UI, /channels\.credential\.manualFallback/, '自动登录时不再显示手工填写入口')
+  assert.match(API, /shellLogin[\s\S]{0,4000}start\('mimo'\)/, 'shell 模式必须走本地登录桥而不是网络 RPC')
+  assert.match(SHELL_PRELOAD, /shell:browser-login-start/)
+  assert.match(SHELL_MAIN, /shell:browser-login-start/)
+  assert.match(ELECTRON_HOST, /saveBrowserLoginCredential/, '凭据只由桌面宿主落盘')
   assert.match(UI, /credentialAdd\?\.manual === true[\s\S]{0,240}mimoManualHint/, '失败后才显示手工处理说明')
   for (const [locale, json] of [['zh-CN', ZH], ['en-US', EN]]) {
     const parsed = JSON.parse(json) as Record<string, any>

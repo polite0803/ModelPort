@@ -416,8 +416,39 @@ function ensureStream(): void {
   streamReader = readEvents(streamAbort.signal)
 }
 
+function browserLoginBridge() {
+  const bridge = shellBridge()
+  return bridge !== null ? bridge.browserLogin ?? null : null
+}
+
 const wire: ApiWire = {
   invoke,
+  shellLogin: browserLoginBridge() === null ? undefined : {
+    start: async (channel) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
+      return await bridge.start(channel, location.origin)
+    },
+    reveal: async (jobId) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
+      return await bridge.reveal(jobId, location.origin)
+    },
+    cancel: async (jobId) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
+      return await bridge.cancel(jobId, location.origin)
+    },
+    finish: async (jobId, nickname) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
+      return await bridge.finish(jobId, location.origin, nickname)
+    },
+    onProgress: (callback) => {
+      const bridge = browserLoginBridge()
+      return bridge === null ? () => undefined : bridge.onProgress(callback)
+    },
+  },
   on: (channel, handler) => {
     const set = listeners.get(channel) ?? new Set<Listener>()
     set.add(handler)

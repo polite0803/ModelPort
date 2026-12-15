@@ -11,6 +11,39 @@
  * `/v1/management` identity and load channels from a directory that is not there.
  */
 
+import { DesktopOnlyError as SharedDesktopOnlyError } from '../../shared/browserLogin'
+import type {
+  BrowserCookie as SharedBrowserCookie,
+  BrowserLoginOptions as SharedBrowserLoginOptions,
+  BrowserLoginProgress as SharedBrowserLoginProgress,
+  BrowserLoginSession as SharedBrowserLoginSession,
+} from '../../shared/browserLogin'
+
+/** Electron Cookie 的最小形状（浏览器登录只需要这几项，避免 gateway closure 为了一个类型 import electron）。 */
+export interface BrowserCookie extends SharedBrowserCookie {}
+/** 浏览器登录进度。绝不包含 Cookie 或其它凭据：事件会跨 IPC/SSE 送到渲染层，只有完成后的 Cookie 头留在主进程里直接交给渠道包。 */
+export interface BrowserLoginProgress extends SharedBrowserLoginProgress {
+  phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
+  /** 官方页面自己生成的二维码 data URL，仅 `phase === 'qr'` 时出现。 */
+  qrDataUrl?: string
+  message?: string
+}
+/** 浏览器登录窗口选项。Cookie 读取范围与登录态判据按渠道注入。 */
+export interface BrowserLoginOptions extends SharedBrowserLoginOptions {
+  url: string
+  partition: string
+  timeoutMs?: number
+  hidden?: boolean
+  cookieDomains: readonly string[]
+  sessionCookieNames: readonly string[]
+  onProgress?(event: BrowserLoginProgress): void
+}
+/** 一次性的浏览器登录会话：桌面端用隔离的 BrowserWindow 实现。 */
+export interface BrowserLoginSession extends SharedBrowserLoginSession {}
+
+/** Raised by a desktop-only action on a headless host; carried into both IPC and RPC. */
+export class DesktopOnlyError extends SharedDesktopOnlyError {}
+
 /** Seals the strings that must not hit the disk as plaintext (`store.ts`). */
 export interface CredentialSealer {
   isAvailable(): boolean
@@ -60,6 +93,11 @@ export interface DesktopCapabilities extends SystemCapabilities {
    * ever returned to the caller in the main process.
    */
   openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession
+  /**
+   * Hand the finished credentials to the channel pack. The shell owns this step: the
+   * gateway's management RPC must never receive a raw cookie or token from the page.
+   */
+  saveBrowserLoginCredential(channel: 'doubao' | 'mimo', payload: unknown): Promise<unknown>
 }
 
 export type WindowAction =
@@ -135,61 +173,6 @@ export function isHostBound(): boolean {
  */
 export function hostResourceRoot(): string | undefined {
   return host ? host.getResourceRoot() : undefined
-}
-
-/**
- * Electron Cookie 的最小形状（浏览器登录只需要这几项，避免 gateway closure
- * 为了一个类型去 import electron）。
- */
-export interface BrowserCookie {
-  name: string
-  value: string
-  domain?: string
-}
-
-/**
- * 浏览器登录进度。绝不包含 Cookie 或其它凭据：事件会跨 IPC/SSE 送到渲染层，
- * 只有完成后的 Cookie 头留在主进程里直接交给渠道包。
- */
-export interface BrowserLoginProgress {
-  phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
-  /** 官方页面自己生成的二维码 data URL，仅 `phase === 'qr'` 时出现。 */
-  qrDataUrl?: string
-  message?: string
-}
-
-export interface BrowserLoginOptions {
-  url: string
-  partition: string
-  timeoutMs?: number
-  /** 默认隐藏；需要短信/滑块等交互时由 UI 调用 reveal() 显示同一窗口。 */
-  hidden?: boolean
-  /** Cookie 读取范围与登录态判据按渠道注入，避免把某个站的 Cookie 名写死在 host 里。 */
-  cookieDomains: readonly string[]
-  sessionCookieNames: readonly string[]
-  onProgress?(event: BrowserLoginProgress): void
-}
-
-/** 一次性的浏览器登录会话：桌面端用隔离的 BrowserWindow 实现。 */
-export interface BrowserLoginSession {
-  /** 等用户在官方页面完成扫码/手机登录，返回该站的 Cookie；关窗、取消、超时以 Error 拒绝。 */
-  waitForSession(): Promise<{ cookies: BrowserCookie[] }>
-  /** 把隐藏窗口显示出来，用于短信/滑块等必须交互的官方登录分支。 */
-  reveal(): void
-  /** 主动取消：结束等待、关闭窗口并清空内存 partition。 */
-  cancel(): void
-  /** 关闭窗口、清空内存 partition；无论成功、取消还是超时都必须调用。 */
-  dispose(): Promise<void>
-}
-
-/** Raised by a desktop-only action on a headless host; carried into both IPC and RPC. */
-export class DesktopOnlyError extends Error {
-  readonly code = 'desktop-only'
-
-  constructor(action: string) {
-    super(`"${action}" needs a desktop install: this host has no window, tray or dialog.`)
-    this.name = 'DesktopOnlyError'
-  }
 }
 
 export function requireDesktop(action: string): DesktopCapabilities {

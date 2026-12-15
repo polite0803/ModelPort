@@ -4184,12 +4184,10 @@ function registerChannelPackEndpoints(
           }
         }
         if (req.provider === COMATE.id) {
-          // Comate 上游**没有**「剩余积分」数字，但有唯一能主动读的额度端点：
-          // 官方 CLI 的 `fetchQuota()` 打 `/api/v2/api/models/info/autoModelCheck`，
-          // `data.autoModel` 非空 ⇒ 额度已用尽（已被降级到 Auto 免费模式）。
-          // 这个查询**不消耗额度**，官方每轮会话开始都打一次。
-          // ⚠️ `daily_cost` 端点虽然存在，但它是**用户计费属性**查询，官方 CLI
-          // 自己都不消费它的返回值 —— 之前把它当额度端点是错误归因（2026-12-15 核实）。
+          // 官方把状态与数字拆成两个端点（2026-12-15 逐行核对 dist 后更正）：
+          // - `autoModelCheck` 的 `data.autoModel` 非空 ⇒ 额度已用尽；
+          // - `daily_cost` 返回官方 TUI 同款人民币数字额度。
+          // `fetchComateFreeQuota()` 并发读两个端点，数字失败不拖垮状态。
           //
           // 主动查询失败时**不写「待确认」**：回落到进程内的请求记录
           // （适配器记的最近一次 Auto-Free 结果），那是真实观测；
@@ -4246,14 +4244,16 @@ function registerChannelPackEndpoints(
               })
               continue
             }
-            // 官方 autoModelCheck 的 data 里本来就有数字额度（used_quota /
-            // month_quota_limit / remaining_quota），官方 TUI 按人民币渲染。
-            // 有数字就报数字 + 单位 cny，不再只给「已用尽/可用」状态词。
+            // 数字来自官方 TUI 同款 `daily_cost`（used_quota / month_quota_limit /
+            // remaining_quota）。有数字就报数字 + 单位 cny，不再只给状态词。
             const numbers = queried.numbers
             rows.push({
               accountId: entry.id,
               nickname: entry.nickname,
               enabled: entry.enabled,
+              // 主动查询本身就是一次真实判定，时间戳在这里落地——否则
+              // fallback 从未跑过的账号永远显示「最近一次 Auto-Free 成功：—」。
+              lastAt: Date.now(),
               balance: numbers === undefined
                 ? null
                 : {

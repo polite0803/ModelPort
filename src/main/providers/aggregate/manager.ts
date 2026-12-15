@@ -110,6 +110,10 @@ function redactSecrets(text: string, secrets: readonly (string | undefined)[]): 
  */
 const RETIRED_BASE_URLS: Record<string, string> = {
   'https://apihub.agnes-ai.com/v1': 'https://api.agnes-ai.cn/v1',
+  // 天翼（2026-12-15 用户报「5 个模型测试全部失败」）：记录仍指旧文档示例地址
+  // ai.ctaigw.cn，与在线推理服务组的 AppKey 不同套，chat 测试全 401
+  // 「ApiKey不正确」。目录条目已钉 api-maas.teleai.com.cn，这里把旧地址迁移过去。
+  'https://ai.ctaigw.cn/v1': 'https://api-maas.teleai.com.cn/v1',
 }
 
 function trimmed(value: string | null | undefined): string {

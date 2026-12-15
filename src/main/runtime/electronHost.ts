@@ -12,13 +12,15 @@ import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from
 import { join } from 'node:path'
 import {
   setHost,
-  type BrowserCookie,
-  type BrowserLoginOptions,
-  type BrowserLoginProgress,
-  type BrowserLoginSession,
   type SystemCapabilities,
   type WindowAction,
 } from './host'
+import type {
+  BrowserCookie,
+  BrowserLoginOptions,
+  BrowserLoginProgress,
+  BrowserLoginSession,
+} from '../../shared/browserLogin'
 import { setIpcTransport } from '../ipc/registry'
 import { installTrustedSenderGuard } from '../ipc/trustedSender'
 import { syncAutoStart } from '../autostartHost'
@@ -361,6 +363,13 @@ export function bindElectronHost(): void {
         }
       },
       openBrowserLogin,
+      saveBrowserLoginCredential: async (channel, payload) => {
+        const { accountChannelManager } = await import('../providers/accountChannels/manager')
+        return await accountChannelManager.rpc(
+          channel === 'doubao' ? 'doubao.addAccount' : 'mimo.addAccount',
+          payload,
+        )
+      },
     },
   })
 }

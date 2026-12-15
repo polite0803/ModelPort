@@ -1778,7 +1778,9 @@ export function Channels() {
                             ? <>{remaining}<span className="text-muted-foreground">%</span></>
                             : tokenHeader
                               ? <>{remaining} <span className="text-muted-foreground">token</span></>
-                              : remaining
+                              : cnyHeader
+                                ? <>{remaining}<span className="text-muted-foreground"> 元</span></>
+                                : remaining
                           : creditState !== undefined && creditState.status === 'available'
                             ? t('channels.creditsAvailable')
                             : creditState !== undefined && creditState.status === 'limited'
@@ -1874,22 +1876,26 @@ export function Channels() {
                                     {account.error}
                                   </span>
                                 )
-                                : statusLabel !== undefined
-                                  ? <span className="font-medium">{statusLabel}</span>
-                                  : (
+                                // 数字读数优先于「可用/已用尽」：有 CNY 额度就显示额度，
+                                // 状态只保留在下方说明行，不让状态词把数字顶掉。
+                                : account.remaining !== undefined
+                                  ? (
                                     <span className="font-medium">
-                                      {account.remaining ?? '—'}
-                                      {account.remaining !== undefined && account.unit === 'token' && (
+                                      {account.remaining}
+                                      {account.unit === 'token' && (
                                         <span className="text-muted-foreground"> token</span>
                                       )}
-                                      {account.remaining !== undefined && account.unit === 'percent' && (
+                                      {account.unit === 'percent' && (
                                         <span className="text-muted-foreground">%</span>
                                       )}
-                                      {account.remaining !== undefined && account.unit === 'cny' && (
+                                      {account.unit === 'cny' && (
                                         <span className="text-muted-foreground"> 元</span>
                                       )}
                                     </span>
-                                  )}
+                                  )
+                                  : statusLabel !== undefined
+                                    ? <span className="font-medium">{statusLabel}</span>
+                                    : <span className="font-medium">—</span>}
                             </div>
                             {note.length > 0 && (
                               <p className="truncate text-muted-foreground" title={note}>{note}</p>

@@ -1,6 +1,6 @@
 import type { RendererSink } from './logBroadcast'
 import { registerMainHandler } from './registry'
-import { getHost, requireDesktop, requireSystem } from '../runtime/host'
+import { getHost, isHostBound, requireDesktop, requireSystem } from '../runtime/host'
 import {
   cancelDoubaoBrowserLogin,
   finishDoubaoBrowserLogin,
@@ -1904,10 +1904,17 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
         },
       }
     }
-    return accountChannelManager.rpc('doubao.addAccount', {
+    const payload = {
       cookie: login.cookieHeader,
       ...(typeof nickname === 'string' && nickname.trim() !== '' ? { nickname: nickname.trim() } : {}),
-    })
+    }
+    const desktop = isHostBound() ? getHost().desktop : undefined
+    // shell 模式下 HTTP 不把 Cookie 发回页面：由桌面宿主直接把凭据交给渠道包，
+    // 页面只收到最终的 ok/error。旧桌面模式没有这项能力，继续走 IPC 内调用。
+    if (desktop?.saveBrowserLoginCredential !== undefined) {
+      return await desktop.saveBrowserLoginCredential('doubao', payload)
+    }
+    return accountChannelManager.rpc('doubao.addAccount', payload)
   })
 
   // MiMo（小米）「浏览器登录」：打开官方 Web Studio 的小米账号登录页，
@@ -1964,10 +1971,15 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
         },
       }
     }
-    return accountChannelManager.rpc('mimo.addAccount', {
+    const payload = {
       credential: JSON.stringify(login.credential),
       ...(typeof nickname === 'string' && nickname.trim() !== '' ? { nickname: nickname.trim() } : {}),
-    })
+    }
+    const desktop = isHostBound() ? getHost().desktop : undefined
+    if (desktop?.saveBrowserLoginCredential !== undefined) {
+      return await desktop.saveBrowserLoginCredential('mimo', payload)
+    }
+    return accountChannelManager.rpc('mimo.addAccount', payload)
   })
 
   registerMainHandler(IpcChannels.CHANNELS_CREDITS, async (_, id: string) => {

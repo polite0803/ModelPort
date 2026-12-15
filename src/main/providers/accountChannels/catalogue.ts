@@ -254,7 +254,7 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     // 额度由服务端按套餐/小时配额发放，没有签到端点。
     dailyCheckin: false,
     growthTasks: false,
-    description: '浏览器授权 Comate 账号，使用 Auto-Free 免费额度（主动查上游 autoModelCheck，读官方 TUI 同款人民币额度：已用/本月上限/剩余，单位元不折算成积分）；agent 的工具调用会翻译成 Codex/Claude Code/Cline 类客户端的工具，在客户端工作区执行；网关不执行 shell/文件操作。',
+    description: '浏览器授权 Comate 账号，使用 Auto-Free 免费额度（主动查上游 autoModelCheck 与官方 daily_cost，读官方 TUI 同款人民币额度：已用/本月上限/剩余，单位元不折算成积分）；agent 的工具调用会翻译成 Codex/Claude Code/Cline 类客户端的工具，在客户端工作区执行；网关不执行 shell/文件操作。',
     // 工具由客户端执行：网关只做工具名/参数映射与结果回传。
     capabilities: { tools: true },
   },

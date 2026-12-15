@@ -25,12 +25,19 @@ const RPC = readFileSync(join(ROOT, 'vendor', 'channel-pack', 'src', 'channel-pa
 const COMATE = readFileSync(join(ROOT, 'vendor', 'channel-pack', 'src', 'comate.ts'), 'utf8')
 const PAGE = readFileSync(join(ROOT, 'src', 'renderer', 'src', 'pages', 'Channels.tsx'), 'utf8')
 
-function branchBetween(start: string, end: string): string {
-  const from = RPC.indexOf(start)
+function branchBetween(start: string, end: string, startFrom = 0): string {
+  const from = RPC.indexOf(start, startFrom)
   assert.ok(from > 0, `找不到 ${start}`)
   const to = RPC.indexOf(end, from)
   assert.ok(to > from, `找不到 ${end}`)
   return RPC.slice(from, to)
+}
+
+/** `credits.balances` 里有多个 COMATE 分支（签到/领取/余额），余额分支带这个注释。 */
+function comateBalancesBranch(): string {
+  const balancesStart = RPC.indexOf("'credits.balances':")
+  assert.ok(balancesStart > 0, '找不到 credits.balances 分支')
+  return branchBetween('if (req.provider === COMATE.id) {', "if (req.provider === 'codearts') {", balancesStart)
 }
 
 test('状态机里没有 unknown：只保留可用/用尽/尚无记录/无端点', () => {
@@ -42,10 +49,7 @@ test('状态机里没有 unknown：只保留可用/用尽/尚无记录/无端点
 })
 
 test('凭据缺失走 error，不占额度状态（否则面板显示「待确认」）', () => {
-  const comate = branchBetween(
-    "if (req.provider === COMATE.id) {\n          // Comate 上游**没有**「剩余积分」数字",
-    "if (req.provider === 'codearts') {",
-  )
+  const comate = comateBalancesBranch()
   assert.match(comate, /error: '凭据未配置，请在渠道页重新登录文心快码'/)
   assert.doesNotMatch(comate, /status: 'unknown'/)
 })
@@ -68,11 +72,8 @@ test('小米查询失败走 error，不占额度状态', () => {
 })
 
 test('文心快码必须主动查上游额度端点，不能只读进程内记录', () => {
-  const comate = branchBetween(
-    "if (req.provider === COMATE.id) {\n          // Comate 上游**没有**「剩余积分」数字",
-    "if (req.provider === 'codearts') {",
-  )
-  // 主动查上游（官方 CLI 的 autoModelCheck）：用户没发过消息也能读到额度状态。
+  const comate = comateBalancesBranch()
+  // 主动查上游（autoModelCheck + daily_cost）：用户没发过消息也能读到额度数字/状态。
   assert.match(comate, /await fetchComateFreeQuota\(credential/)
   // 查询失败有独立通道，且回落到进程内记录而不是「待确认」。
   assert.match(comate, /'error' in queried/)
@@ -81,6 +82,12 @@ test('文心快码必须主动查上游额度端点，不能只读进程内记�
   assert.doesNotMatch(comate, /daily_cost 对试用账号返回 null/)
   // 也不能再有「只读记录、从不请求」的旧形态。
   assert.doesNotMatch(comate, /这里只读、不请求/)
+})
+
+test('Comate 主动查询成功必须写 lastAt（面板的「最近一次 Auto-Free」不能永远显示 —）', () => {
+  const comate = comateBalancesBranch()
+  // 主动查询分支自己落地时间戳；只有 fallback 分支写 lastAt 是旧形态。
+  assert.match(comate, /lastAt: Date\.now\(\)/)
 })
 
 test('面板不再有任何 unknown 分支；「待确认」文案已退休', () => {

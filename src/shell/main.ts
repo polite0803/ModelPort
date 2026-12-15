@@ -19,6 +19,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  session,
   Menu,
   nativeImage,
   net,
@@ -29,6 +30,13 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron'
 import { join } from 'node:path'
+import type {
+  BrowserCookie,
+  BrowserLoginHost,
+  BrowserLoginOptions,
+  BrowserLoginProgress,
+  BrowserLoginSession,
+} from '../shared/browserLogin'
 import {
   activeEntry,
   normalizeOrigin,
@@ -54,7 +62,7 @@ import {
 } from './clientSync'
 import { clientPaths } from './clientSyncPlan'
 import { recoverClientWrites } from './clientLiveWrite'
-import { readGatewayHttpsOrigin, type GatewayCredential } from './clientSyncRpc'
+import { managementCall, readGatewayHttpsOrigin, type GatewayCredential } from './clientSyncRpc'
 import { checkForUpdates, readServiceUnit, runUpgrade } from './updater'
 import {
   adoptLocalHandshake,
@@ -70,6 +78,18 @@ import { installWslGateway, probeWslGateway } from './wslInstall'
 import { controlWslService, probeWslService, removeWslInstall, wslInstallDir } from './wslService'
 import { parseInitHostHandshake, type ServiceControlAction } from './wslInstallPlan'
 import { fetchLatestRelease, runWsl } from './wslExec'
+import {
+  cancelDoubaoBrowserLogin,
+  finishDoubaoBrowserLogin,
+  revealDoubaoBrowserLogin,
+  startDoubaoBrowserLogin,
+} from './doubaoLogin'
+import {
+  cancelMimoBrowserLogin,
+  finishMimoBrowserLogin,
+  revealMimoBrowserLogin,
+  startMimoBrowserLogin,
+} from './mimoLogin'
 import type { ReleaseInfo } from './updatePlan'
 import { deployGuideHtml } from './deployGuide'
 import type { LocalGatewayView } from '../shared/localGateway'
@@ -80,7 +100,258 @@ import { gatewayPromptPageUrl } from './gatewayPromptPage'
 import { escapeHtml } from './htmlEscape'
 import { installShellConsoleLog } from './consoleLogSink'
 import type { ShellRouteCommand, ShellUpdateProgress } from '../shared/shellBridge'
+
+
+const DEFAULT_BROWSER_LOGIN_TIMEOUT_MS = 5 * 60 * 1_000
+
+const BROWSER_LOGIN_QR_SCRIPT = `(() => {
+  if (window.__MODEL_PORT_QR_OBSERVER__) return
+  window.__MODEL_PORT_QR_OBSERVER__ = true
+  const seen = new Set()
+  const publish = () => {
+    for (const node of document.querySelectorAll('img,canvas')) {
+      let src = ''
+      if (node.tagName === 'IMG') src = node.getAttribute('src') || ''
+      else if (node.tagName === 'CANVAS') { try { src = node.toDataURL('image/png') } catch {} }
+      if (!/^data:image\/(png|svg\+xml)/i.test(src) || src.length < 512) continue
+      if (seen.has(src)) continue
+      seen.add(src)
+      window.__MODEL_PORT_QR__ = src
+    }
+  }
+  const observer = new MutationObserver(publish)
+  observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] })
+  window.setInterval(publish, 300)
+  publish()
+})()`
+
+async function browserLoginCookies(
+  partition: string,
+  domains: readonly string[],
+): Promise<BrowserCookie[]> {
+  const found: BrowserCookie[] = []
+  const seen = new Set<string>()
+  for (const domain of domains) {
+    const cookies = await session.fromPartition(partition).cookies.get({ domain })
+    for (const { name, value, domain: cookieDomain } of cookies) {
+      const key = `${cookieDomain ?? ''}\u0000${name}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      found.push({ name, value, domain: cookieDomain })
+    }
+  }
+  return found
+}
+
+/**
+ * The console owns third-party login windows; the gateway process never gets one.
+ * This is the shell-only implementation of DesktopCapabilities.openBrowserLogin:
+ * no persistent partition, no preload, no Node, and the QR data URL is read from
+ * the official page's own DOM.
+ */
+function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
+  const ses = session.fromPartition(options.partition)
+  const timeoutMs = options.timeoutMs ?? DEFAULT_BROWSER_LOGIN_TIMEOUT_MS
+  let window: BrowserWindow | undefined
+
+  const dispose = async (): Promise<void> => {
+    if (window && !window.isDestroyed()) window.destroy()
+    try {
+      await ses.clearStorageData({ storages: ['cookies'] })
+    } catch {
+      // A closed session may already be gone; cleanup must not mask the login result.
+    }
+  }
+
+  let qrTimer: NodeJS.Timeout | undefined
+  const emit = (event: BrowserLoginProgress): void => {
+    options.onProgress?.(event)
+  }
+  const settle = (result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error }): void => {
+    if (result.ok) pendingResolve?.(result.value)
+    else pendingReject?.(result.error)
+  }
+  const finish = (
+    result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+    phase: 'success' | 'cancelled' | 'timeout' | 'failed',
+  ): void => {
+    emit({ phase, ...(!result.ok ? { message: result.error.message } : {}) })
+    settle(result)
+  }
+
+  let pendingResolve: ((cookies: BrowserCookie[]) => void) | undefined
+  let pendingReject: ((error: Error) => void) | undefined
+  let timer: NodeJS.Timeout | undefined
+  let poller: NodeJS.Timeout | undefined
+  let onClosed: (() => void) | undefined
+
+  const clearWaiters = (): void => {
+    if (timer !== undefined) clearTimeout(timer)
+    if (poller !== undefined) clearInterval(poller)
+    if (qrTimer !== undefined) clearInterval(qrTimer)
+    if (window !== undefined && onClosed !== undefined) {
+      try {
+        window.off('closed', onClosed)
+      } catch {
+        // The window may already be destroyed; cleanup must not mask the result.
+      }
+    }
+    timer = undefined
+    poller = undefined
+    qrTimer = undefined
+    onClosed = undefined
+    pendingResolve = undefined
+    pendingReject = undefined
+  }
+
+  return {
+    async waitForSession() {
+      await ses.clearStorageData({ storages: ['cookies'] })
+      emit({ phase: 'starting' })
+      const current = new BrowserWindow({
+        width: 1_024,
+        height: 768,
+        minWidth: 800,
+        minHeight: 600,
+        show: options.hidden !== true,
+        title: '第三方账号登录',
+        webPreferences: {
+          partition: options.partition,
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+        },
+      })
+      window = current
+      current.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(url)) void current.loadURL(url)
+        return { action: 'deny' }
+      })
+      current.webContents.on('dom-ready', () => {
+        void current.webContents.executeJavaScript(BROWSER_LOGIN_QR_SCRIPT).catch(() => undefined)
+      })
+      try {
+        await current.loadURL(options.url)
+        const cookies = await new Promise<BrowserCookie[]>((resolve, reject) => {
+          let settled = false
+          pendingResolve = resolve
+          pendingReject = reject
+          const done = (
+            result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+            phase: 'success' | 'cancelled' | 'timeout' | 'failed',
+          ): void => {
+            if (settled) return
+            settled = true
+            // clearWaiters clears pendingResolve/pendingReject: settle first.
+            finish(result, phase)
+            clearWaiters()
+          }
+          const rejectWith = (error: Error, phase: 'cancelled' | 'timeout' | 'failed'): void => {
+            done({ ok: false, error }, phase)
+          }
+          onClosed = (): void => {
+            if (!settled) rejectWith(new Error('登录窗口已关闭，未获取到登录态'), 'cancelled')
+          }
+          current.on('closed', onClosed)
+          timer = setTimeout(() => {
+            if (!settled) rejectWith(new Error('登录超时，请重试'), 'timeout')
+          }, timeoutMs)
+          timer.unref?.()
+
+          let qrSent = false
+          qrTimer = setInterval(() => {
+            void current.webContents.executeJavaScript('window.__MODEL_PORT_QR__ || ""')
+              .then((src: unknown) => {
+                if (qrSent || typeof src !== 'string' || !src.startsWith('data:image/')) return
+                qrSent = true
+                emit({ phase: 'qr', qrDataUrl: src })
+                if (qrTimer !== undefined) clearInterval(qrTimer)
+                qrTimer = undefined
+              })
+              .catch(() => undefined)
+          }, 400)
+          qrTimer.unref?.()
+
+          poller = setInterval(() => {
+            void (async () => {
+              if (current.isDestroyed()) return
+              const found = await browserLoginCookies(options.partition, options.cookieDomains)
+              const wanted = new Set(options.sessionCookieNames)
+              if (!found.some(item => wanted.has(item.name) && item.value !== '' && item.value !== 'EXPIRED')) return
+              await new Promise(resolveDone => setTimeout(resolveDone, 600))
+              done({ ok: true, value: await browserLoginCookies(options.partition, options.cookieDomains) }, 'success')
+            })().catch(() => undefined)
+          }, 1_000)
+          poller.unref?.()
+        })
+        return { cookies }
+      } finally {
+        clearWaiters()
+        await dispose()
+      }
+    },
+    reveal() {
+      if (window !== undefined && !window.isDestroyed()) {
+        window.show()
+        window.focus()
+        emit({ phase: 'browser' })
+      }
+    },
+    cancel() {
+      // The window 'closed' event settles the pending promise on the same path.
+      void dispose()
+    },
+    dispose,
+  }
+}
+
+import type { ChannelRpcResult } from '../shared/channels'
 import type { RouteMenuEntry, RouteMenuResult } from '../shared/types'
+
+/**
+ * shell 自己提供登录宿主能力，不导入网关的 runtime/host（那会把 shell 变成第二个网关）。
+ * `openBrowserLogin` 是控制台内的隔离窗口；凭据落盘经当前网关的 `channels:rpc`
+ * 走既有的 `doubao.addAccount` / `mimo.addAccount`，Cookie/token 不经过页面。
+ */
+function shellBrowserLoginDesktop(origin: string): NonNullable<BrowserLoginHost['desktop']> {
+  return {
+    openBrowserLogin: shellOpenBrowserLogin,
+    saveBrowserLoginCredential: (channel, payload) => saveBrowserLoginCredential(channel, origin, payload),
+  }
+}
+
+async function saveBrowserLoginCredential(
+  channel: BrowserLoginChannel,
+  origin: string,
+  payload: unknown,
+): Promise<ChannelRpcResult> {
+  const normalized = normalizeOrigin(origin)
+  const found = normalized === null
+    ? { status: 'none' as const }
+    : getSecret(secretsPath(), secretSealer, normalized)
+  if (normalized === null || found.status !== 'found' || typeof found.secret !== 'string' || found.secret === '') {
+    return {
+      ok: false,
+      error: { code: 'management_secret_missing', message: '当前网关没有保存管理密钥，请重新连接网关后再试' },
+    }
+  }
+  try {
+    return await managementCall<ChannelRpcResult>(
+      normalized,
+      found.secret,
+      'channels:rpc',
+      [channel === 'doubao' ? 'doubao.addAccount' : 'mimo.addAccount', payload],
+    )
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: 'login_save_failed',
+        message: error instanceof Error ? error.message : '保存登录凭据失败',
+      },
+    }
+  }
+}
 
 app.setPath('userData', join(app.getPath('appData'), 'modelport-shell'))
 app.setAppUserModelId('com.modelport.shell')
@@ -1638,6 +1909,97 @@ function activeGatewayForSender(event: IpcMainInvokeEvent): GatewayEntry {
   }
   return entry
 }
+
+type BrowserLoginChannel = 'doubao' | 'mimo'
+type BrowserLoginCallable = { ok: boolean; jobId?: string; error?: { code: string; message: string } }
+
+const browserLoginSessions = new Set<string>()
+
+function assertLoginSender(event: IpcMainInvokeEvent, origin: string): void {
+  const entry = activeGatewayForSender(event)
+  if (normalizeOrigin(origin) !== normalizeOrigin(entry.url)) {
+    throw new Error('登录操作只允许当前网关页面发起')
+  }
+}
+
+function browserLoginStart(channel: BrowserLoginChannel, origin: string): BrowserLoginCallable {
+  // 登录管理器只把阶段与官方二维码交给回调；shell 在这里转成页面可订阅的进度事件。
+  // Cookie/token 不进事件，只在 finish 时由桌面宿主直接落盘。
+  const relay = () => (payload: unknown): void => {
+    if (!window || window.isDestroyed()) return
+    window.webContents.send('shell:browser-login-progress', payload)
+  }
+  try {
+    const desktop = shellBrowserLoginDesktop(origin)
+    const jobId = channel === 'doubao'
+      ? startDoubaoBrowserLogin(relay(), desktop)
+      : startMimoBrowserLogin(relay(), desktop)
+    browserLoginSessions.add(jobId)
+    return { ok: true, jobId }
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: error instanceof Error && error.name === 'DesktopOnlyError' ? 'desktop-only' : 'login_failed',
+        message: error instanceof Error ? error.message : '无法启动网页登录',
+      },
+    }
+  }
+}
+
+function browserLoginReveal(channel: BrowserLoginChannel, jobId: string): void {
+  if (channel === 'doubao') revealDoubaoBrowserLogin(jobId)
+  else revealMimoBrowserLogin(jobId)
+}
+
+function browserLoginCancel(channel: BrowserLoginChannel, jobId: string): void {
+  if (channel === 'doubao') cancelDoubaoBrowserLogin(jobId)
+  else cancelMimoBrowserLogin(jobId)
+}
+
+async function browserLoginFinish(
+  channel: BrowserLoginChannel,
+  jobId: string,
+  origin: string,
+  nickname?: string,
+): Promise<ChannelRpcResult> {
+  try {
+    const payload = channel === 'doubao'
+      ? { cookie: (await finishDoubaoBrowserLogin(jobId)).cookieHeader }
+      : { credential: JSON.stringify((await finishMimoBrowserLogin(jobId)).credential) }
+    const withNickname = typeof nickname === 'string' && nickname.trim() !== ''
+      ? { ...payload, nickname: nickname.trim() }
+      : payload
+    return await shellBrowserLoginDesktop(origin).saveBrowserLoginCredential(channel, withNickname) as ChannelRpcResult
+  } finally {
+    browserLoginSessions.delete(jobId)
+  }
+}
+
+ipcMain.handle('shell:browser-login-start', async (event, channel: BrowserLoginChannel, origin: string) => {
+  assertLoginSender(event, origin)
+  return browserLoginStart(channel, origin)
+})
+
+ipcMain.handle('shell:browser-login-reveal', async (event, channel: BrowserLoginChannel, jobId: string, origin: string) => {
+  assertLoginSender(event, origin)
+  if (!browserLoginSessions.has(jobId)) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
+  browserLoginReveal(channel, jobId)
+  return { ok: true }
+})
+
+ipcMain.handle('shell:browser-login-cancel', async (event, channel: BrowserLoginChannel, jobId: string, origin: string) => {
+  assertLoginSender(event, origin)
+  if (!browserLoginSessions.has(jobId)) return { ok: true }
+  browserLoginCancel(channel, jobId)
+  return { ok: true }
+})
+
+ipcMain.handle('shell:browser-login-finish', async (event, channel: BrowserLoginChannel, jobId: string, origin: string, nickname?: string) => {
+  assertLoginSender(event, origin)
+  if (!browserLoginSessions.has(jobId)) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
+  return await browserLoginFinish(channel, jobId, origin, nickname)
+})
 
 ipcMain.handle('shell:version', async () => app.getVersion())
 

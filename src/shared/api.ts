@@ -152,6 +152,18 @@ export interface ApiWire {
    * Optional: without it the method table falls back to the IPC channel.
    */
   downloadBackup?: (options: BackupExportOptions) => Promise<BackupExportResult>
+  /**
+   * shell 模式：通过 `modelportShell.browserLogin` 完成第三方网页登录（二维码与
+   * Cookie 都留在 shell 进程），不用管理 RPC 的通用 invoke。未注入壳时保持 undefined，
+   * renderer 会如实提示「自动登录不可用」，而不是发一个注定 403 的 RPC。
+   */
+  shellLogin?: {
+    start(channel: 'doubao' | 'mimo'): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
+    reveal(jobId: string): Promise<ChannelRpcResult>
+    cancel(jobId: string): Promise<ChannelRpcResult>
+    finish(jobId: string, nickname?: string): Promise<ChannelRpcResult>
+    onProgress(callback: (payload: DoubaoLoginProgress) => void): () => void
+  }
 }
 
 export function createElectronAPI(wire: ApiWire) {
@@ -1111,17 +1123,31 @@ const channelsAPI = {
 
   // 豆包工作官方网页扫码登录。start 返回 jobId，进度事件只包含二维码图片；
   // finish 才把主进程抓到的 Cookie 交给 `doubao.addAccount`。
-  doubaoBrowserLoginStart: (): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> =>
-    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_START),
-  doubaoBrowserLoginReveal: (jobId: string): Promise<ChannelRpcResult> =>
-    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_REVEAL, jobId),
-  doubaoBrowserLoginCancel: (jobId: string): Promise<ChannelRpcResult> =>
-    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_CANCEL, jobId),
-  doubaoBrowserLoginFinish: (jobId: string, nickname?: string): Promise<ChannelRpcResult> =>
-    wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_FINISH, jobId, nickname),
+  doubaoBrowserLoginStart: (): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.start('doubao')
+    return wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_START)
+  },
+  doubaoBrowserLoginReveal: (jobId: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.reveal(jobId)
+    return wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_REVEAL, jobId)
+  },
+  doubaoBrowserLoginCancel: (jobId: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.cancel(jobId)
+    return wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_CANCEL, jobId)
+  },
+  doubaoBrowserLoginFinish: (jobId: string, nickname?: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.finish(jobId, nickname)
+    return wire.invoke(IpcChannels.DOUBAO_BROWSER_LOGIN_FINISH, jobId, nickname)
+  },
   onDoubaoLoginProgress: (
     callback: (payload: DoubaoLoginProgress) => void,
   ): (() => void) => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.onProgress(callback)
     const handler = (_event: unknown, payload: DoubaoLoginProgress) => callback(payload)
     wire.on(IpcChannels.DOUBAO_LOGIN_PROGRESS, handler)
     return () => wire.off(IpcChannels.DOUBAO_LOGIN_PROGRESS, handler)
@@ -1129,17 +1155,31 @@ const channelsAPI = {
 
   // MiMo（小米）官方网页登录：start 打开隐藏窗口并推二维码，finish 才把
   // 主进程读到的三个持久化 Cookie 交给 `mimo.addAccount` 落盘。
-  mimoBrowserLoginStart: (): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> =>
-    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_START),
-  mimoBrowserLoginReveal: (jobId: string): Promise<ChannelRpcResult> =>
-    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_REVEAL, jobId),
-  mimoBrowserLoginCancel: (jobId: string): Promise<ChannelRpcResult> =>
-    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_CANCEL, jobId),
-  mimoBrowserLoginFinish: (jobId: string, nickname?: string): Promise<ChannelRpcResult> =>
-    wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_FINISH, jobId, nickname),
+  mimoBrowserLoginStart: (): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.start('mimo')
+    return wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_START)
+  },
+  mimoBrowserLoginReveal: (jobId: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.reveal(jobId)
+    return wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_REVEAL, jobId)
+  },
+  mimoBrowserLoginCancel: (jobId: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.cancel(jobId)
+    return wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_CANCEL, jobId)
+  },
+  mimoBrowserLoginFinish: (jobId: string, nickname?: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.finish(jobId, nickname)
+    return wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_FINISH, jobId, nickname)
+  },
   onMimoLoginProgress: (
     callback: (payload: MimoLoginProgress) => void,
   ): (() => void) => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.onProgress(callback)
     const handler = (_event: unknown, payload: MimoLoginProgress) => callback(payload)
     wire.on(IpcChannels.MIMO_LOGIN_PROGRESS, handler)
     return () => wire.off(IpcChannels.MIMO_LOGIN_PROGRESS, handler)

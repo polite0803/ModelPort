@@ -39,11 +39,11 @@ export const COMATE_FREE_MODEL: ComateModelEntry = {
 /**
  * Comate 免费额度的**可观测状态**。
  *
- * 上游**没有**「剩余积分」数字：能读到额度的唯一端点 `autoModelCheck`
- * 只给布尔态（`data.autoModel` 非空 ⇒ 已降级到 Auto 免费模式）。
- * （`daily_cost` 端点虽然存在，但它是**用户计费属性**查询，官方 CLI 自己都
- * 不消费它的返回值 —— 2026-12-15 核实，之前把它当成额度端点是错误归因。）
- * 所以这里不编造余额，只报「可用 / 已用尽 / 尚无记录」三态：
+ * 官方把两件事拆成两个端点（2026-12-15 逐行核对官方 dist 后更正）：
+ * `autoModelCheck` 只给布尔态（`data.autoModel` 非空 ⇒ 已降级到 Auto 免费模式），
+ * 数字额度来自 `/api/openapi/v3/agent/daily_cost`，由 `fetchComateFreeQuota()` 并发读取。
+ * 本模块记录的是运行时 Auto-Free 请求的真实结果，作为状态端点失败时的回落：
+ * 「可用 / 已用尽 / 尚无记录」三态：
  * - `available`：上游主动查询确认额度未用尽，或最近一次 Auto-Free 成功出流；
  * - `limited`：上游确认额度已用尽，或最近一次 Auto-Free 收到 `QUOTA_EXCEED`；
  * - `no-record`：上游没给出结论（`data` 为 null）且本轮还没有 Auto-Free 请求。

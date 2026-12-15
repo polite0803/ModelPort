@@ -1,32 +1,31 @@
 /**
  * 文心快码（百度 Comate）额度查询。
  *
- * 端点来自官方 `@comate/comatecli` 2.0.0 的 `fetchQuota()`
- * （源码 `dist/zulu/chunk-riLt5CoU.js`）：
+ * 官方 `@comate/comatecli@2.0.0` 与 `@comate/zulu@1.8.4` 把「额度状态」和
+ * 「数字额度」拆成**两个**端点（2026-12-15 逐行核对 dist 后更正）：
  *
  * ```
- * GET https://comate.baidu.com/api/v2/api/models/info/autoModelCheck
- *     ?key=<license>&modelKey=<model>&pluginVersion=<v>&ideName=<n>
- * → {status, message, data:{autoModel?, userActions?}}
+ * GET {apiOrigin}{apiPrefix}/v2/api/models/info/autoModelCheck?key=<license>…
+ *   → {status, message, data:{autoModel?, userActions?}}
+ *     data.autoModel 非空 ⇒ 额度已用尽，被降级到 Auto 免费模式。
+ *
+ * GET {apiOrigin}{apiPrefix}/openapi/v3/agent/daily_cost?username=<license>
+ *   → {status, message, data:{used_quota, month_quota_limit,
+ *                              remaining_quota, request_count, is_unlimited}}
+ *     TUI 的 fetchQuota() 读这个，按人民币渲染「已用 ¥229.16 / ¥1500」。
  * ```
  *
- * 官方每轮会话开始都并发打一次（10 s 超时），**不消耗额度** ——
- * 这是唯一能主动读到额度状态的路径。
- *
- * 判定只有一条（官方归一为 `exceeded: !!data.autoModel`）：
- * **`data.autoModel` 非空 ⇒ 额度已用尽，已被降级到 Auto 免费模式。**
- *
- * ⚠️ 上游**没有**「剩余积分」数字。
- * `daily_cost` 端点虽然存在（2.x 新增），但它是**用户计费属性**查询，
- * 官方 CLI 自己都不消费它的返回值，拿不到额度数值 —— 把它当额度端点是
- * 错误归因（2026-12-15 核实源码后更正）。
+ * 上一版把数字字段错误地绑到 `autoModelCheck`，那个端点**根本不返回数字**，
+ * 于是面板只能显示「已用尽/可用」状态词——这是归因错误，不是上游没有数字。
+ * 现在两个端点并发查：状态来自 autoModelCheck，数字来自 daily_cost。
+ * 数字端点失败只让数字缺席（绝不编造 0），不把整次查询判成失败。
  *
  * ⚠️ 本模块**零 import**（产品常量由调用方传入）：vendor 内部用 `.js` 后缀
  * 互相引用，而 Node 的原生 TS 剥离不会重写扩展名 —— 有 import 就没法被
  * `node --test` 直接 import 做单元测试。
  */
 
-/** 主动查额度的超时（官方 CLI 用 10 s 的 `safePromise` 包住这次调用）。 */
+/** 主动查额度的超时（官方 CLI 用 10 s 的 `safePromise` 包住每次调用）。 */
 export const COMATE_QUOTA_TIMEOUT_MS = 10_000
 
 export interface ComateQuotaCredential {
@@ -42,13 +41,10 @@ export interface ComateQuotaEndpoint {
 }
 
 /**
- * 额度数字（官方 TUI 同款口径）。
+ * 数字额度（官方 TUI 同款口径）。
  *
- * `autoModelCheck` 的 `data` 里**本来就有数字**，官方 CLI 的 webview 明确读
- * `used_quota` / `month_quota_limit` / `remaining_quota` / `request_count` /
- * `is_unlimited` 并按人民币渲染「已用 ¥229.16 / ¥1500」（本包 dist/zulu/index.js
- * 与 dist/index.js，2026-12-15 核实）。此前 ModelPort 只读 `autoModel` 状态、
- * 把数字丢了，用户看到「已用尽/可用」而不是额度——这是漏读，不是上游没有。
+ * `daily_cost` 的 `data` 里本来就有 `used_quota` / `month_quota_limit` /
+ * `remaining_quota` / `request_count` / `is_unlimited`，TUI 按人民币渲染。
  */
 export interface ComateQuotaNumbers {
   usedQuota: number
@@ -70,7 +66,7 @@ function readNumber(value: unknown): number | undefined {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
 }
 
-/** 从 `autoModelCheck` 的 `data` 读官方 TUI 同款数字额度。 */
+/** 从 `daily_cost` 的 `data` 读官方 TUI 同款数字额度。 */
 export function parseComateQuotaNumbers(data: unknown): ComateQuotaNumbers | undefined {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return undefined
   const record = data as Record<string, unknown>
@@ -84,13 +80,19 @@ export function parseComateQuotaNumbers(data: unknown): ComateQuotaNumbers | und
     usedQuota: used ?? 0,
     monthQuotaLimit: limit ?? 0,
     remainingQuota: remaining ?? (isUnlimited
-      ? 0
+      ? limit ?? 0
       : Math.max((limit ?? 0) - (used ?? 0), 0)),
     ...requestCount !== undefined ? { requestCount } : {},
     isUnlimited,
   }
 }
 
+/** 判断响应体是否为上游约定成功（同时接受 `status: 'OK'` 与字面 `true`）。 */
+function isOkBody(body: { status?: unknown }): boolean {
+  return body.status === 'OK' || body.status === true
+}
+
+/** 并发请求两个端点：状态必须成功，数字失败不阻塞状态。 */
 export async function fetchComateFreeQuota(
   credential: ComateQuotaCredential,
   endpoint: ComateQuotaEndpoint,
@@ -98,54 +100,78 @@ export async function fetchComateFreeQuota(
 ): Promise<ComateQuotaReading> {
   const fetcher = options.fetcher ?? fetch
   const timeoutMs = options.timeoutMs ?? COMATE_QUOTA_TIMEOUT_MS
-  const url = new URL(`${endpoint.apiOrigin}${endpoint.apiPrefix}/v2/api/models/info/autoModelCheck`)
-  // 官方把 license 放在 `key` 查询参数里（不是 `license`）。
-  url.searchParams.set('key', credential.license)
-  if (options.model !== undefined && options.model.length > 0) {
-    url.searchParams.set('modelKey', options.model)
-  }
-  url.searchParams.set('pluginVersion', endpoint.clientVersion)
-  url.searchParams.set('ideName', endpoint.clientName)
 
-  let response: Response
-  try {
-    response = await fetcher(url.toString(), {
-      method: 'GET',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-  } catch (err) {
-    return { error: `额度查询失败：${err instanceof Error ? err.message : String(err)}` }
+  // 状态端点：官方把 license 放在 `key` 查询参数里（不是 `license`）。
+  const statusUrl = new URL(`${endpoint.apiOrigin}${endpoint.apiPrefix}/v2/api/models/info/autoModelCheck`)
+  statusUrl.searchParams.set('key', credential.license)
+  if (options.model !== undefined && options.model.length > 0) {
+    statusUrl.searchParams.set('modelKey', options.model)
   }
-  if (!response.ok) {
-    return { error: `额度查询失败：HTTP ${response.status}` }
-  }
-  let body: { status?: string; message?: string; data?: unknown }
-  try {
-    body = await response.json() as { status?: string; message?: string; data?: unknown }
-  } catch {
-    return { error: '额度查询失败：响应不是合法 JSON' }
-  }
-  if (body.status !== 'OK') {
-    return { error: `额度查询失败：${body.message ?? body.status ?? 'unknown'}` }
-  }
-  const data = body.data as {
-    autoModel?: unknown
-    userActions?: { cards?: { message?: unknown }[]; headerMessage?: unknown }
-  } | null
-  // 上游回 `data: null` 表示「该账号没有记录」——官方同样按 `exceeded:false`
-  // 处理。那是**可观测事实**，不是查询失败。
-  if (data === null || data === undefined) return { status: 'available' }
-  const numbers = parseComateQuotaNumbers(data)
-  const autoModel = typeof data.autoModel === 'string' ? data.autoModel : ''
-  if (autoModel.length === 0) return { status: 'available', ...numbers !== undefined ? { numbers } : {} }
-  // 额度已用尽。优先带上上游给的引导文案（只有上游知道具体限额原因）。
-  const card = data.userActions?.cards?.[0]?.message
-  const header = data.userActions?.headerMessage
-  const note = typeof card === 'string' && card.length > 0
-    ? card
-    : typeof header === 'string' && header.length > 0
-      ? header
-      : `额度已用尽，已降级到 ${autoModel}`
-  return { status: 'limited', note, ...numbers !== undefined ? { numbers } : {} }
+  statusUrl.searchParams.set('pluginVersion', endpoint.clientVersion)
+  statusUrl.searchParams.set('ideName', endpoint.clientName)
+
+  // 数字端点：TUI 的 fetchQuota() 用 license 当 username 查 daily_cost。
+  const numbersUrl = new URL(`${endpoint.apiOrigin}${endpoint.apiPrefix}/openapi/v3/agent/daily_cost`)
+  numbersUrl.searchParams.set('username', credential.license)
+
+  const [statusResult, numbers] = await Promise.all([
+    (async (): Promise<ComateQuotaReading> => {
+      let response: Response
+      try {
+        response = await fetcher(statusUrl.toString(), {
+          method: 'GET',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+      } catch (err) {
+        return { error: `额度状态查询失败：${err instanceof Error ? err.message : String(err)}` }
+      }
+      if (!response.ok) return { error: `额度状态查询失败：HTTP ${response.status}` }
+      let body: { status?: unknown; message?: unknown; data?: unknown }
+      try {
+        body = await response.json() as typeof body
+      } catch {
+        return { error: '额度状态查询失败：响应不是合法 JSON' }
+      }
+      if (!isOkBody(body)) {
+        return { error: `额度状态查询失败：${String(body.message ?? body.status ?? 'unknown')}` }
+      }
+      const data = body.data as {
+        autoModel?: unknown
+        userActions?: { cards?: { message?: unknown }[]; headerMessage?: unknown }
+      } | null
+      // 上游回 `data: null` ⇒ 该账号没有 Auto 记录，官方按 exceeded:false 处理。
+      if (data === null || data === undefined) return { status: 'available' }
+      const autoModel = typeof data.autoModel === 'string' ? data.autoModel : ''
+      if (autoModel.length === 0) return { status: 'available' }
+      // 已用尽：优先带上上游引导文案（只有上游知道具体限额原因）。
+      const card = data.userActions?.cards?.[0]?.message
+      const header = data.userActions?.headerMessage
+      const note = typeof card === 'string' && card.length > 0
+        ? card
+        : typeof header === 'string' && header.length > 0
+          ? header
+          : `额度已用尽，已降级到 ${autoModel}`
+      return { status: 'limited', note }
+    })(),
+    (async (): Promise<ComateQuotaNumbers | undefined> => {
+      try {
+        const response = await fetcher(numbersUrl.toString(), {
+          method: 'GET',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (!response.ok) return undefined
+        const body = await response.json() as { status?: unknown; data?: unknown }
+        if (!isOkBody(body)) return undefined
+        return parseComateQuotaNumbers(body.data)
+      } catch {
+        // 数字端点降级（非厂内 / 未登录 / 接口降级）不编造 0，也不拖垮状态查询。
+        return undefined
+      }
+    })(),
+  ])
+
+  if ('error' in statusResult) return statusResult
+  return { ...statusResult, ...numbers !== undefined ? { numbers } : {} }
 }
