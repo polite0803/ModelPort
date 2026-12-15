@@ -281,7 +281,7 @@ export function renderNuwaxLoginPage(): string {
   var phoneEl=document.getElementById('phone'), codeEl=document.getElementById('code');
   var sendEl=document.getElementById('send'), submitEl=document.getElementById('submit');
   var msgEl=document.getElementById('msg');
-  var captchaToken='', captchaReady=false, captchaEl=document.getElementById('captcha');
+  var captchaToken='', captchaError='', captchaCfg=null, captchaInstance=null, captchaReady=false;
   function say(text,ok){ msgEl.textContent=text||''; msgEl.className='msg'+(ok?' ok':''); }
   async function post(path,body){
     var res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -289,55 +289,109 @@ export function renderNuwaxLoginPage(): string {
     if(!res.ok||data.ok===false) throw new Error(data.error||('请求失败 '+res.status));
     return data;
   }
-  function runCaptcha(){
+  // 官方把区号与号码分开，发码用纯手机号。用户手动粘进来的 +86 必须剥掉，
+  // 否则上游按「手机号格式」校验会拒（官方表单也不接受 +86 前缀）。
+  function normalizePhone(raw){
+    var s=String(raw||'').replace(/[\s\-()]/g,'');
+    if(s.indexOf('+86')===0) s=s.slice(3);
+    else if(s.indexOf('86')===0 && s.length===13) s=s.slice(2);
+    return s.replace(/\D/g,'');
+  }
+  function waitFor(test,timeoutMs,message){
     return new Promise(function(resolve,reject){
-      if(!captchaReady){ reject(new Error('验证码组件未就绪，请稍后重试')); return; }
-      captchaToken='';
+      var waited=0;
+      (function poll(){
+        if(test()){ resolve(); return; }
+        if(waited>=timeoutMs){ reject(new Error(message)); return; }
+        waited+=200; setTimeout(poll,200);
+      })();
+    });
+  }
+  // 阿里云验证码：初始化与「一次验证」分开。
+  // - initAliyunCaptcha 只做一次，成功后由 getInstance 交出实例；
+  // - 用户点「发送验证码」时 show() 触发验证，success(token) 交付一次性 token；
+  // - SDK 的失败回调是 onError / fail（不是 error），且每一步都设超时，
+  //   任一环节失败都必须让 Promise 落地，绝不把按钮永久卡在「正在发送…」。
+  function initCaptchaInstance(){
+    return new Promise(function(resolve,reject){
+      if(typeof window.initAliyunCaptcha!=='function'){
+        reject(new Error('验证码组件未加载，请检查网络后刷新页面'));
+        return;
+      }
+      var done=false;
+      var timer=setTimeout(function(){
+        if(done) return;
+        done=true;
+        reject(new Error('验证码初始化超时，请检查网络后重试'));
+      }, 20000);
+      function finish(err,inst){
+        if(done) return;
+        done=true; clearTimeout(timer);
+        if(err) reject(err); else resolve(inst);
+      }
       try{
         window.initAliyunCaptcha({
-          SceneId:window.__nuwaxCaptcha.sceneId, prefix:window.__nuwaxCaptcha.prefix,
+          SceneId:captchaCfg.sceneId, prefix:captchaCfg.prefix,
           region:'cn', mode:'popup', captchaStyle:'popup',
-          element:'#captcha',
+          element:'#captcha', button:'#captcha',
           verifyType:'3.0',
-          success:function(token){ captchaToken=token||''; resolve(captchaToken); },
-          error:function(){ reject(new Error('验证码验证失败，请重试')); }
+          success:function(token){ captchaToken=token||''; },
+          fail:function(){ captchaError='验证码验证失败，请重试'; },
+          onError:function(){ captchaError='验证码加载失败，请检查网络后重试'; },
+          getInstance:function(inst){
+            if(inst && typeof inst.show!=='function') inst.show=function(){ document.getElementById('captcha').click(); };
+            finish(null,inst);
+          }
         });
-      }catch(e){ reject(e); }
+      }catch(e){ finish(e instanceof Error?e:new Error(String(e))); }
     });
+  }
+  function runCaptcha(){
+    // 一次验证：先触发 SDK，再轮询 success/fail 回调落地的结果；带硬超时。
+    if(!captchaReady || !captchaInstance){
+      return Promise.reject(new Error('验证码组件未就绪，请稍后重试'));
+    }
+    captchaToken=''; captchaError='';
+    try{ captchaInstance.show(); }
+    catch(e){ return Promise.reject(e instanceof Error?e:new Error(String(e))); }
+    return waitFor(function(){ return !!captchaToken || !!captchaError; }, 30000,
+      '验证码验证超时，请重试').then(function(){
+        if(captchaError) throw new Error(captchaError);
+        if(!captchaToken) throw new Error('验证码未完成，请重试');
+        return captchaToken;
+      });
   }
   (async function initCaptcha(){
     try{
       var res=await fetch('${NUWAX_LOGIN_PAGE_PATHS.captchaConfig}');
       var cfg=await res.json();
       if(!cfg.enabled){ say('上游未启用验证码，仍可尝试发送'); return; }
-      window.__nuwaxCaptcha=cfg;
-      await new Promise(function(resolve,reject){
-        var waited=0;
-        (function poll(){
-          if(typeof window.initAliyunCaptcha==='function'){ resolve(); return; }
-          if(waited>10000){ reject(new Error('验证码组件加载超时')); return; }
-          waited+=200; setTimeout(poll,200);
-        })();
-      });
+      captchaCfg=window.__nuwaxCaptcha=cfg;
+      await waitFor(function(){ return typeof window.initAliyunCaptcha==='function'; },
+        10000, '验证码脚本加载超时，请检查网络后刷新页面');
+      captchaInstance=await initCaptchaInstance();
       captchaReady=true;
+      say('验证码已就绪，输入手机号后点击发送',true);
     }catch(e){ say(e.message||String(e)); }
   })();
   sendEl.addEventListener('click',async function(){
-    var phone=phoneEl.value.trim(); if(!phone){say('请填写手机号');return;}
-    sendEl.disabled=true; say('正在发送…',true);
+    var phone=normalizePhone(phoneEl.value);
+    if(!/^1\d{10}$/.test(phone)){ say('请填写正确的 11 位手机号'); return; }
+    sendEl.disabled=true;
     try{
-      if(window.__nuwaxCaptcha&&window.__nuwaxCaptcha.enabled){
-        if(!captchaToken) await runCaptcha();
-        if(!captchaToken) throw new Error('验证码未完成');
+      if(captchaCfg&&captchaCfg.enabled){
+        say('正在验证…',true);
+        await runCaptcha();
       }
+      say('正在发送…',true);
       await post('${NUWAX_LOGIN_PAGE_PATHS.smsSend}',{phone:phone,captchaVerifyParam:captchaToken||undefined});
       captchaToken=''; say('验证码已发送',true);
     }
     catch(e){ say(e.message||String(e)); captchaToken=''; } finally{ sendEl.disabled=false; }
   });
   submitEl.addEventListener('click',async function(){
-    var phone=phoneEl.value.trim(), code=codeEl.value.trim();
-    if(!phone||!code){say('请填写手机号和验证码');return;}
+    var phone=normalizePhone(phoneEl.value), code=codeEl.value.trim();
+    if(!/^1\d{10}$/.test(phone)||!code){say('请填写正确的手机号和验证码');return;}
     submitEl.disabled=true; say('正在登录…',true);
     try{ await post('${NUWAX_LOGIN_PAGE_PATHS.smsVerify}',{phone:phone,code:code});
          say('登录成功，窗口即将关闭',true); setTimeout(function(){window.close();},1200); }

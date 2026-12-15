@@ -93,8 +93,24 @@ test('页面加载阿里云验证码 SDK，并把 token 作为 captchaVerifyPara
   assert.match(html, /o\.alicdn\.com\/captcha-frontend\/aliyunCaptcha\/AliyunCaptcha\.js/)
   assert.match(html, /initAliyunCaptcha/)
   assert.match(html, /captchaVerifyParam:captchaToken/)
-  assert.match(html, /SceneId:window\.__nuwaxCaptcha\.sceneId/)
-  assert.match(html, /prefix:window\.__nuwaxCaptcha\.prefix/)
+  assert.match(html, /SceneId:captchaCfg\.sceneId/)
+  assert.match(html, /prefix:captchaCfg\.prefix/)
+})
+
+test('验证码失败/超时必须有明确落地，按钮不得永久卡在「正在发送…」', () => {
+  const html = readFileSync(join(VENDOR_SRC, 'nuwax-login-page.ts'), 'utf8')
+  // SDK 的失败回调名（不是 error）
+  assert.match(html, /fail:function\(\)/)
+  assert.match(html, /onError:function\(\)/)
+  // 初始化与验证两条路径都有硬超时
+  assert.match(html, /验证码初始化超时/)
+  assert.match(html, /验证码验证超时/)
+  // 发送阶段与验证阶段分开提示
+  assert.match(html, /say\('正在验证…',true\)/)
+  assert.match(html, /say\('正在发送…',true\)/)
+  // 用户粘贴 +86 前缀时规范化为 11 位手机号
+  assert.match(html, /function normalizePhone\(raw\)/)
+  assert.match(html, /\+86/)
 })
 
 test('上游未启用验证码时端点返回 enabled:false，页面仍可尝试发送', async () => {
