@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-16
+
 ### Fixed（修复）
 
 - **Nuwax 渠道模型 0/0 原因透出，不再只能翻应用日志**：渠道凭据未自举 / ticket 过期 /
@@ -16,14 +18,24 @@
   `listAllModels` / `catalogFailure` 都拿不到。自举失败信息补齐上游 `code` +
   `message` 原文（user key 创建软 200 业务失败此前会被误报「响应缺少 accessKey」，
   真实 code/message 全丢）；list / create 的 key 字段按 `accessKey` / `apiKey` /
-  `key` / `ak` 多形态兜读，上游改字段名不再导致自举反复失败。
+  `key` / `ak` 多形态兜读，上游改字段名不再导致自举反复失败。 (`7c5a98d`)
 - **Trae 渠道身份兜底值对齐官方 3.4.36（构建号 2.3.118016）**：官方 CN 稳定版 2026-12-14
   发 3.4.36，此前兜底停留在 3.4.30 / 版本码 20261206（2026-12-10 核对值）。`client-identity`
   的 `TRAE_FALLBACK_APP_VERSION` 3.4.30 → 3.4.36、`TRAE_FALLBACK_VERSION_CODE` 20261206 →
   20261214（取自新版 `product.json.date` = `2026-12-14T07:52:46.419Z`），`trae-product` 的
   `ideVersion` / `userAgent`（`Trae/3.4.30`）同步更新。VS Code 基线 `version` 官方仍为
   1.107.1，不变；`pluginVersion`（登录门户插件号 2.3.62834）是独立字段，不动。在线解析
-  （官方 latest 端点，6h TTL）行为不变。
+  （官方 latest 端点，6h TTL）行为不变。 (`0df1588`)
+- **豆包 / MiMo 自动网页登录落回手工凭据表单**：主进程 `shell:browser-login-reveal/cancel/finish`
+  IPC 签名与 preload 实际发送的参数错位（preload 只发 `jobId, origin[, nickname]`，主进程却按
+  `channel, jobId, origin` 读取），导致 `finish` 把 `nickname` 当 `origin` 校验失败、抛出
+  「登录操作只允许当前网关页面发起」，`reveal/cancel` 抛 `TypeError`。渠道通过 `jobId` 从
+  `browserLoginSessions` Map 反查，四段式签名与 preload/共享桥/headless 逐一对齐；自动网页登录
+  不再因 IPC 错位退回「用这串 Cookie 添加」的手工表单。 (`3464595`)
+- **豆包 / MiMo 添加账号对话框中「加一条匿名槽」伪入口去掉**：两家渠道目录只声明了
+  `withKey`，从未声明 `anonymous`，但渲染层在手动模式下无条件渲染匿名槽按钮，仅用 `disabled`
+  置灰，界面上留下一条点不动的入口。改为只在渠道真正声明 `credentialAdd.anonymous` 时才渲染
+  该按钮（OpenCode 等声明匿名槽的渠道不受影响）。 (`d36162e`)
 
 ## [1.10.0] - 2026-12-16
 
