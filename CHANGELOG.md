@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-16
+
+### Fixed（修复）
+
+- **小米 MiMo 登录后积分面板抛 `MIMO_USER_AGENT is not defined`**：`vendor/channel-pack/src/mimo-auth.ts` 的
+  `fetchTokenPlanUsage` 裸用 `MIMO_USER_AGENT`，但该文件未导入它；`vendor/` 被 `tsc` 排除，
+  且 `esbuild` 打包时唯独这处保留了裸名（同文件其他 5 处已正确重命名），运行时抛
+  `ReferenceError`。补上导入，重建 `resources/channel-pack/worker.mjs`。 (`vendor/channel-pack/src/mimo-auth.ts`)
+- **豆包登录后积分面板显示「豆包余额响应没有可用窗口」**：`channel-pack-rpc.ts` 会把 `quota.windows[0]`
+  为空（未开通会员或当前周期无可用额度）当红色错误渲染，与「`usage` 是 `null`，绝不编造」及
+  小米渠道（无数据时 `balance: null`、不报错）的做法不一致。改为无窗口时只记 `note`、`balance` 为
+  `null`，不报错。 (`vendor/channel-pack/src/channel-pack-rpc.ts`)
+
 ## [1.10.1] - 2026-12-16
 
 ### Fixed（修复）

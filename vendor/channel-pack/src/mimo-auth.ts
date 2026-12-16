@@ -8,7 +8,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
-import { MIMO_SERVER, mimoUsageHeaders, parseMimoCredential, parseMimoQuota, type MimoCredential } from './mimo.js'
+import { MIMO_SERVER, MIMO_USER_AGENT, mimoUsageHeaders, parseMimoCredential, parseMimoQuota, type MimoCredential } from './mimo.js'
 import {
   parseMimoSubscription,
   parseMimoTokenPlanUsage,

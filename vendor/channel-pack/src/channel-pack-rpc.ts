@@ -4046,7 +4046,7 @@ function registerChannelPackEndpoints(
                       expiredTotal: 0,
                       unit: 'credit',
                     },
-                error: window === undefined ? '豆包余额响应没有可用窗口' : undefined,
+                ...(window === undefined ? { note: '豆包余额响应没有可用会员窗口（未开通会员或当前周期无可用额度）' } : {}),
               })
             } catch (error) {
               values.push({
