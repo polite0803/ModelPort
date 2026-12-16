@@ -88,6 +88,8 @@ interface ModelsCache {
   sourceByChannel: Map<string, ChannelModelSource>
   /** 每渠道目录没有现取成功时的原因（仅用于面板提醒）。 */
   noteByChannel: Map<string, string>
+  /** 每渠道 model.list 是否为瞬时读失败（RPC !ok / 抛错）；true 时 applyChannel 保留用户 enabled。 */
+  transientFailureByChannel: Map<string, boolean>
 }
 
 /**
@@ -108,7 +110,7 @@ class AccountChannelManager {
   private syncing: Promise<void> | null = null
   private modelsCache: ModelsCache | null = null
   /** 目录扫描单飞：并发调用共享在途那一轮（见 {@link SingleFlight}）。 */
-  private modelsSweep = new SingleFlight<Map<string, ChannelModelInfo[]>>()
+  private modelsSweep = new SingleFlight<{ byChannel: Map<string, ChannelModelInfo[]>; transientFailureByChannel: Map<string, boolean> }>()
   private packServedCache = new Map<string, PackServedCache>()
   /** 后台刷新的单飞标记：同一轮只跑一份，逐请求只查表（见 `refreshPackServedInBackground`）。 */
   private packServedRefreshing: Promise<void> | null = null
@@ -961,12 +963,12 @@ class AccountChannelManager {
       return { success: false, models: [], reason: 'unknown_channel' }
     }
     const bridge = await this.bridgeOrThrow()
-    const byChannel = await this.models(bridge)
+    const modelsResult = await this.models(bridge)
     const source = this.modelsCache?.sourceByChannel.get(id)
     const note = this.modelsCache?.noteByChannel.get(id)
     return {
       success: true,
-      models: byChannel.get(id) ?? [],
+      models: modelsResult.byChannel.get(id) ?? [],
       ...source === undefined ? {} : { source },
       ...note === undefined ? {} : { note },
     }
@@ -1135,7 +1137,8 @@ class AccountChannelManager {
       return { success: false, models: [], reason: 'invalid_model' }
     }
     const bridge = await this.bridgeOrThrow()
-    const deadBefore = (await this.models(bridge)).get(id)?.filter(model => model.dead).length ?? 0
+    const modelsResult = await this.models(bridge)
+    const deadBefore = modelsResult.byChannel.get(id)?.filter(model => model.dead).length ?? 0
     const result = await bridge.rpc('model.clearDead', {
       provider: id,
       ...(modelId === undefined ? {} : { modelId }),
@@ -1294,7 +1297,7 @@ class AccountChannelManager {
       const bridge = this.bridge
       if (bridge === null) return
       try {
-        const [pack, models] = await Promise.all([
+        const [pack, modelsResult] = await Promise.all([
           this.packStatus(bridge),
           this.models(bridge),
         ])
@@ -1305,6 +1308,8 @@ class AccountChannelManager {
         if (pack === null) return
         const status = pack.statuses
         const failed = new Set(pack.failed)
+        const models = modelsResult.byChannel
+        const transientFailureByChannel = modelsResult.transientFailureByChannel
         for (const channel of ACCOUNT_CHANNELS) {
           // 本轮 worker 抛错被跳过的 provider（`failed`）：状态未知，保留现状
           // （不 drop、不 flip enabled、不清 supportedModels）。
@@ -1335,7 +1340,8 @@ class AccountChannelManager {
             }
             legacyNames[`${channel.id}/${model.id}`] = displayName
           }
-          this.applyChannel(channel.id, channel.name, total, [...owned], legacyNames, capabilities)
+          const transientFailure = transientFailureByChannel.get(channel.id) ?? false
+          this.applyChannel(channel.id, channel.name, total, [...owned], legacyNames, capabilities, transientFailure)
         }
       } catch (error) {
         console.warn(`[ChannelPack] 同步供应商记录失败：${error instanceof Error ? error.message : String(error)}`)
@@ -1359,9 +1365,9 @@ class AccountChannelManager {
    * 而实测这些渠道正在服务 300K–500K+（TRAE 单请求 503,128 prompt、0 错误）。
    * 视图整轮只拉一次，12 个渠道共用，避免把同步变成 12 次往返。
    */
-  private async models(bridge: ChannelBridge): Promise<Map<string, ChannelModelInfo[]>> {
+  private async models(bridge: ChannelBridge): Promise<{ byChannel: Map<string, ChannelModelInfo[]>; transientFailureByChannel: Map<string, boolean> }> {
     if (this.modelsCache !== null && Date.now() - this.modelsCache.at < MODELS_CACHE_MS) {
-      return this.modelsCache.byChannel
+      return { byChannel: this.modelsCache.byChannel, transientFailureByChannel: this.modelsCache.transientFailureByChannel }
     }
     // 单飞：缓存只在整轮扫完才回填，并发调用若各跑一轮，就是 5 路同时读全量目录。
     return this.modelsSweep.run(async (version) => {
@@ -1369,17 +1375,19 @@ class AccountChannelManager {
       const byChannel = new Map<string, ChannelModelInfo[]>()
       const sourceByChannel = new Map<string, ChannelModelSource>()
       const noteByChannel = new Map<string, string>()
+      const transientFailureByChannel = new Map<string, boolean>()
       await Promise.all(ACCOUNT_CHANNELS.map(async channel => {
         const fetched = await this.fetchModels(bridge, channel.id, view ?? [])
         byChannel.set(channel.id, fetched.models)
         if (fetched.source !== undefined) sourceByChannel.set(channel.id, fetched.source)
         if (fetched.note !== undefined) noteByChannel.set(channel.id, fetched.note)
+        if (fetched.transientFailure === true) transientFailureByChannel.set(channel.id, true)
       }))
       // 途中被作废（账号池/目录刚变）：这一轮只把结果交给等它的调用方，
       // 不回写缓存、也不再打一行诊断 —— 否则旧轮次会覆盖新一轮的扫描结果。
       if (version === this.modelsSweep.version) {
         const at = Date.now()
-        this.modelsCache = { at, byChannel, sourceByChannel, noteByChannel }
+        this.modelsCache = { at, byChannel, sourceByChannel, noteByChannel, transientFailureByChannel }
         // 同一次视图读取顺手填服务清单缓存：视图拿不到（`modelView` 返回 null）就**不填**，
         // 让 `packServedIds` 落到「未知 → 不剔除」，而不是把一次目录故障读成「整家没模型」。
         if (view !== null) this.seedPackServedCache(view, at)
@@ -1389,7 +1397,7 @@ class AccountChannelManager {
         // 那里事后核对（`/v1/models` 需要 API key，排查时不一定拿得到）。
         this.logWindowCoverage(byChannel)
       }
-      return byChannel
+      return { byChannel, transientFailureByChannel }
     })
   }
 
@@ -1452,10 +1460,10 @@ class AccountChannelManager {
     bridge: ChannelBridge,
     id: string,
     view: ReadonlyArray<Record<string, unknown>>,
-  ): Promise<{ models: ChannelModelInfo[]; source?: ChannelModelSource; note?: string }> {
+  ): Promise<{ models: ChannelModelInfo[]; source?: ChannelModelSource; note?: string; transientFailure?: boolean }> {
     try {
       const result = await bridge.rpc('model.list', { provider: id })
-      if (!result.ok) return { models: [] }
+      if (!result.ok) return { models: [], transientFailure: true }
       return {
         // 视图为空时 `attachContextWindows` 只是原样复制一份，不会把已有字段抹掉。
         models: attachContextWindows(readModelList(result.value), view),
@@ -1466,7 +1474,7 @@ class AccountChannelManager {
       console.warn(
         `[ChannelPack] 读取 ${id} 的模型目录失败：${error instanceof Error ? error.message : String(error)}`,
       )
-      return { models: [] }
+      return { models: [], transientFailure: true }
     }
   }
 
@@ -1477,6 +1485,7 @@ class AccountChannelManager {
     models: Array<[displayName: string, actualModel: string]>,
     legacyNames: Record<string, string>,
     capabilities: Record<string, ModelCapabilityHint>,
+    transientFailure?: boolean,
   ): void {
     const existing = storeManager.getProviderById(id)
     const usable = accountTotal > 0 && models.length > 0
@@ -1486,8 +1495,20 @@ class AccountChannelManager {
         if (existing !== undefined) this.dropProvider(id)
         return
       }
-      // 有账号但模型为空：记录**必须存在且处于关闭态**。记录若被前一轮 drop 掉
-      // （那一轮瞬时的 total=0），这里要重建它——否则渠道行开关会永久灰掉：
+      // 瞬时读失败（transientFailure=true）：保留用户 enabled 设置，不清空模型账本。
+      // 这是修复「用户 setEnabled(true) → syncProviders → 下一次同步翻回关闭」的关键：
+      // fetchModels 把 RPC !ok / 抛错折成 [] 并标记 transientFailure，applyChannel
+      // 在此分支只更新 loginKind，不动 enabled/supportedModels/modelMappings/modelCapabilities。
+      if (transientFailure === true) {
+        if (existing !== undefined) {
+          storeManager.updateProvider(id, {
+            loginKind: getChannelDefinition(id)?.loginKind,
+          })
+        }
+        return
+      }
+      // 有账号但模型为空（确无 served 模型，非瞬时失败）：记录**必须存在且处于关闭态**。
+      // 记录若被前一轮 drop 掉（那一轮瞬时的 total=0），这里要重建它——否则渠道行开关会永久灰掉：
       // 「已连接」（池里有账号）却再没有任何可操作路径把渠道救回来。
       // 否则空模型列表会让负载均衡把它当成「什么模型都支持」的通配供应商。
       if (existing === undefined) {
