@@ -24,7 +24,9 @@ export interface BrowserCookie {
  * 只有完成后的 Cookie 头留在主进程里直接交给渠道包。
  */
 export interface BrowserLoginProgress {
-  phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
+  phase: 'starting' | 'qr' | 'sms' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
+  /** 官方页面已切到手机号短信分支（短信框已出现），仅 `phase === 'sms'` 时出现；窗口已弹到前台让用户输手机号收验证码。 */
+  smsReady?: boolean
   /** 官方页面自己生成的二维码 data URL，仅 `phase === 'qr'` 时出现。 */
   qrDataUrl?: string
   message?: string

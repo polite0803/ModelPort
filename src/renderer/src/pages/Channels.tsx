@@ -561,6 +561,8 @@ export function Channels() {
         ...current,
         loginPhase: payload.phase,
         ...(payload.qrDataUrl !== undefined ? { qrDataUrl: payload.qrDataUrl } : {}),
+        // 已切到短信分支：二维码先一步到达时也要撤掉，界面不再引导扫码。
+        ...(payload.phase === 'sms' ? { qrDataUrl: undefined } : {}),
         ...(payload.phase === 'failed' || payload.phase === 'timeout' || payload.phase === 'cancelled'
           ? {
             busy: false,
@@ -600,6 +602,8 @@ export function Channels() {
         ...current,
         loginPhase: payload.phase,
         ...(payload.qrDataUrl !== undefined ? { qrDataUrl: payload.qrDataUrl } : {}),
+        // 已切到短信分支：二维码先一步到达时也要撤掉，界面不再引导扫码。
+        ...(payload.phase === 'sms' ? { qrDataUrl: undefined } : {}),
         ...(payload.phase === 'failed' || payload.phase === 'timeout' || payload.phase === 'cancelled'
           ? {
             busy: false,
@@ -2563,10 +2567,11 @@ export function Channels() {
                       ? `channels.credential.mimoQr${credentialAdd.loginPhase[0].toUpperCase()}${credentialAdd.loginPhase.slice(1)}`
                       : credentialAdd.loginPhase === 'starting' ? 'channels.credential.qrStarting'
                         : credentialAdd.loginPhase === 'browser' ? 'channels.credential.qrBrowser'
-                          : credentialAdd.loginPhase === 'success' ? 'channels.credential.qrSuccess'
-                            : credentialAdd.loginPhase === 'failed' ? 'channels.credential.qrFailed'
-                            : credentialAdd.loginPhase === 'timeout' ? 'channels.credential.qrTimeout'
-                            : 'channels.credential.qrStartingTitle')}
+                          : credentialAdd.loginPhase === 'sms' ? 'channels.credential.qrSms'
+                            : credentialAdd.loginPhase === 'success' ? 'channels.credential.qrSuccess'
+                              : credentialAdd.loginPhase === 'failed' ? 'channels.credential.qrFailed'
+                              : credentialAdd.loginPhase === 'timeout' ? 'channels.credential.qrTimeout'
+                                : 'channels.credential.qrStartingTitle')}
                   </p>
                 )}
                 {credentialAdd.busy === true && credentialAdd.loginJobId !== undefined && (

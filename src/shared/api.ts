@@ -116,7 +116,9 @@ import type { DockerUpdateCheck, DockerUpdateStatus } from './dockerUpdate'
 /** 只含登录状态与官方二维码图片，绝不携带 Cookie。 */
 export interface DoubaoLoginProgress {
   jobId: string
-  phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
+  phase: 'starting' | 'qr' | 'sms' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
+  /** 已切到官方手机号短信分支，等待用户在官方窗口完成验证码登录。 */
+  smsReady?: boolean
   qrDataUrl?: string
   message?: string
 }

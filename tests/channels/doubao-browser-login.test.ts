@@ -83,7 +83,7 @@ test('IPC 四段式：start/reveal/cancel/finish，无头 start 返回 desktop-o
   assert.match(chunk, /cookie:\s*login\.cookieHeader/)
 })
 
-test('shared API 与渲染层暴露扫码登录：界面显示二维码、可打开网页与取消', () => {
+test('shared API 与渲染层暴露网页登录：短信阶段有引导文案、可打开网页与取消', () => {
   for (const method of [
     'doubaoBrowserLoginStart:',
     'doubaoBrowserLoginReveal:',
@@ -92,6 +92,7 @@ test('shared API 与渲染层暴露扫码登录：界面显示二维码、可打
     'onDoubaoLoginProgress:',
   ]) assert.ok(API.includes(method), method)
   assert.match(UI, /startDoubaoQrLogin/)
+  assert.equal((UI.match(/payload\.phase === 'sms' \? \{ qrDataUrl: undefined \}/g) ?? []).length, 2, '豆包与小米切到短信分支时都要撤掉先到的二维码')
   assert.match(UI, /qrDataUrl/)
   assert.match(API, /doubaoBrowserLoginReveal:/)
   assert.match(API, /doubaoBrowserLoginCancel:/)
@@ -107,7 +108,7 @@ test('shared API 与渲染层暴露扫码登录：界面显示二维码、可打
   assert.match(UI, /manual: true/, '登录失败才回落到手工表单')
 })
 
-test('两份语言包明确说明网页扫码，不再暗示安装客户端或手工复制凭据', () => {
+test('两份语言包明确说明手机号短信登录，不再引导抖音扫码、安装客户端或手工复制凭据', () => {
   for (const [locale, json] of [['zh-CN', ZH], ['en-US', EN]]) {
     const parsed = JSON.parse(json) as Record<string, any>
     const credential = parsed.channels.credential
@@ -115,6 +116,8 @@ test('两份语言包明确说明网页扫码，不再暗示安装客户端或�
       assert.equal(typeof credential[key], 'string', `${locale}.${key}`)
     }
     assert.doesNotMatch(credential.hint, /官方客户端|official client/i)
-    assert.match(credential.qrLoginHint, /无需安装豆包客户端|no Doubao desktop client/i)
+    assert.equal(typeof credential.qrSms, 'string', `${locale}.qrSms`)
+    assert.match(credential.qrLoginHint, /不用装任何客户端|no app install/i, '豆包登录主路径是手机号短信')
+    assert.doesNotMatch(credential.qrLoginHint + credential.qrReady, /抖音|Douyin/i, '豆包登录文案不得再引导用抖音扫码')
   }
 })

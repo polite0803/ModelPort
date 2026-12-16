@@ -393,7 +393,9 @@ export function apply(ctx: Context, config: {
     return result.balance === null ? null : creditTotalIfPlanGrants(result.balance)
   }))
   pool.setBalanceGate(LOBSTERAI.id, balanceGate(async credential =>
-    creditTotal(await fetchLobsteraiCreditBalance(credential as LobsteraiCredential, LOBSTERAI))))
+    creditTotal(await fetchLobsteraiCreditBalance(
+      credential as LobsteraiCredential, LOBSTERAI, undefined, await lobsterai.resolveClientVersion(),
+    ))))
   pool.setBalanceGate(RACCOON.id, balanceGate(async credential =>
     creditTotal(await fetchRaccoonCreditBalance(RACCOON, credential as RaccoonCredential))))
   pool.setBalanceGate(MINIMAX.id, balanceGate(async credential =>
@@ -1164,9 +1166,25 @@ export function apply(ctx: Context, config: {
       if (accountId !== undefined && entry === undefined) throw new Error('nuwax: account no longer exists')
       if (entry) await nuwax.refreshAccountCredential(entry.credentialRef, pool, entry.id)
       else await nuwax.refresh()
-      const resolved = await ctx.credentials.resolve(credentialRef(entry?.credentialRef ?? NUWAX.defaultCredentialRef))
-      if (!resolved) throw new Error('nuwax: credential no longer exists')
-      return JSON.parse(resolved.value) as import('./nuwax.js').NuwaxCredential
+      // 无 accountId 时不能只读默认单凭据 ref：新登录生成的是 NUWAX_ACCOUNT_<随机>
+      // 独立 ref，默认 ref 上常年空缺 —— 只认它会让推理时的补齐救援直接抛
+      // 「credential no longer exists」，表现为「登录了却永远用不了」。改为沿池
+      // 找第一份能解析的凭据（与 fetchModels 的逐账号口径一致）。
+      const refChain = [
+        ...(entry ? [entry.credentialRef] : []),
+        ...pool.listAccountsByProvider(NUWAX.id).map(account => account.credentialRef),
+        NUWAX.defaultCredentialRef,
+      ]
+      for (const refName of refChain) {
+        const resolved = await ctx.credentials.resolve(credentialRef(refName))
+        if (!resolved) continue
+        try {
+          return JSON.parse(resolved.value) as import('./nuwax.js').NuwaxCredential
+        } catch {
+          continue
+        }
+      }
+      throw new Error('nuwax: credential no longer exists')
     },
     nextAccount: async (modelId, tried) => {
       const next = await pool.getAvailableAccount(NUWAX.id, modelId, tried)

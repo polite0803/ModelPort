@@ -94,6 +94,9 @@ export async function fetchNuwaxCreditSummary(
     })
     if (!response.ok) return null
     const payload = await response.json() as Record<string, unknown>
+    if (payload.code !== undefined && payload.code !== '0000' && payload.code !== 0 && payload.code !== '0') {
+      return null
+    }
     const data = (payload.data !== null && typeof payload.data === 'object'
       ? payload.data : payload) as Record<string, unknown>
     const totalCredit = numberField(data, 'totalCredit')

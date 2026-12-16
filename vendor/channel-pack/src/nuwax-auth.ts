@@ -115,8 +115,14 @@ export class NuwaxAuth {
   ): Promise<void> {
     let credential = await this.credential(refName)
     if (!credential) throw new Error('nuwax: 凭据不存在，请重新短信登录')
-    if (credential.api_key === undefined || credential.agent_id === undefined) {
-      if (!isNuwaxExpired(credential)) {
+    const resourcesReady = credential.api_key !== undefined && credential.api_key.length > 0
+      && credential.agent_id !== undefined
+    if (!resourcesReady) {
+      // 与 fetchModels 同一口径：已有 api_key 时缺 agent_id 也能用它补齐，
+      // 不必等 ticket 新鲜度；两者皆缺才必须靠未过期的 ticket 解析 user key。
+      const canBootstrap = !isNuwaxExpired(credential)
+        || (credential.api_key !== undefined && credential.api_key.length > 0)
+      if (canBootstrap) {
         try {
           credential = await this.ensureOpenApiBootstrap(refName, credential)
           await this.ctx.credentials.set(credentialRef(refName), JSON.stringify(credential))
@@ -127,7 +133,12 @@ export class NuwaxAuth {
         }
       }
     }
-    if (isNuwaxExpired(credential)) throw new Error('nuwax: 凭据已过期，请重新短信登录')
+    // api_key 已就绪时推理只认 ukey，不再要求 ticket 新鲜：ticket 过期不判失败，
+    // 否则一张已自举完成的凭据会在界面刷新时被误报「已过期」并挡住补齐后的目录。
+    const hasUsableKey = credential.api_key !== undefined && credential.api_key.length > 0
+    if (isNuwaxExpired(credential) && !hasUsableKey) {
+      throw new Error('nuwax: 凭据已过期，请重新短信登录')
+    }
   }
 
   async refreshAll(_pool: unknown): Promise<void> {
@@ -144,23 +155,32 @@ export class NuwaxAuth {
    * 用户看到的不是「模型 0/0 无法启用」而无从排查。
    */
   async fetchModels(pool?: unknown): Promise<NuwaxRemoteModel[]> {
-    const refName = resolveFirstRef(pool, NUWAX.id) ?? NUWAX.defaultCredentialRef
-    const credential = await this.credential(refName)
-    if (credential === undefined) {
-      this.ctx.logger?.warn?.(
-        `[channel-pack] nuwax 模型目录为空：凭据 ${refName} 无法解析（未登录或登录态丢失），登录并完成 OpenApi 自举后渠道才会启用`,
-      )
-      return []
+    // 逐个账号找「资源已就绪」的那份凭据，而不是只认池里第一个：登录每次生成
+    // 独立 ref（NUWAX_ACCOUNT_<随机后缀>），池中靠前的旧条目可能残留着一张从未
+    // 自举完 / 已过期的凭据，只读 accounts[0] 会让新登录的完整凭据永远读不到，
+    // 界面就表现为「账号 1/1、模型 0/0」。
+    const refNames = resolveAllRefs(pool, NUWAX.id)
+    if (!refNames.includes(NUWAX.defaultCredentialRef)) {
+      refNames.push(NUWAX.defaultCredentialRef)
     }
-    const ready = credential.api_key !== undefined && credential.api_key.length > 0
-      && credential.agent_id !== undefined
-    if (!ready) {
-      // 自动救援：资源缺失但 ticket 仍在有效期（旧形态凭据 / 上次自举没跑成），
-      // 就地补跑自举并写回凭据库。成功则本轮目录即非空，宿主据此把渠道启用——
-      // 用户不必重新登录；只有 ticket 真过期（或上游把会话踢掉）才需要重登。
-      if (!isNuwaxExpired(credential)) {
+    let firstCredential: NuwaxCredential | undefined
+    let firstRefName = refNames[0]
+    for (const refName of refNames) {
+      const candidate = await this.credential(refName)
+      if (candidate === undefined) continue
+      if (firstCredential === undefined) {
+        firstCredential = candidate
+        firstRefName = refName
+      }
+      const ready = candidate.api_key !== undefined && candidate.api_key.length > 0
+        && candidate.agent_id !== undefined
+      if (ready) return this.listCatalog()
+      // ticket 已过期但 api_key 在：用 api_key 补齐 agent_id（与 refresh 同口径）。
+      const canBootstrap = !isNuwaxExpired(candidate)
+        || (candidate.api_key !== undefined && candidate.api_key.length > 0)
+      if (canBootstrap) {
         try {
-          const completed = await this.ensureOpenApiBootstrap(refName, credential)
+          const completed = await this.ensureOpenApiBootstrap(refName, candidate)
           await this.ctx.credentials.set(credentialRef(refName), JSON.stringify(completed))
           return this.listCatalog()
         } catch (error) {
@@ -169,12 +189,20 @@ export class NuwaxAuth {
           )
         }
       }
+    }
+    const credential = firstCredential
+    if (credential === undefined) {
       this.ctx.logger?.warn?.(
-        `[channel-pack] nuwax 模型目录为空：凭据尚未自举 OpenApi 资源（缺 user key 或云端 agent），完成登录自举后渠道才会启用`,
+        `[channel-pack] nuwax 模型目录为空：凭据无法解析（未登录或登录态丢失），登录并完成 OpenApi 自举后渠道才会启用`,
       )
       return []
     }
-    return this.listCatalog()
+    // 逐个账号都没能补齐（ticket 真过期，或上游把登录态挤掉）：把第一份可解析
+    // 凭据的 ref 写进日志，用户才有从查日志的角度。
+    this.ctx.logger?.warn?.(
+      `[channel-pack] nuwax 模型目录为空：凭据 ${firstRefName} 尚未自举 OpenApi 资源（缺 user key 或云端 agent），完成登录自举后渠道才会启用`,
+    )
+    return []
   }
 
   private listCatalog(): NuwaxRemoteModel[] {
@@ -196,10 +224,16 @@ export class NuwaxAuth {
    * 返回更新后的凭据（**不**落盘，落盘由调用方决定）。
    */
   private async ensureOpenApiBootstrap(refName: string, base: NuwaxCredential): Promise<NuwaxCredential> {
-    // 资源齐备：直接沿用。user key 是稳定不过期的，无需再校验。
+    // 若已持久化 api_key + agent_id，直接沿用。
     if (base.api_key !== undefined && base.api_key.length > 0 && base.agent_id !== undefined) {
       return base
     }
+    // 若 api_key 已持久化但 agent_id 缺失，即使 ticket 已过期也可以用 api_key 直接创建 agent（ticket 只在无 user key 时才必需）。
+    if (base.api_key !== undefined && base.api_key.length > 0 && base.agent_id === undefined) {
+      const agentId = await this.ensureCloudAgent(base.api_key)
+      return { ...base, agent_id: agentId }
+    }
+    // 否则：api_key 缺失，必须依赖 ticket 解析 user key（列 user key 或创建）。
     const ticket = base.access_token
     if (ticket.length === 0) {
       throw new Error('nuwax: 无登录 ticket，无法自举 OpenApi 资源，请重新短信登录')
@@ -401,11 +435,15 @@ function parseExpireDate(value: string | undefined): number | undefined {
   return Number.isNaN(parsed) ? undefined : parsed
 }
 
-/** 从账号池取该 provider 的第一个凭据 ref（用于无显式 ref 的查询路径）。 */
-function resolveFirstRef(pool: unknown, provider: string): string | undefined {
-  if (pool === null || typeof pool !== 'object') return undefined
+/**
+ * 从账号池取该 provider 的**全部**凭据 ref（按池顺序）。
+ *
+ * 目录查询要逐个试：池排第一的旧条目可能残留着一张没自举完 / 已过期的凭据，
+ * 只认第一个会让后面新登录的完整凭据永远读不到（「账号在、模型恒 0」）。
+ */
+function resolveAllRefs(pool: unknown, provider: string): string[] {
+  if (pool === null || typeof pool !== 'object') return []
   const candidate = pool as { listAccountsByProvider?: (id: string) => Array<{ credentialRef: string }> }
-  if (typeof candidate.listAccountsByProvider !== 'function') return undefined
-  const accounts = candidate.listAccountsByProvider(provider)
-  return accounts[0]?.credentialRef
+  if (typeof candidate.listAccountsByProvider !== 'function') return []
+  return candidate.listAccountsByProvider(provider).map((account) => account.credentialRef)
 }

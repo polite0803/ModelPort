@@ -47,3 +47,18 @@ test('二维码脚本覆盖 SVG、同源 iframe、相对地址与自动点登录
   assert.match(script, /qr-switch-wrap/, '小米密码页需自动切到扫码页')
   assert.match(script, /credentials: 'include'/, '防盗链二维码图要带着登录页 Cookie 取回')
 })
+
+test('登录脚本先切到手机号短信分支，再找二维码', () => {
+  const script = extractScript('src/shell/main.ts', 'BROWSER_LOGIN_QR_SCRIPT')
+  // 豆包：登录面板的「手机号登录」按钮；小米：密码页的「手机号登录」链接。
+  assert.match(script, /\[data-testid="login_phone_verify_button"\]/, '豆包要点手机号登录按钮')
+  assert.match(script, /input\[name="phone"\]/, '小米手机号输入框是短信分支就绪的判据')
+  assert.match(script, /login\\\/phone/, '小米链接指向手机号登录页')
+  // 就绪标志由主进程轮询：弹官方窗口让用户输手机号收验证码。
+  assert.match(script, /window\.__MODEL_PORT_SMS__ = true/, '短信分支就绪必须通知主进程')
+  // 短信优先：publish 里 clickSmsBranch 必须排在二维码检测之前。
+  const at = script.indexOf('const publish = () => {')
+  assert.ok(at > 0)
+  const body = script.slice(at, at + 500)
+  assert.ok(body.indexOf('clickSmsBranch()') < body.indexOf('__MODEL_PORT_QR__ !== undefined'), '短信分支先于二维码')
+})

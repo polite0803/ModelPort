@@ -81,7 +81,7 @@ test('IPC 四段式 + 渠道包 mimo.addAccount 完成凭据落盘', () => {
   assert.doesNotMatch(RPC, /manual-credential-required[\s\S]{0,100}MiMo 需要先在小米 MiMo 官方客户端登录/, '旧错误提示必须删除')
 })
 
-test('渲染层显示 MiMo 网页登录按钮和二维码，文案不再要求安装客户端', () => {
+test('渲染层自动发起 MiMo 网页登录并切到短信分支，文案不再要求安装客户端', () => {
   for (const method of [
     'mimoBrowserLoginStart:',
     'mimoBrowserLoginReveal:',
@@ -110,6 +110,8 @@ test('渲染层显示 MiMo 网页登录按钮和二维码，文案不再要求�
       'mimoQrBrowser', 'mimoQrSuccess', 'mimoQrCancelled', 'mimoQrTimeout', 'mimoQrFailed',
     ]) assert.equal(typeof credential[key], 'string', `${locale}.${key}`)
     assert.doesNotMatch(credential.mimoQrLoginHint, /请先安装|install.*client/i)
-    assert.match(credential.mimoQrLoginHint, /无需安装客户端|no desktop client needed/i)
+    assert.match(credential.mimoQrLoginHint, /短信验证码|SMS code/i, 'MiMo 登录主路径是手机号短信')
+    assert.equal(typeof credential.mimoQrSms, 'string', `${locale}.mimoQrSms`)
+    assert.doesNotMatch(credential.mimoQrLoginHint, /抖音|Douyin/i, '小米登录文案不得提抖音')
   }
 })

@@ -128,6 +128,40 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
   // 按已知控件点一次，否则页面停在无二维码的首页或密码表单页永远抓不到码。
   let entryAttempts = 0
   let entryClickedAt = 0
+  // 短信优先：官方登录面板默认停在扫码分支（豆包扫码要装抖音/豆包 APP），
+  // 与其先抓二维码再让用户切分支，不如直接切到「手机号登录」并在短信输入框
+  // 出现时把官方窗口弹到前台——用户在官方页自己的表单里输号码、收验证码、
+  // 过滑块后点登录，Cookie 仍由主进程轮询同一条链路读回，不经本页 relay。
+  // 豆包验证码框是分格 div（data-testid="code_input"）不是普通 input，
+  // 短信发到后它就会出现，据此判「已进入短信分支」。
+  let smsBranchClicks = 0
+  let smsClickedAt = 0
+  const clickSmsBranch = () => {
+    // 已经在手机号/验证码分支就别再点：豆包 phone 输入框、小米 phone 输入框、
+    // 豆包 code 输入框出现任一即已切到短信分支。
+    if (document.querySelector('[data-testid="login_phone_number_input"], input[name="phone"], [data-testid="code_input"]') !== null) return
+    // 面板刚渲染时 React 事件还没绑上：加冷却并持续重试，不能把点击次数
+    // 在几十毫秒内耗尽（2026-12-16 实测面板开着却始终停在扫码分支）。
+    if (smsClickedAt !== 0 && Date.now() - smsClickedAt < 1500) return
+    if (smsBranchClicks >= 40) return
+    // 豆包：登录面板里的「手机号登录」按钮（data-testid 稳定）。
+    // 小米：密码页底部的「手机号登录」链接（href 跳 /fe/service/login/phone）。
+    const node = document.querySelector('[data-testid="login_phone_verify_button"]')
+      || [...document.querySelectorAll('a')].find((el) => (el.textContent || '').trim() === '手机号登录' && /login\/phone/.test(el.getAttribute('href') || ''))
+    if (node === null) {
+      // 小米账号有两种落地页：扫码页上没有「手机号登录」链接，只有密码页有。
+      // 链接不存在时带着同一份登录参数直接转到官方手机号登录页（官方在该页稳定）。
+      if (window.location.hostname === 'account.xiaomi.com'
+        && /\/fe\/service\/login\/(qrcode|password)/.test(window.location.pathname)) {
+        window.location.href = window.location.pathname.replace('/fe/service/login/qrcode', '/fe/service/login/phone').replace('/fe/service/login/password', '/fe/service/login/phone') + window.location.search
+      }
+      return
+    }
+    smsBranchClicks += 1
+    smsClickedAt = Date.now()
+    try { node.click() } catch {}
+  }
+  const smsBranchReady = () => document.querySelector('[data-testid="login_phone_number_input"], input[name="phone"], [data-testid="code_input"]') !== null
   const clickLoginEntry = () => {
     // 登录面板/扫码框一旦出现就不再点击入口；页面刚加载时事件监听可能还没绑上，
     // 前三次间隔短一些重试，之后放慢避免空转。
@@ -139,6 +173,10 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
       'button[aria-label="扫码登录"]',
       '.qr-switch-wrap',
     ]) {
+      // 小米账号页的「扫码切换」会把页面从手机号分支推回扫码分支，与短信目标
+      // 相反还会来回跳变；小米只走短信分支，根本不需要点扫码。
+      if (selector !== '[data-testid="to_login_button"]'
+        && window.location.hostname === 'account.xiaomi.com') continue
       const node = document.querySelector(selector)
       if (node === null) continue
       entryAttempts += 1
@@ -221,14 +259,24 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
       }
       if (!/^(data:image\\/|https?:\\/\\/)/i.test(src)) continue
       if (src.startsWith('data:image/') && src.length < 512) continue
-      if (!hintedWithin(node) && !looksSquare(node.naturalWidth || 0, node.naturalHeight || 0)) continue
+      // 外链图必须自带二维码特征：首页的方形头像、活动配图也是正方形，
+      // 不能只凭「长得方」就当二维码去抓取。
+      if (!hintedWithin(node)) continue
       found.push(src)
     }
     return found
   }
   let converting = false
   const publish = () => {
-    if (window.__MODEL_PORT_QR__ !== undefined || converting) return
+    // 先切短信分支再找二维码：面板渲染时两者同时出现，先发 __MODEL_PORT_QR__
+    // 会让 publish 提前返回、手机号按钮永远点不到（短信分支才是主路径）。
+    if (converting) return
+    // 入口点击必须排在图片转换之前：首页的方形头像/活动图一旦进入异步转换，
+    // 每次 publish 都提前返回，登录入口永远点不到，面板和短信按钮都不会出现。
+    clickLoginEntry()
+    clickSmsBranch()
+    if (smsBranchReady()) { window.__MODEL_PORT_SMS__ = true; return }
+    if (window.__MODEL_PORT_QR__ !== undefined) return
     for (const root of docs()) {
       for (const src of canvasSrcs(root)) { window.__MODEL_PORT_QR__ = src; return }
       for (const src of svgSrcs(root)) { window.__MODEL_PORT_QR__ = src; return }
@@ -249,7 +297,6 @@ const BROWSER_LOGIN_QR_SCRIPT = `(() => {
         return
       }
     }
-    clickLoginEntry()
   }
   const observer = new MutationObserver(publish)
   observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] })
@@ -296,6 +343,7 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
   }
 
   let qrTimer: NodeJS.Timeout | undefined
+  let smsTimer: NodeJS.Timeout | undefined
   let revealTimer: NodeJS.Timeout | undefined
   let qrCaptured = false
   const markQrCaptured = (): void => {
@@ -328,6 +376,7 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
     if (timer !== undefined) clearTimeout(timer)
     if (poller !== undefined) clearInterval(poller)
     if (qrTimer !== undefined) clearInterval(qrTimer)
+    if (smsTimer !== undefined) clearInterval(smsTimer)
     if (revealTimer !== undefined) clearTimeout(revealTimer)
     if (window !== undefined && onClosed !== undefined) {
       try {
@@ -339,6 +388,7 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
     timer = undefined
     poller = undefined
     qrTimer = undefined
+    smsTimer = undefined
     revealTimer = undefined
     onClosed = undefined
     pendingResolve = undefined
@@ -401,6 +451,29 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
             if (!settled) rejectWith(new Error('登录超时，请重试'), 'timeout')
           }, timeoutMs)
           timer.unref?.()
+
+          // 短信分支优先：官方页切到手机号输入后窗口弹到前台，用户在官方页自己
+          // 输手机号、收验证码、过滑块，Cookie 仍走同一条轮询链路读回。
+          let smsSent = false
+          smsTimer = setInterval(() => {
+            void current.webContents.executeJavaScript('window.__MODEL_PORT_SMS__ === true')
+              .then((ready: unknown) => {
+                if (smsSent || ready !== true) return
+                smsSent = true
+                if (window !== undefined && !window.isDestroyed()) {
+                  window.show()
+                  window.focus()
+                }
+                // 短信窗口已经在前台：取消「20 秒后自动弹窗」的兜底，免得它再用
+                // browser 阶段覆盖 sms 文案。
+                markQrCaptured()
+                emit({ phase: 'sms', smsReady: true })
+                if (smsTimer !== undefined) clearInterval(smsTimer)
+                smsTimer = undefined
+              })
+              .catch(() => undefined)
+          }, 400)
+          smsTimer.unref?.()
 
           let qrSent = false
           qrTimer = setInterval(() => {

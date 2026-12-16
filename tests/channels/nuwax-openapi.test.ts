@@ -32,6 +32,11 @@ interface NuwaxBundle {
   }
   extractConversationId(payload: Record<string, unknown>): number | undefined
   safeJson(text: string): Record<string, unknown>
+  fetchNuwaxCreditSummary(
+    credential: { access_token: string },
+    fetchImpl: typeof fetch,
+    apiBase?: string
+  ): Promise<unknown>
 }
 
 let nuwaxBundle: Promise<NuwaxBundle> | undefined
@@ -46,6 +51,7 @@ async function loadNuwax(): Promise<NuwaxBundle> {
         contents: [
           `export { NuwaxAuth, extractConversationId, safeJson } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-auth.ts'))}`,
           `export { NuwaxAdapter, nuwaxOpenApiJsonHeaders } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-adapter.ts'))}`,
+          `export { fetchNuwaxCreditSummary } from ${JSON.stringify(join(VENDOR_SRC, 'nuwax-credits.ts'))}`,
         ].join('\n'),
         resolveDir: ROOT,
         loader: 'ts',
@@ -303,4 +309,101 @@ test('stream：conversation/add 401 → refresh 补齐资源后重试成功', as
     (chunks as Array<Record<string, unknown>>).map((c) => c.type),
     ['block-start', 'text-delta', 'block-end', 'usage', 'finish'],
   )
+})
+
+test('fetchModels：ticket 已过期但 api_key 存在、agent_id 缺失 → 可用 api_key 补齐 agent_id 后返回目录', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  let agentCalls = 0
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/agent/add')) {
+      agentCalls += 1
+      return jsonResponse({ code: '0000', data: 999 })
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const auth = new NuwaxAuth(
+    stubCtx({ access_token: 'expired-ticket', expires_at: Date.now() - 1000, api_key: 'ak-1', agent_id: undefined }),
+    { fetcher: fetchImpl }
+  )
+  const models = (await auth.fetchModels(undefined)) as Array<Record<string, unknown>>
+  assert.equal(agentCalls, 1)
+  assert.equal(models.length, 1)
+  assert.equal(models[0].id, 'deepseek-flash')
+})
+
+test('fetchModels：池首条是未自举旧凭据、后面新登录条目已就绪 → 仍能读到目录（不再只认第一个账号）', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  // 登录每次生成独立 ref（NUWAX_ACCOUNT_<随机>），池顺序靠前的旧条目可能残留
+  // 一张没自举完的凭据。目录查询只认 accounts[0] 时，新登录的完整凭据永远读不到，
+  // 界面上就是「账号 1/1、模型 0/0」。
+  const creds: Record<string, unknown> = {
+    NUWAX_ACCOUNT_OLD: { access_token: 'old-ticket', expires_at: Date.now() - 1000 },
+    NUWAX_ACCOUNT_NEW: { access_token: 't', api_key: 'ak-1', agent_id: 33307191 },
+  }
+  const ctx = {
+    credentials: {
+      resolve: async (ref: unknown) => {
+        const value = creds[String(ref).replace('credential:', '')] ?? creds[String(ref)]
+        return value === undefined ? undefined : { value: JSON.stringify(value) }
+      },
+      set: async () => {},
+    },
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+  }
+  const pool = {
+    listAccountsByProvider: (provider: string) => provider === 'nuwax'
+      ? [{ credentialRef: 'NUWAX_ACCOUNT_OLD' }, { credentialRef: 'NUWAX_ACCOUNT_NEW' }]
+      : [],
+  }
+  const auth = new NuwaxAuth(ctx, { fetcher: fetch })
+  const models = (await auth.fetchModels(pool)) as Array<Record<string, unknown>>
+  assert.equal(models.length, 1)
+  assert.equal(models[0].id, 'deepseek-flash')
+})
+
+test('refreshAccountCredential：ticket 已过期但 api_key 就绪 → 不误报「需重新登录」', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  // 推理只认 ukey：已自举完成的凭据即使 ticket 过期也仍然可用，界面刷新不该把它判死。
+  const stored: Record<string, unknown> = {
+    access_token: 'expired-ticket',
+    expires_at: Date.now() - 1000,
+    api_key: 'ak-1',
+    agent_id: 33307191,
+  }
+  const ctx = {
+    credentials: {
+      resolve: async () => ({ value: JSON.stringify(stored) }),
+      set: async () => {},
+    },
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+  }
+  const auth = new NuwaxAuth(ctx, { fetcher: fetch })
+  await auth.refreshAccountCredential('NUWAX_ACCOUNT_X', undefined, 'acct-1')
+})
+
+test('refreshAccountCredential：ticket 过期且无 api_key → 如实抛「需重新短信登录」', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  const stored = { access_token: 'expired-ticket', expires_at: Date.now() - 1000 }
+  const ctx = {
+    credentials: {
+      resolve: async () => ({ value: JSON.stringify(stored) }),
+      set: async () => {},
+    },
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+  }
+  const auth = new NuwaxAuth(ctx, { fetcher: fetch })
+  await assert.rejects(
+    auth.refreshAccountCredential('NUWAX_ACCOUNT_X', undefined, 'acct-1'),
+    (error: unknown) => /已过期，请重新短信登录/.test((error as { message?: string })?.message ?? ''),
+  )
+})
+
+test('fetchNuwaxCreditSummary：HTTP 200 + code 4010 → null，不伪造余额', async () => {
+  const { fetchNuwaxCreditSummary } = await loadNuwax()
+  const summary = await fetchNuwaxCreditSummary(
+    { access_token: 'bad-token' },
+    async () => jsonResponse({ code: '4010', message: 'Not signed in or session expired.', data: null, success: false }, 200)
+  )
+  assert.equal(summary, null)
 })
