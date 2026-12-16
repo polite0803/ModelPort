@@ -26,6 +26,7 @@ const ZH = read('src/renderer/src/i18n/locales/zh-CN.json')
 const EN = read('src/renderer/src/i18n/locales/en-US.json')
 const SHELL_PRELOAD = read('src/shell/preload.ts')
 const SHELL_MAIN = read('src/shell/main.ts')
+const SHELL_BRIDGE = read('src/shared/shellBridge.ts')
 const HEADLESS = read('src/renderer/src/api/headless.ts')
 
 test('官方网页登录链路：隐藏窗口抓二维码、进度不含 Cookie、可显示与取消', () => {
@@ -106,6 +107,32 @@ test('shared API 与渲染层暴露网页登录：短信阶段有引导文案、
   assert.match(SHELL_MAIN, /saveBrowserLoginCredential\(channel/, 'Cookie 只由 shell 落盘')
   assert.match(UI, /credentialAdd\?\.manual === true[\s\S]{0,240}manualHint/, '失败后才显示手工处理说明')
   assert.match(UI, /manual: true/, '登录失败才回落到手工表单')
+})
+
+test('shell 登录 IPC：preload、共享桥与主进程四段式参数逐一对齐', () => {
+  const pairs: [channel: string, invokeArgs: string, handleArgs: string][] = [
+    ['start', 'channel, origin', 'channel: BrowserLoginChannel, origin: string'],
+    ['reveal', 'jobId, origin', 'jobId: string, origin: string'],
+    ['cancel', 'jobId, origin', 'jobId: string, origin: string'],
+    ['finish', 'jobId, origin, nickname', 'jobId: string, origin: string, nickname?: string'],
+  ]
+  for (const [step, invokeArgs, handleArgs] of pairs) {
+    assert.ok(
+      SHELL_PRELOAD.includes(`ipcRenderer.invoke('shell:browser-login-${step}', ${invokeArgs})`),
+      `preload ${step}`,
+    )
+    assert.ok(
+      SHELL_MAIN.includes(`ipcMain.handle('shell:browser-login-${step}', async (event, ${handleArgs})`),
+      `main ${step}`,
+    )
+  }
+  // 渠道只能由 jobId 反查，不能让渲染层再传一份导致参数整体错位。
+  assert.match(SHELL_MAIN, /activeLoginChannel\(jobId\)/)
+  assert.match(SHELL_MAIN, /browserLoginSessions\.set\(jobId, channel\)/)
+  assert.match(SHELL_BRIDGE, /reveal\(jobId: string, origin: string\)/)
+  assert.match(SHELL_BRIDGE, /finish\(jobId: string, origin: string, nickname\?: string\)/)
+  assert.match(HEADLESS, /bridge\.finish\(jobId, location\.origin, nickname\)/)
+  assert.match(HEADLESS, /bridge\.reveal\(jobId, location\.origin\)/)
 })
 
 test('两份语言包明确说明手机号短信登录，不再引导抖音扫码、安装客户端或手工复制凭据', () => {

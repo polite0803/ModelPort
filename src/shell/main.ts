@@ -2144,7 +2144,9 @@ function activeGatewayForSender(event: IpcMainInvokeEvent): GatewayEntry {
 type BrowserLoginChannel = 'doubao' | 'mimo'
 type BrowserLoginCallable = { ok: boolean; jobId?: string; error?: { code: string; message: string } }
 
-const browserLoginSessions = new Set<string>()
+// jobId → 渠道：preload 只按 jobId 转发 progress/reveal/cancel/finish，
+// 主进程必须从任务表反查渠道，不能指望渲染层再传一份 channel。
+const browserLoginSessions = new Map<string, BrowserLoginChannel>()
 
 function assertLoginSender(event: IpcMainInvokeEvent, origin: string): void {
   const entry = activeGatewayForSender(event)
@@ -2165,7 +2167,7 @@ function browserLoginStart(channel: BrowserLoginChannel, origin: string): Browse
     const jobId = channel === 'doubao'
       ? startDoubaoBrowserLogin(relay(), desktop)
       : startMimoBrowserLogin(relay(), desktop)
-    browserLoginSessions.add(jobId)
+    browserLoginSessions.set(jobId, channel)
     return { ok: true, jobId }
   } catch (error) {
     return {
@@ -2216,28 +2218,38 @@ async function browserLoginFinish(
   }
 }
 
+// preload 的签名是 (jobId, origin[, nickname])：channel 只存在任务表里。
+// 曾按 (channel, jobId, origin) 读，finish 会把 nickname 当 origin 校验失败，
+// reveal/cancel 会把 undefined 交给 normalizeOrigin 抛 trim 异常。
+function activeLoginChannel(jobId: string): BrowserLoginChannel | undefined {
+  return browserLoginSessions.get(jobId)
+}
+
 ipcMain.handle('shell:browser-login-start', async (event, channel: BrowserLoginChannel, origin: string) => {
   assertLoginSender(event, origin)
   return browserLoginStart(channel, origin)
 })
 
-ipcMain.handle('shell:browser-login-reveal', async (event, channel: BrowserLoginChannel, jobId: string, origin: string) => {
+ipcMain.handle('shell:browser-login-reveal', async (event, jobId: string, origin: string) => {
   assertLoginSender(event, origin)
-  if (!browserLoginSessions.has(jobId)) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
+  const channel = activeLoginChannel(jobId)
+  if (channel === undefined) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
   browserLoginReveal(channel, jobId)
   return { ok: true }
 })
 
-ipcMain.handle('shell:browser-login-cancel', async (event, channel: BrowserLoginChannel, jobId: string, origin: string) => {
+ipcMain.handle('shell:browser-login-cancel', async (event, jobId: string, origin: string) => {
   assertLoginSender(event, origin)
-  if (!browserLoginSessions.has(jobId)) return { ok: true }
+  const channel = activeLoginChannel(jobId)
+  if (channel === undefined) return { ok: true }
   browserLoginCancel(channel, jobId)
   return { ok: true }
 })
 
-ipcMain.handle('shell:browser-login-finish', async (event, channel: BrowserLoginChannel, jobId: string, origin: string, nickname?: string) => {
+ipcMain.handle('shell:browser-login-finish', async (event, jobId: string, origin: string, nickname?: string) => {
   assertLoginSender(event, origin)
-  if (!browserLoginSessions.has(jobId)) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
+  const channel = activeLoginChannel(jobId)
+  if (channel === undefined) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
   return await browserLoginFinish(channel, jobId, origin, nickname)
 })
 
