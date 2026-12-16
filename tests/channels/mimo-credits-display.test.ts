@@ -67,8 +67,11 @@ test('小米：积分数读不到就是 null，绝不编 0，也不当「待确�
   assert.match(branch, /balance:\s*remaining === undefined\s*\?\s*null/)
   // 「读不到」走 `error`，**不是**额度状态：塞进 status 会让面板显示「待确认」
   // （2026-12-15 用户报障：所有账号渠道的积分「待确认」全是错的）。
-  assert.match(branch, /error:\s*usage === undefined && percent === undefined/)
+  // 旧凭据（无 studioCookies）是「还没重登」，不算查询失败红字。
+  assert.match(branch, /error:\s*usage === undefined && percent === undefined[\s\S]*?credential\.studioCookies !== undefined/)
   assert.doesNotMatch(branch, /status:\s*percent === undefined/)
+  // 旧凭据的说明直接点名「重新网页登录」，不再只说去控制台看。
+  assert.match(branch, /缺少 studio 域会话/)
 })
 
 test('小米：积分端点解析 creditUsed/creditTotal/creditRemaining', () => {
@@ -85,7 +88,7 @@ test('小米：passToken 两个域都种，旧凭据缺 cookieDomain 也能自�
   // 会话建立走 API 域、积分端点走 studio 域 —— 两个域都种，不能只种一边。
   assert.match(MIMO, /const studioDomain = normalizeCookieDomain\(credential\.cookieDomain\) \?\? 'mimo\.mi\.com'/)
   assert.match(MIMO, /const apiDomain = new URL\(MIMO_SERVER\)\.hostname/)
-  assert.match(MIMO, /return \{ \[studioDomain\]: cookies, \[apiDomain\]: cookies \}/)
+  assert.match(MIMO, /return \{ \[studioDomain\]: studioCookies, \[apiDomain\]: coreCookies \}/)
   // 浏览器登录要采集 cookie 的真实域。
   assert.match(LOGIN, /domains\.get\('passToken'\)/)
   assert.match(LOGIN, /cookieDomain/)

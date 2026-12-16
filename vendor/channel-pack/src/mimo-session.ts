@@ -189,4 +189,14 @@ export class MimoSession {
   cookieHeader(): string {
     return this.jar.headerFor(MIMO_SERVER)
   }
+
+  /**
+   * studio 域（`mimo.mi.com`）专用 Cookie 头：官方 Studio Web 只靠
+   * `credentials:"same-origin"`，积分端点只认浏览器在该域自然持有的会话
+   * cookie。**绝不拼桌面 API 的 `serviceToken`**——那是另一棵域树的东西，
+   * 塞过去只会让 studio 继续 401（2026-12-16 官方 bundle 实证）。
+   */
+  studioCookieHeader(): string {
+    return this.jar.headerFor('https://mimo.mi.com/studio/')
+  }
 }

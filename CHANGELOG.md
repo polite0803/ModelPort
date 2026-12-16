@@ -8,6 +8,27 @@
 
 ## [Unreleased]
 
+## [1.10.3] - 2026-12-16
+
+### Fixed（修复）
+
+- **小米 MiMo 重登后积分仍然读不到（面板只剩「账号会话没读到积分数量」）**：官方 Studio Web 的
+  客户端只靠 `credentials:"same-origin"` 同源 cookie 鉴权（请求头里没有任何 token，
+  2026-12-16 核对官方 bundle 后确认），而 ModelPort 的浏览器登录只持久化了
+  `passToken/cUserId/userId` 三个，并把桌面 API 域的 `serviceToken` 拼进 studio 请求，
+  studio 域的真实会话 cookie 被丢弃 → 积分端点永远 401。修复：登录时整批采集
+  `mimo.mi.com` 域会话 cookie 存进凭据 `studioCookies`，积分请求只带该域 cookie，
+  不再混入桌面 API 的 `serviceToken`。旧凭据没有该字段时面板明确提示删除账号重新登录，
+  不再笼统说「去控制台看」，也不标查询失败红字。
+- **小米桌面 API 百分比不再冒充「剩余百分比」**：`/api/user/usage` 的 `percent` 方向
+  （剩余还是已用）没有官方证据，官方 Web bundle 全是已用%语义。两个新登录账号同为 0%
+  极可能是「已用 0%」。积分读不到时不再展示这个百分比（只保留它做会话存活判据）；
+  只有从积分端点拿到真实 `creditTotal/creditRemaining` 时才派生剩余比例。
+- **渠道模型目录瞬时读失败不再把用户手动开启的渠道翻回关闭**：`manager.ts` 的
+  `fetchModels` 把 RPC `!ok`/抛错折成空列表，`applyChannel` 无差别关渠道，用户
+  `setEnabled(true)` 后下一次同步又被翻回去。改为标记 `transientFailure`，
+  瞬时失败时只更新 `loginKind`，保留 `enabled` 与模型账本；确无 served 模型时才关渠道。
+
 ## [1.10.2] - 2026-12-16
 
 ### Fixed（修复）

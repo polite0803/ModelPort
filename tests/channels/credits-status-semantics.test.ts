@@ -67,7 +67,9 @@ test('小米查询失败走 error，不占额度状态', () => {
     'if (req.provider === DOUBAO.id) {',
   )
   // 小米已改成优先读真正的积分数，查询失败走 error（不再占额度状态、不显示“待确认”）。
-  assert.match(mimo, /error: usage === undefined && percent === undefined \? '积分读取失败' : undefined/)
+  // 旧凭据（无 studioCookies）不算查询失败：积分读不到只说明还没重登，
+  // 红字只给「有 studio 域会话却仍读不到」的真失败（2026-12-16 积分修复）。
+  assert.match(mimo, /error: usage === undefined && percent === undefined[\s\S]*?credential\.studioCookies !== undefined \? '积分读取失败'/)
   assert.doesNotMatch(mimo, /status: percent === undefined/)
 })
 

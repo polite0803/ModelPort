@@ -3970,21 +3970,25 @@ function registerChannelPackEndpoints(
               // `creditUsed` / `creditTotal` / `creditRemaining`
               // （2026-12-15 核实官方 Studio bundle 后新增的端点）。
               //
-              // ⚠️ `/api/user/usage` 的 `percent` **不是积分数** —— 官方桌面
-              // 客户端自己也只从那个端点读百分比。百分比只作辅助展示，
-              // **不折算、不冒充积分**。
+              // ⚠️ `/api/user/usage` 的 `percent` **不是积分数**，且其方向
+              // （剩余还是已用）**没有官方证据**——官方 Web bundle 全是
+              // used% 语义，桌面 API 的 percent 无任何官方引用。把它当
+              // `remainingPercent` 展示等于编造含义（截图实测：两个新账号
+              // 同为 0%，更像是「已用 0%」）。所以积分读不到时**不展示
+              // 百分比**，只保留它做「会话还活着」的判据（error 分流），
+              // 数字等积分端点给出真实积分数。
               const usage = await mimo.fetchTokenPlanUsage(credential)
               const percent = usage === undefined
                 ? await mimo.fetchBalance(credential)
                 : undefined
               const remaining = usage?.creditRemaining
               const total = usage?.creditTotal
-              // 官方 UI 的百分比是自己算的（used / total），不是上游字段。
+              // 官方 UI 的百分比是自己算的（remaining / total），不是上游字段；
+              // 只有积分数真实取到时才派生「剩余百分比」展示。
               const derivedPercent = usage !== undefined
                 && remaining !== undefined && total !== undefined && total > 0
                 ? Math.max(0, Math.min(100, (remaining / total) * 100))
                 : undefined
-              const displayPercent = derivedPercent ?? percent
               values.push({
                 accountId: entry.id,
                 nickname: entry.nickname,
@@ -3997,15 +4001,20 @@ function registerChannelPackEndpoints(
                       expiredTotal: 0,
                       unit: 'credit',
                     },
-                ...(displayPercent !== undefined ? { remainingPercent: displayPercent } : {}),
+                ...(derivedPercent !== undefined ? { remainingPercent: derivedPercent } : {}),
                 note: remaining !== undefined
                   ? `小米 Token Plan 剩余积分 ${remaining}${total !== undefined ? ` / ${total}` : ''}`
                   : usage !== undefined
                     ? '小米按积分计费，但上游没给出剩余积分数量；请到小米 Token Plan 控制台查看'
-                    : '小米按积分计费；账号会话没读到积分数量，请到小米 Token Plan 控制台查看',
+                    : credential.studioCookies === undefined
+                      ? '小米按积分计费；该账号是旧登录凭据，缺少 studio 域会话，请在渠道页删除后重新网页登录'
+                      : '小米按积分计费；账号会话没读到积分数量，请到小米 Token Plan 控制台查看',
                 // 查询失败走 `error`（界面渲染成红色原因），**不是** `status:'unknown'`：
                 // 「读不到」与「额度状态未知」是两件事，后者会让面板显示「待确认」。
-                error: usage === undefined && percent === undefined ? '积分读取失败' : undefined,
+                // percent 仅作会话存活判据：它读得到但积分端点读不到时，
+                // 不算查询失败（账号还活着，只是积分端点没给数）。
+                error: usage === undefined && percent === undefined
+                  && credential.studioCookies !== undefined ? '积分读取失败' : undefined,
               })
             } catch (error) {
               values.push({

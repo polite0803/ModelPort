@@ -44,6 +44,15 @@ export interface MimoLoginResult {
      * 「凭据未配置或缺少 passToken」（2026-12-15 用户报障）。
      */
     cookieDomain?: string
+    /**
+     * 登录窗口在 `mimo.mi.com` 上自然持有的全部会话 cookie（名 → 值）。
+     *
+     * ⚠️ 官方 Studio Web 只靠同源 cookie 鉴权（`credentials:"same-origin"`），
+     * 积分端点只认该域的真实会话 cookie；只留三个命名 cookie 时积分永远
+     * 读不到（2026-12-16 官方 bundle 实证）。与凭据其余字段一样经
+     * `mimo.addAccount` 落盘，绝不进进度事件。
+     */
+    studioCookies?: Record<string, string>
   }
 }
 
@@ -61,16 +70,29 @@ interface LoginJob {
 /** 当前在等的登录任务；一个时刻只允许一个 MiMo 登录对话框。 */
 const activeJobs = new Map<string, LoginJob>()
 
-/** 只保留 MiMo 业务真正需要的三个 Cookie；其余小米登录 Cookie 不写进凭据。 */
+/**
+ * 持久化 MiMo 业务所需的三个 Cookie，并在 `mimo.mi.com` 上额外保留
+ * 登录窗口自然持有的全部会话 cookie（`studioCookies`）。
+ *
+ * ⚠️ 只留三个命名 cookie 是积分读不到的根因：官方 Studio Web 只靠
+ * 同源 cookie 鉴权（`credentials:"same-origin"`，无 token 头），积分端点
+ * 只认该域的真实会话 cookie（2026-12-16 官方 bundle 实证）。其余小米
+ * 登录域（`xiaomi.com`）的 cookie 不写进凭据。
+ */
 export function buildMimoCredential(cookies: readonly BrowserCookie[]): MimoLoginResult['credential'] {
   const wanted = new Map<string, string>()
   /** cookie 名 → 它实际所在的域。 */
   const domains = new Map<string, string>()
+  /** studio 域（`mimo.mi.com`，含父域 `.mi.com`）上的全部非空 cookie。 */
+  const studioCookies: Record<string, string> = {}
   for (const item of cookies) {
-    if (!['passToken', 'cUserId', 'userId'].includes(item.name)) continue
     if (item.value === '' || item.value === 'EXPIRED') continue
-    wanted.set(item.name, item.value)
     const domain = (item.domain ?? '').trim().toLowerCase().replace(/^\./, '')
+    if (domain === 'mimo.mi.com' || domain === 'mi.com') {
+      studioCookies[item.name] = item.value
+    }
+    if (!['passToken', 'cUserId', 'userId'].includes(item.name)) continue
+    wanted.set(item.name, item.value)
     if (domain.length > 0 && !domains.has(item.name)) domains.set(item.name, domain)
   }
   const passToken = wanted.get('passToken') ?? ''
@@ -83,6 +105,7 @@ export function buildMimoCredential(cookies: readonly BrowserCookie[]): MimoLogi
     ...wanted.has('userId') ? { userId: wanted.get('userId')! } : {},
     savedAtMs: Date.now(),
     ...cookieDomain !== undefined ? { cookieDomain } : {},
+    ...Object.keys(studioCookies).length > 0 ? { studioCookies } : {},
   }
 }
 

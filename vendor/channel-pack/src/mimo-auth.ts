@@ -110,9 +110,11 @@ export class MimoAuth extends Service {
     credential: MimoCredential,
   ): Promise<MimoTokenPlanUsage | undefined> {
     const session = new MimoSession(credential, this.fetchImpl)
-    const serviceToken = await session.ensureSession()
-    const baseCookie = session.cookieHeader()
-    const cookie = `${baseCookie}${baseCookie.length > 0 ? '; ' : ''}serviceToken=${serviceToken}`
+    // ⚠️ studio 域只带该域会话 cookie（镜像官方客户端的
+    // `credentials:"same-origin"`）：**绝不**拼桌面 API 的 `serviceToken`
+    // ——那是另一棵域树的会话态，塞过去只会继续 401。旧凭据没有
+    // `studioCookies` 时这里只有核心三个 cookie，读不到返回 undefined。
+    const cookie = session.studioCookieHeader()
     const response = await this.fetchImpl(`${MIMO_STUDIO_API}/mimo-claw/tokenPlanUsage`, {
       headers: {
         'Accept': 'application/json',

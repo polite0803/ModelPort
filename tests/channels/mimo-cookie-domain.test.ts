@@ -56,3 +56,35 @@ test('EXPIRED 占位不算有效 passToken（与登录采集一致）', () => {
   assert.equal(parseMimoCredential('{"passToken":"EXPIRED"}'), undefined)
   assert.ok(parseMimoCredential('{"passToken":"valid-token"}'))
 })
+
+test('studioCookies 整批种回 studio 域，API 域只留核心三件（2026-12-16 积分修复）', () => {
+  const seeded = mimoSeedCookies({
+    passToken: 'tok',
+    cUserId: '1',
+    userId: '2',
+    cookieDomain: STUDIO_DOMAIN,
+    studioCookies: {
+      'st-token': 'sess-value',
+      'x-auth': 'zzz',
+      'sess': 'EXPIRED',
+      'empty': '',
+    },
+  })
+  // studio 域：核心三件 + 登录窗口自然持有的其余会话 cookie。
+  assert.equal(seeded[STUDIO_DOMAIN]!['st-token'], 'sess-value')
+  assert.equal(seeded[STUDIO_DOMAIN]!.passToken, 'tok')
+  assert.equal(seeded[STUDIO_DOMAIN]!.sess, undefined)
+  assert.equal(seeded[STUDIO_DOMAIN]!.empty, undefined)
+  // API 域：不带 studio 域的会话 cookie。
+  assert.equal(seeded[API_DOMAIN]!['st-token'], undefined)
+  assert.equal(seeded[API_DOMAIN]!.passToken, 'tok')
+})
+
+test('parseMimoCredential  round-trip studioCookies（畸形条目丢弃）', () => {
+  const parsed = parseMimoCredential(JSON.stringify({
+    passToken: 'tok',
+    studioCookies: { ok: '1', bad: '', expired: 'EXPIRED', num: 5 },
+  }))
+  assert.deepEqual(parsed?.studioCookies, { ok: '1' })
+  assert.equal(parseMimoCredential(JSON.stringify({ passToken: 'tok', studioCookies: 'nope' }))?.studioCookies, undefined)
+})

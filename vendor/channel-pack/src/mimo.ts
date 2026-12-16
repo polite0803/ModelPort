@@ -8,8 +8,16 @@
  * - 余额：`GET /api/user/usage`
  * - 目录：`/api/route/models` / `/api/route/model/list` / `/api/models`
  *
- * ⚠️ 凭据只持久化 `passToken` / `cUserId` / `userId`；`serviceToken` 是
- * 进程内会话态（10 分钟寿命），绝不写进凭据文件。
+ * ⚠️ 凭据持久化 `passToken` / `cUserId` / `userId` 与登录窗口在 `mimo.mi.com`
+ * 上自然持有的全部会话 cookie（`studioCookies`）；`serviceToken`（桌面 API
+ * 域、10 分钟寿命）是进程内会话态，绝不写进凭据文件。
+ *
+ * 为什么 studio 域 cookie 必须整批带：官方 Studio Web 客户端只靠
+ * `credentials:"same-origin"` 同源 cookie 鉴权（请求包装器默认
+ * `credentials='same-origin'`、不加任何 token 头，2026-12-16 核实官方
+ * bundle），积分端点只认浏览器在该域自然持有的会话 cookie。用桌面 API
+ * 的 `serviceToken` 去拼 studio 请求只会把无关的另一套树的 cookie 塞过去，
+ * studio 依然 401。
  */
 
 export const MIMO_PROVIDER = 'mimo'
@@ -37,6 +45,17 @@ export interface MimoCredential {
    * 401 → 被误报成「凭据未配置或缺少 passToken」（2026-12-15 用户报障）。
    */
   cookieDomain?: string
+  /**
+   * 登录窗口在 `mimo.mi.com` 上自然持有的会话 cookie（名 → 值）。
+   *
+   * ⚠️ 官方 Studio Web 只靠同源 cookie 鉴权（`credentials:"same-origin"`，
+   * 无 token 头），积分端点只认该域的真实会话 cookie。我们只留
+   * `passToken/cUserId/userId` 时，studio 域的真实会话 cookie 被丢弃 →
+   * 积分端点永远 401 → 面板只剩「账号会话没读到积分数量」
+   * （2026-12-16 官方 bundle 实证后修复）。旧凭据没有它 → 积分读不到，
+   * 需删除账号重新登录一次；桌面 API 链路（chat/usage）不受影响。
+   */
+  studioCookies?: Record<string, string>
 }
 
 /** 用户展示用身份：优先账号 id，末尾附 passToken 摘要避免两账号同名。 */
@@ -71,13 +90,24 @@ export function mimoDisplayName(credential: MimoCredential, fallback: string): s
  * 旧凭据没有 `cookieDomain` 时，把两个候选域都种上，无需重新登录即可自愈。
  */
 export function mimoSeedCookies(credential: MimoCredential): Record<string, Record<string, string>> {
-  const cookies: Record<string, string> = {}
-  if (credential.passToken.length > 0) cookies.passToken = credential.passToken
-  if (credential.cUserId !== undefined && credential.cUserId.length > 0) cookies.cUserId = credential.cUserId
-  if (credential.userId !== undefined && credential.userId.length > 0) cookies.userId = credential.userId
+  const coreCookies: Record<string, string> = {}
+  if (credential.passToken.length > 0) coreCookies.passToken = credential.passToken
+  if (credential.cUserId !== undefined && credential.cUserId.length > 0) coreCookies.cUserId = credential.cUserId
+  if (credential.userId !== undefined && credential.userId.length > 0) coreCookies.userId = credential.userId
   const studioDomain = normalizeCookieDomain(credential.cookieDomain) ?? 'mimo.mi.com'
   const apiDomain = new URL(MIMO_SERVER).hostname
-  return { [studioDomain]: cookies, [apiDomain]: cookies }
+  // studio 域的真实会话 cookie 整批种回该域——官方 Studio Web 只靠
+  // `credentials:"same-origin"`，积分端点只认这些；凭据里同名的三个
+  // 核心字段以已种的为准，不被 studioCookies 里可能的旧快照覆盖语义外的值。
+  const studioCookies: Record<string, string> = { ...coreCookies }
+  if (credential.studioCookies !== undefined) {
+    for (const [name, value] of Object.entries(credential.studioCookies)) {
+      if (typeof name !== 'string' || name.length === 0) continue
+      if (typeof value !== 'string' || value.length === 0 || value === 'EXPIRED') continue
+      studioCookies[name] = value
+    }
+  }
+  return { [studioDomain]: studioCookies, [apiDomain]: coreCookies }
 }
 
 /** 归一 cookie 域：去前导点、转小写；空值返回 undefined。 */
@@ -111,12 +141,22 @@ export function parseMimoCredential(value: string): MimoCredential | undefined {
     if (typeof parsed !== 'object' || parsed === null) return undefined
     if (typeof parsed.passToken !== 'string' || parsed.passToken.length === 0 || parsed.passToken === 'EXPIRED') return undefined
     const cookieDomain = normalizeCookieDomain(parsed.cookieDomain)
+    const studioCookies = parsed.studioCookies !== null
+      && parsed.studioCookies !== undefined
+      && typeof parsed.studioCookies === 'object'
+      && !Array.isArray(parsed.studioCookies)
+      ? Object.fromEntries(
+        Object.entries(parsed.studioCookies as Record<string, unknown>)
+          .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0 && entry[1] !== 'EXPIRED'),
+      )
+      : undefined
     return {
       passToken: parsed.passToken,
       ...typeof parsed.cUserId === 'string' ? { cUserId: parsed.cUserId } : {},
       ...typeof parsed.userId === 'string' ? { userId: parsed.userId } : {},
       ...typeof parsed.savedAtMs === 'number' ? { savedAtMs: parsed.savedAtMs } : {},
       ...cookieDomain !== undefined ? { cookieDomain } : {},
+      ...studioCookies !== undefined && Object.keys(studioCookies).length > 0 ? { studioCookies } : {},
     }
   } catch {
     return undefined
