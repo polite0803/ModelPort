@@ -354,12 +354,19 @@ interface NuwaxFinalResult {
 function buildNuwaxMessageText(options: GenerateOptions): string {
   const lines: string[] = []
   if (typeof options.system === 'string' && options.system.length > 0) {
-    lines.push(`system: ${options.system}`)
+    lines.push(`[system]\n${options.system}\n[/system]`)
   }
   for (const message of options.messages) {
-    lines.push(`${message.role}: ${contentToText(message.content)}`)
+    const text = contentToText(message.content).trim()
+    if (text.length === 0) continue
+    // 用带闭合的显式分段而不是裸 `role: content`：云端 agent 会把后者当作
+    // 待续写的对话脚本，顺着 user: 一路复读（DSH 连接 Nuwax 的现网事故：
+    // 连续输出 user: user: user: 并把 system-reminder / 历史命令当正文吐回）。
+    // 闭合标签把每一段框成「已结束的历史」，而不是待续写的 prompt。
+    const role = message.role === 'tool' ? 'tool' : message.role
+    lines.push(`[${role}]\n${text}\n[/${role}]`)
   }
-  return lines.join('\n')
+  return lines.join('\n\n')
 }
 
 export function registerNuwaxLlm(ctx: Context, options: NuwaxAdapterOptions): NuwaxAdapter {

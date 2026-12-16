@@ -44,8 +44,13 @@ import { registerAdapterIdempotent } from './llm-register-compat.js'
 import { reportLedgerAccount } from './token-ledger.js'
 import {
   GEMINI,
+  GEMINI_CATALOG_TTL_MS,
   GEMINI_DEFAULT_PROJECT,
+  GEMINI_EFFORT_IDS,
   GEMINI_ENDPOINTS,
+  // ⚠️ 漏 import 时 esbuild 不报错（bundle 不做类型检查），运行时才 ReferenceError，
+  // 目录永远落兜底表（2026-12-16 线上 `GEMINI_FETCH_MODELS_PATH is not defined`）。
+  GEMINI_FETCH_MODELS_PATH,
   GEMINI_IDLE_TIMEOUT_MS,
   GEMINI_MAX_IMAGE_BYTES_INLINE,
   GEMINI_MAX_REQUEST_BODY_BYTES,
@@ -67,6 +72,7 @@ import {
 } from './gemini.js'
 import {
   collapseGeminiTiers,
+  deduplicateGeminiCatalog,
   geminiCatalogFamilies,
   geminiCatalogTieredFamilies,
   parseGeminiAvailableModels,
@@ -280,8 +286,14 @@ export class GeminiAdapter extends LlmAdapter {
   private catalog?: { at: number; entries: readonly GeminiModelEntry[] }
   /** 共用的在途刷新：并发目录请求只打一次上游。 */
   private catalogRefresh?: Promise<void>
-  /** 最近一次拉取失败的可读原因（成功后清空；只用于诊断与日志）。 */
-  private catalogFailure?: string
+  /**
+   * 最近一次拉取失败的可读原因（成功后清空；只用于诊断与日志）。
+   *
+   * ⚠️ 字段绝不可与 `catalogFailure()` 方法同名：ES class fields 语义下实例字段
+   * （即使无初始化）会遮蔽原型方法，`adapter.catalogFailure` 变成 undefined，
+   * 调用方直接抛 `catalogSource?.catalogFailure is not a function`（2026-12-16 线上报错）。
+   */
+  private catalogFailureNote?: string
   /** 失败日志节流：面板每次打开都会重试，同一条原因不该刷屏。 */
   private catalogFailureLoggedAt = 0
 
@@ -347,12 +359,12 @@ export class GeminiAdapter extends LlmAdapter {
    * 或模型请求体（网关不向模型对话注入自造文本）。
    */
   catalogFailure(): string | undefined {
-    return this.catalogFailure
+    return this.catalogFailureNote
   }
 
   /** 记下失败原因；日志按分钟节流（目录在失败时会随每次页面打开重试）。 */
   private recordCatalogFailure(reason: string): void {
-    this.catalogFailure = reason
+    this.catalogFailureNote = reason
     const now = Date.now()
     if (now - this.catalogFailureLoggedAt < 60_000) return
     this.catalogFailureLoggedAt = now
@@ -424,15 +436,20 @@ export class GeminiAdapter extends LlmAdapter {
               lastReason = `${endpoint} 返回空响应`
               continue
             }
-            const entries = collapseGeminiTiers(
-              parseGeminiAvailableModels(JSON.parse(text) as unknown),
-              GEMINI_EFFORT_IDS,
-              {
-                // 上游不报模态，所以图片能力沿用静态表的值；目录里新增的族一律 false
-                // —— **不把未知当支持**，误报图片能力会让上游直接拒图。
-                supportsImage: (family) =>
-                  geminiFallbackEntries().some((entry) => entry.id === family && entry.supportsImage),
-              },
+            // 上游准入表对不同 id 会重复用同一个 displayName（实测「Gemini 3.5
+            // Flash Lite」出现 4 次），折叠档位后面板就是 4 行同名卡片。按展示名
+            // 去重、保留信息最全的一条；被合并的 id 进 aliases，仍可路由。
+            const entries = deduplicateGeminiCatalog(
+              collapseGeminiTiers(
+                parseGeminiAvailableModels(JSON.parse(text) as unknown),
+                GEMINI_EFFORT_IDS,
+                {
+                  // 上游不报模态，所以图片能力沿用静态表的值；目录里新增的族一律 false
+                  // —— **不把未知当支持**，误报图片能力会让上游直接拒图。
+                  supportsImage: (family) =>
+                    geminiFallbackEntries().some((entry) => entry.id === family && entry.supportsImage),
+                },
+              ),
             )
             // 空目录不覆盖已有缓存（见 loadModels 的注释）。
             if (entries.length === 0) {
@@ -440,7 +457,7 @@ export class GeminiAdapter extends LlmAdapter {
               continue
             }
             this.catalog = { at: Date.now(), entries }
-            this.catalogFailure = undefined
+            this.catalogFailureNote = undefined
             return
           } catch (error) {
             // 换下一个端点再试一次；三个都失败就保留旧目录。

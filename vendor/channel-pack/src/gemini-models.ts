@@ -68,6 +68,8 @@ export interface GeminiCatalogEntry {
   supportsImage: boolean
   effortOptions?: readonly string[]
   defaultEffort?: string
+  /** 同展示名的其它真实 id（仅展示去重；这些 id 仍可路由、仍保留各自的元数据）。 */
+  aliases?: readonly string[]
 }
 
 /** 内部/预览条目的形状（这两类第三方实现也滤）。 */
@@ -104,6 +106,55 @@ export function parseGeminiAvailableModels(payload: unknown): GeminiRemoteModel[
       displayName: displayName === '' ? id : displayName,
       ...(contextWindow === undefined ? {} : { contextWindow }),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+    })
+  }
+  return out
+}
+
+/**
+ * 同名条目去重：上游对不同 id 常给同一个 `displayName`（2026-12-16 反重力准入表
+ * 里「Gemini 3.5 Flash Lite」出现四次），折叠档位后面板就出现四行一模一样的卡片，
+ * 用户无法分辨该选哪一个。
+ *
+ * 判据按**展示名**归并（面板就是按这个区分的），保留信息最全的一条作为可见项：
+ * 上下文窗口大 > 输出上限大 > 档位多 > id 字典序小（稳定、不随上游返回顺序抖动）。
+ * 其余 id 写进 `aliases`：它们是真实可路由的 id，仍留在目录准入里，`resolveModel`
+ * 也照常能查到元数据 —— 只从展示层消失，绝不从路由层删除。
+ *
+ * ⚠️ 传进来的条目必须来自 {@link collapseGeminiTiers}（按族归并之后）；否则同名
+ * 的「Gemini 4 Hydrogen (High)」与「…(XHigh)」不会被误并，但带档位后缀的族名会
+ * 因为 displayName 不同而各自保留，不会误伤。
+ */
+export function deduplicateGeminiCatalog(entries: readonly GeminiCatalogEntry[]): GeminiCatalogEntry[] {
+  const groups = new Map<string, GeminiCatalogEntry[]>()
+  for (const entry of entries) {
+    const key = entry.name.trim().toLowerCase()
+    const hit = groups.get(key)
+    if (hit === undefined) groups.set(key, [entry])
+    else hit.push(entry)
+  }
+
+  const richness = (entry: GeminiCatalogEntry): readonly [number, number, number] => [
+    entry.contextWindow,
+    entry.maxTokens,
+    entry.effortOptions?.length ?? 0,
+  ]
+  const out: GeminiCatalogEntry[] = []
+  for (const group of groups.values()) {
+    let best = group[0]!
+    for (const entry of group.slice(1)) {
+      const a = richness(entry)
+      const b = richness(best)
+      const better = a[0] > b[0]
+        || (a[0] === b[0] && (a[1] > b[1]
+          || (a[1] === b[1] && (a[2] > b[2]
+            || (a[2] === b[2] && entry.id < best.id)))))
+      if (better) best = entry
+    }
+    const aliases = group.filter((entry) => entry.id !== best.id).map((entry) => entry.id).sort()
+    out.push({
+      ...best,
+      ...(aliases.length === 0 ? {} : { aliases }),
     })
   }
   return out

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   parseGeminiAvailableModels,
   collapseGeminiTiers,
+  deduplicateGeminiCatalog,
   geminiModelFamily,
   geminiCatalogFamilies,
   geminiCatalogTieredFamilies,
@@ -168,4 +169,46 @@ test('静态兜底表的族按档位族处理（拉不到远端目录时行为�
     },
   ])
   assert.deepEqual([...tiered], ['gemini-3.8-flash'])
+})
+
+test('同名展示名去重：只留信息最全的一条，其余真实 id 进 aliases 不丢路由', () => {
+  const entries = deduplicateGeminiCatalog(
+    collapseGeminiTiers(
+      parseGeminiAvailableModels({
+        models: {
+          // 上游实测：四个不同的 id 共用同一个 displayName
+          'gemini-3.5-flash-lite-a': { displayName: 'Gemini 3.5 Flash Lite', maxTokens: 1_000_000, maxOutputTokens: 32_768 },
+          'gemini-3.5-flash-lite-b': { displayName: 'Gemini 3.5 Flash Lite', maxTokens: 1_000_000, maxOutputTokens: 65_536 },
+          'gemini-3.5-flash-lite-c': { displayName: 'Gemini 3.5 Flash Lite', maxTokens: 524_288, maxOutputTokens: 131_072 },
+          'gemini-3.5-flash-lite-d': { displayName: 'Gemini 3.5 Flash Lite', maxTokens: 1_000_000, maxOutputTokens: 65_536 },
+          // 不同展示名不受影响
+          'gemini-4-hydrogen': { displayName: 'Gemini 4 Hydrogen (XHigh)', maxTokens: 1_000_000 },
+        },
+      }),
+      TIERS,
+    ),
+  )
+  const lite = entries.filter((entry) => entry.name === 'Gemini 3.5 Flash Lite')
+  assert.equal(lite.length, 1, '四个同名 id 必须在面板上合并成一条')
+  assert.equal(lite[0]?.id, 'gemini-3.5-flash-lite-b', '窗口相同则取输出上限最大的那个')
+  assert.deepEqual(lite[0]?.aliases, [
+    'gemini-3.5-flash-lite-a',
+    'gemini-3.5-flash-lite-c',
+    'gemini-3.5-flash-lite-d',
+  ], '被合并的真实 id 必须保留，仍可路由')
+  assert.equal(entries.length, 2, '不同展示名的条目不受影响')
+  assert.equal(entries[1]?.name, 'Gemini 4 Hydrogen (XHigh)')
+})
+
+test('同名去重按大小写/空白归一，且不修改传入的目录', () => {
+  const source = [
+    { id: 'a', name: ' Gemini 4 Carbon ', contextWindow: 100, maxTokens: 10, supportsImage: false },
+    { id: 'b', name: 'gemini 4 carbon', contextWindow: 200, maxTokens: 5, supportsImage: false },
+  ]
+  const snapshot = structuredClone(source)
+  const out = deduplicateGeminiCatalog(source)
+  assert.equal(out.length, 1)
+  assert.equal(out[0]?.id, 'b', '窗口最大的那条胜出')
+  assert.deepEqual(out[0]?.aliases, ['a'])
+  assert.deepEqual(source, snapshot, '去重必须返回新对象，不能就地修改')
 })

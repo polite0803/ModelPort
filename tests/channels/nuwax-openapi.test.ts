@@ -476,3 +476,36 @@ test('fetchNuwaxCreditSummary：HTTP 200 + code 4010 → null，不伪造余额'
   )
   assert.equal(summary, null)
 })
+
+test('stream：多轮历史用闭合分段序列化，不让云端 agent 续写 user: 对话脚本', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  let sentMessage = ''
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
+    if (/\/api\/v1\/chat\/\d+$/.test(u)) {
+      sentMessage = String((JSON.parse(String(init?.body)) as { message?: string }).message ?? '')
+      return sseResponse([
+        { eventType: 'MESSAGE', data: { text: '好' } },
+        { eventType: 'FINAL_RESULT', data: { success: true, promptTokens: 10, completionTokens: 1, totalTokens: 11 } },
+      ])
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith(resolved, fetchImpl)
+  await collect(adapter.stream({
+    model: 'deepseek-flash',
+    system: '你是助手',
+    messages: [
+      { role: 'user', content: '第一轮' },
+      { role: 'assistant', content: '回答' },
+      { role: 'user', content: '第二轮' },
+    ],
+  }))
+  // 裸 `user: 第一轮` 这种续写脚本形状是现网复读的根因，必须消失。
+  assert.doesNotMatch(sentMessage, /(?:^|\n)user: /)
+  assert.match(sentMessage, /\[system\]\n你是助手\n\[\/system\]/)
+  assert.match(sentMessage, /\[user\]\n第一轮\n\[\/user\]/)
+  assert.match(sentMessage, /\[assistant\]\n回答\n\[\/assistant\]/)
+  assert.match(sentMessage, /\[user\]\n第二轮\n\[\/user\]/)
+})

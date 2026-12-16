@@ -59,9 +59,14 @@ test('宿主手动刷新给 model.list 传 force，并把 note 一路带到界�
 
 test('非上游目录的原因来自真实失败记录，成功刷新后必须清空', () => {
   const source = read('vendor/channel-pack/src/gemini-adapter.ts')
-  assert.match(source, /catalogFailure\(\): string \| undefined \{\n    return this\.catalogFailure\n  \}/)
-  assert.match(source, /this\.catalog = \{ at: Date\.now\(\), entries \}\n\s+this\.catalogFailure = undefined/)
+  assert.match(source, /catalogFailure\(\): string \| undefined \{\n    return this\.catalogFailureNote\n  \}/)
+  assert.match(source, /this\.catalog = \{ at: Date\.now\(\), entries \}\n\s+this\.catalogFailureNote = undefined/)
   assert.match(source, /recordCatalogFailure\(/)
+  // 回归（2026-12-16 线上 `catalogSource?.catalogFailure is not a function`）：
+  // 私有字段与公开方法同名时，ES class fields 的实例字段会遮蔽原型方法，
+  // 实例上读到的是 undefined —— 旧构建直接抛 TypeError，新构建也会静默丢原因。
+  assert.doesNotMatch(source, /private catalogFailure\?: string/, '失败原因字段不得与 catalogFailure() 方法同名')
+  assert.match(source, /private catalogFailureNote\?: string/)
 })
 
 test('两个语言包都带来源提醒的完整文案', () => {
