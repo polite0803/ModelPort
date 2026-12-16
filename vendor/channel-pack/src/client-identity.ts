@@ -25,7 +25,7 @@
  * - Qoder 国际：`https://static.qoder.com/...`（网络不通时自动跳过）。
  *
  * ⚠️ 这里只覆盖「更新接口能给出**可以直接发**的版本号」的渠道。Trae 的
- * `api.trae.cn/icube/.../latest` 已确认可取 appVersion（2026-12-10 实测 3.4.30），
+ * `api.trae.cn/icube/.../latest` 已确认可取 appVersion（2026-12-16 实测 3.4.36），
  * 但它**不返回构建日期**，而 trae 的准入闸门是 `X-Ide-Version-Code`（构建日期）——
  * 只刷前半截会发出一对不存在的版本组合，所以 Trae 仍走本机安装 + 兜底常量，
  * 发版后手动核对产品包内的 `product.json`。ZCode/Raccoon 的接口尚未确认。
@@ -84,18 +84,18 @@ export const BUDDY_CLI_FALLBACK_VERSION = '2.181.0'
 export const QODER_FALLBACK_VERSION = '0.5.3'
 
 /**
- * Trae 的兜底值，取自 **官方最新稳定版 3.4.30** 安装包的 `resources/app/product.json`
- * （2026-12-10 从 `https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest`
- * 查得 3.4.30，构建号 `2.3.113839`；Linux deb 内 `product.json` 的
- * `appVersion`=3.4.30、`version`（VS Code 基线）=1.107.1）。
+ * Trae 的兜底值，取自 **官方最新稳定版 3.4.36** 安装包的 `resources/app/product.json`
+ * （2026-12-16 从 `https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest`
+ * 查得 3.4.36，构建号 `2.3.118016`；Linux deb 内 `product.json` 的
+ * `appVersion`=3.4.36、`version`（VS Code 基线）=1.107.1）。
  */
-export const TRAE_FALLBACK_APP_VERSION = '3.4.30'
+export const TRAE_FALLBACK_APP_VERSION = '3.4.36'
 export const TRAE_FALLBACK_IDE_VERSION = '1.107.1'
 /**
  * 版本码兜底值 = 官方客户端的**构建日期**（同一份 `product.json.date` =
- * `2026-12-06T06:04:03.582Z`）。
+ * `2026-12-14T07:52:46.419Z`）。
  *
- * ⚠️ **不要用 `product.json.traeVersionCode`**（官方 3.4.30 里仍是 20250325）：
+ * ⚠️ **不要用 `product.json.traeVersionCode`**（官方 3.4.36 里仍是 20250325）：
  * 它是早已过期的常量，不是构建日期。上游按 `X-Ide-Version-Code` 卡客户端下限 ——
  * 2026-11-09 实测 `20260810` 可用、`20260805` 被拒；低于下限时**所有模型**
  * （含 glm-5.3-flash、doubao-seed-code）一律回 `4001 param is invalid`，与具体模型无关。
@@ -104,7 +104,7 @@ export const TRAE_FALLBACK_IDE_VERSION = '1.107.1'
  * 每次官方发版后手动核对（版本码是单调下限，落后一版不影响准入，但不能落后到
  * 上游抬高下限之后）。
  */
-export const TRAE_FALLBACK_VERSION_CODE = '20261206'
+export const TRAE_FALLBACK_VERSION_CODE = '20261214'
 
 const VERSION_PATTERN = /^\d+(?:\.\d+){1,3}$/
 /** 日期式版本码（`20250325` / `20260811`），不是语义版本。 */
@@ -178,7 +178,7 @@ export function normalizeVersionCode(value: unknown): string | undefined {
 }
 
 /**
- * `product.json` 的 `build_time` / `date`（`2026-12-06T06:04:03.582Z`）→ `20261206`。
+ * `product.json` 的 `build_time` / `date`（`2026-12-14T07:52:46.419Z`）→ `20261214`。
  *
  * 官方工作台把 `build_time`（= `productService.date`）放进 common params 交给
  * native 层，`X-Ide-Version-Code` 就是这种「构建日期」形态（trae-mate 抓到的
@@ -376,7 +376,7 @@ export interface TraeClientIdentity {
  * Trae 现役客户端的身份字段。
  *
  * 官方工作台在 `productService.appVersion` 里读 `product.json` 的 `appVersion`
- * （官方 3.4.30），`X-Ide-Version` 与 `X-Ide-Version-Code` 由 native 从
+ * （官方 3.4.36），`X-Ide-Version` 与 `X-Ide-Version-Code` 由 native 从
  * common params 填入；`X-Device-Type` / `X-OS-Version` / `X-Device-Brand`
  * 分别来自运行时的 `os_name` / `os_version` / `device_model`（见
  * `workbench.desktop.main.js` 的 `icube.event.getCommonParams` 映射）。

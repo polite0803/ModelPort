@@ -180,7 +180,7 @@ test('Trae 兜底版本码不低于上游实测下限，构建日期解析可证
 test('Trae 产品元数据与身份兜底同源：改版本必须两处一起改', () => {
   // 请求头实际取 `traeClientIdentity()`；`TRAE.ideVersion` / `userAgent` 只是产品
   // 元数据。两处各写一份版本就是两个「现役版本」，改版时必漏一边 —— 2026-12-10
-  // 官方最新稳定版 3.4.30（构建号 2.3.113839，product.json date 2026-12-06）。
+  // 官方最新稳定版 3.4.36（构建号 2.3.118016，product.json date 2026-12-14）。
   assert.equal(TRAE.ideVersion, TRAE_FALLBACK_APP_VERSION)
   assert.equal(TRAE.userAgent, `Trae/${TRAE_FALLBACK_APP_VERSION}`)
 })

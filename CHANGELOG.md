@@ -8,6 +8,16 @@
 
 ## [Unreleased]
 
+### Fixed（修复）
+
+- **Trae 渠道身份兜底值对齐官方 3.4.36（构建号 2.3.118016）**：官方 CN 稳定版 2026-12-14
+  发 3.4.36，此前兜底停留在 3.4.30 / 版本码 20261206（2026-12-10 核对值）。`client-identity`
+  的 `TRAE_FALLBACK_APP_VERSION` 3.4.30 → 3.4.36、`TRAE_FALLBACK_VERSION_CODE` 20261206 →
+  20261214（取自新版 `product.json.date` = `2026-12-14T07:52:46.419Z`），`trae-product` 的
+  `ideVersion` / `userAgent`（`Trae/3.4.30`）同步更新。VS Code 基线 `version` 官方仍为
+  1.107.1，不变；`pluginVersion`（登录门户插件号 2.3.62834）是独立字段，不动。在线解析
+  （官方 latest 端点，6h TTL）行为不变。
+
 ## [1.10.0] - 2026-12-16
 
 版本边界：tag `v1.10.0`（相对 `v1.8.44`）。此前 1.8.45 – 1.9.9 共 15 个版本只升了版本号、
