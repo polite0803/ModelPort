@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -63,4 +63,23 @@ test('豆包 cookie 必须含 sessionid，动态头只从 cookie 派生', async 
   const query = mod.buildDoubaoQuery('sessionid=abc; msToken=xyz')
   assert.match(query, /web_id=/)
   assert.match(query, /device_platform=web/)
+})
+
+test('豆包额度：顶层可用额度优先于空窗口，不把空数据说成没会员', async (t) => {
+  const mod = await loadDoubao(t)
+  const quota = mod.parseDoubaoQuota({
+    code: 0,
+    data: {
+      quota_remaining_amount: '1234.5',
+      member_info: { hasActiveSubscription: true },
+      window_limit_section: { window_limit_groups: [] },
+    },
+  })
+  assert.equal(quota.remainingAmount, 1234.5)
+  assert.deepEqual(quota.windows, [])
+
+  const RPC = readFileSync(join(ROOT, 'vendor/channel-pack/src/channel-pack-rpc.ts'), 'utf8')
+  assert.match(RPC, /quota\.remainingAmount \?\? window\?\.left/)
+  assert.doesNotMatch(RPC, /豆包余额响应没有可用会员窗口/)
+  assert.match(RPC, /豆包额度响应未提供可用额度/)
 })

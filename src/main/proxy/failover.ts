@@ -751,6 +751,9 @@ export function autoExhaustedResponse(
 ): AutoExhaustedResponse | null {
   if (attempts <= 1) return null
   if (status === 400 || status === 422) return null
+  // 若上游明确返回 code: "503"（如 qwenwork 的 Model catalog unavailable），
+  // 视同客户端不可控的上游事实，不计入候选耗尽收口，如实透传。
+  if (lastError !== undefined && /"code"\s*:\s*"503"/.test(lastError)) return null
   const candidateSide = status === 404
     || isRecoverableChannelFailure(lastError)
     || status === 401

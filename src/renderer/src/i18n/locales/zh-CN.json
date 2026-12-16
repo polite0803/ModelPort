@@ -2240,7 +2240,11 @@
       "mimoQrCancelled": "已取消登录",
       "mimoQrTimeout": "登录超时，请重新发起网页登录",
       "mimoQrFailed": "登录失败，请重新发起网页登录",
-      "mimoAdded": "MiMo 账号已添加"
+      "mimoAdded": "MiMo 账号已添加",
+      "mimoReauthorize": "重新授权 studio 会话",
+      "mimoReauthorizeTitle": "重新授权 MiMo studio 会话",
+      "mimoReauthorizeHint": "打开小米官方登录页完成短信登录；成功后只把新会话补回当前账号，不会删除账号或改动其它设置。",
+      "mimoReauthorized": "MiMo studio 会话已更新"
     },
     "proxy": {
       "button": "出口代理",

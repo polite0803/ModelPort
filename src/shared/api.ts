@@ -165,6 +165,8 @@ export interface ApiWire {
     cancel(jobId: string): Promise<ChannelRpcResult>
     finish(jobId: string, nickname?: string): Promise<ChannelRpcResult>
     onProgress(callback: (payload: DoubaoLoginProgress) => void): () => void
+    /** 老壳没有这项能力时用可选方法探测：只回传 jobId 与目标账号，不碰凭据。 */
+    reauthorize?(jobId: string, accountId: string): Promise<ChannelRpcResult>
   }
 }
 
@@ -1176,6 +1178,22 @@ const channelsAPI = {
     const login = wire.shellLogin
     if (login !== undefined) return login.finish(jobId, nickname)
     return wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_FINISH, jobId, nickname)
+  },
+  mimoBrowserLoginReauthorize: (
+    jobId: string,
+    accountId: string,
+  ): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) {
+      if (login.reauthorize === undefined) {
+        return Promise.resolve({
+          ok: false,
+          error: { code: 'shell-unavailable', message: '当前控制台版本不支持原账号重新授权，请升级控制台' },
+        })
+      }
+      return login.reauthorize(jobId, accountId)
+    }
+    return wire.invoke(IpcChannels.MIMO_BROWSER_LOGIN_REAUTHORIZE, jobId, accountId)
   },
   onMimoLoginProgress: (
     callback: (payload: MimoLoginProgress) => void,

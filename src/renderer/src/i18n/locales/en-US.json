@@ -2240,7 +2240,11 @@
       "mimoQrCancelled": "Sign-in cancelled",
       "mimoQrTimeout": "Sign-in timed out. Start web sign-in again",
       "mimoQrFailed": "Sign-in failed. Start web sign-in again",
-      "mimoAdded": "MiMo account added"
+      "mimoAdded": "MiMo account added",
+      "mimoReauthorize": "Reauthorize studio session",
+      "mimoReauthorizeTitle": "Reauthorize MiMo studio session",
+      "mimoReauthorizeHint": "Open Xiaomi’s official sign-in page and finish SMS verification. The new session replaces the credential on this account only; nothing else is deleted or changed.",
+      "mimoReauthorized": "MiMo studio session updated"
     },
     "proxy": {
       "button": "Egress proxy",

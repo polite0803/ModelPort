@@ -34,6 +34,8 @@ const bridge: ShellBridge = {
       ipcRenderer.invoke('shell:browser-login-cancel', jobId, origin),
     finish: (jobId, origin, nickname): Promise<ChannelRpcResult> =>
       ipcRenderer.invoke('shell:browser-login-finish', jobId, origin, nickname),
+    reauthorize: (jobId, accountId, origin): Promise<ChannelRpcResult> =>
+      ipcRenderer.invoke('shell:browser-login-reauthorize', jobId, accountId, origin),
     onProgress: (callback) => {
       const handler = (_event: unknown, payload: any): void => callback(payload)
       ipcRenderer.on('shell:browser-login-progress', handler)

@@ -596,8 +596,13 @@ export function bindElectronHost(): void {
       openBrowserLogin,
       saveBrowserLoginCredential: async (channel, payload) => {
         const { accountChannelManager } = await import('../providers/accountChannels/manager')
+        const target = payload as { reauthorizeAccountId?: unknown }
         return await accountChannelManager.rpc(
-          channel === 'doubao' ? 'doubao.addAccount' : 'mimo.addAccount',
+          channel === 'doubao'
+            ? 'doubao.addAccount'
+            : typeof target?.reauthorizeAccountId === 'string' && target.reauthorizeAccountId.length > 0
+              ? 'mimo.reauthorize'
+              : 'mimo.addAccount',
           payload,
         )
       },

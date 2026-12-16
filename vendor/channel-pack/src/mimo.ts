@@ -53,7 +53,7 @@ export interface MimoCredential {
    * `passToken/cUserId/userId` 时，studio 域的真实会话 cookie 被丢弃 →
    * 积分端点永远 401 → 面板只剩「账号会话没读到积分数量」
    * （2026-12-16 官方 bundle 实证后修复）。旧凭据没有它 → 积分读不到，
-   * 需删除账号重新登录一次；桌面 API 链路（chat/usage）不受影响。
+   * 应在**原账号上重新授权**补回；桌面 API 链路（chat/usage）不受影响。
    */
   studioCookies?: Record<string, string>
 }

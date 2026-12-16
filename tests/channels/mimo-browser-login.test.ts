@@ -115,3 +115,25 @@ test('渲染层自动发起 MiMo 网页登录并切到短信分支，文案不�
     assert.doesNotMatch(credential.mimoQrLoginHint, /抖音|Douyin/i, '小米登录文案不得提抖音')
   }
 })
+
+test('旧 MiMo 账号可在原账号上重新授权，凭据不新建也不删号', () => {
+  assert.match(RPC, /case 'mimo\.reauthorize':/)
+  assert.match(RPC, /pool\.findAccount\(req\.accountId\)/)
+  assert.match(RPC, /credentials\.set\(credentialRef\(entry\.credentialRef\), merged\)/)
+  assert.doesNotMatch(RPC, /mimo\.reauthorize[\s\S]{0,1200}pool\.removeAccount/)
+  assert.match(CHANNELS, /MIMO_BROWSER_LOGIN_REAUTHORIZE/)
+  assert.match(HANDLERS, /IpcChannels\.MIMO_BROWSER_LOGIN_REAUTHORIZE[\s\S]{0,1400}reauthorizeAccountId/)
+  assert.match(API, /mimoBrowserLoginReauthorize[\s\S]{0,700}accountId/)
+  assert.match(SHELL_PRELOAD, /shell:browser-login-reauthorize/)
+  assert.match(SHELL_MAIN, /shell:browser-login-reauthorize/)
+  assert.match(HEADLESS, /bridge\.reauthorize\(jobId, accountId, location\.origin\)/)
+  assert.match(UI, /startMimoReauthorize/)
+  assert.match(UI, /mimo\.reauthorize/)
+  assert.match(UI, /reauthorizeAccountId !== undefined/)
+  for (const [locale, json] of [['zh-CN', ZH], ['en-US', EN]]) {
+    const credential = (JSON.parse(json) as Record<string, any>).channels.credential
+    for (const key of [
+      'mimoReauthorize', 'mimoReauthorizeTitle', 'mimoReauthorizeHint', 'mimoReauthorized',
+    ]) assert.equal(typeof credential[key], 'string', `${locale}.${key}`)
+  }
+})

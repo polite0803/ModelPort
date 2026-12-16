@@ -792,6 +792,8 @@ interface ChannelsAPI {
   mimoBrowserLoginReveal: (jobId: string) => Promise<ChannelRpcResult>
   mimoBrowserLoginCancel: (jobId: string) => Promise<ChannelRpcResult>
   mimoBrowserLoginFinish: (jobId: string, nickname?: string) => Promise<ChannelRpcResult>
+  /** 在原账号上补 studio 会话：只回写该账号凭据，不新建、不删除。 */
+  mimoBrowserLoginReauthorize: (jobId: string, accountId: string) => Promise<ChannelRpcResult>
   onMimoLoginProgress: (callback: (payload: MimoLoginProgress) => void) => () => void
   credits: (id: string) => Promise<ChannelCredits>
   /** 一次问完多家渠道的积分：远程 UI 上是 1 笔管理面请求，不是每家 1 笔。 */

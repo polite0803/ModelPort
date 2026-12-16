@@ -133,6 +133,12 @@ export interface DoubaoQuota {
   planShort: string
   active: boolean
   windows: DoubaoQuotaWindow[]
+  /**
+   * 官方额度面板在 `quota_remaining_amount` 存在时直接显示「可用额度」，
+   * 不再从明细窗口里凑数字（2026-12-16 官方懒加载 chunk 实证）。
+   * 这里原样保留解析出的数值；没有就是 undefined，绝不编 0。
+   */
+  remainingAmount?: number
   exhausted: boolean
   at: number
 }
@@ -627,7 +633,13 @@ export function assertDoubaoOk(payload: unknown, status: number): unknown {
 }
 
 const MODEL_KEY_SHAPE = /^[\w.-]{1,64}$/
-const WINDOW_KINDS: Readonly<Record<number, string>> = { 1: '5h', 2: 'week', 3: 'grant' }
+/** 官方枚举：H5=1 / D7=2 / SubscriptionTotal=3 / M1=4（懒加载 chunk 实证）。 */
+const WINDOW_KINDS: Readonly<Record<number, string>> = {
+  1: 'h5',
+  2: 'd7',
+  3: 'subscription-total',
+  4: 'm1',
+}
 
 /** 目录响应 → 远端模型列表；只收形态合法的 key。 */
 export function parseDoubaoModels(payload: unknown): DoubaoRemoteModel[] {
@@ -745,12 +757,19 @@ export function parseDoubaoQuota(payload: unknown): DoubaoQuota {
   const display = subscription !== null && subscription !== undefined && typeof subscription === 'object'
     ? subscription as Record<string, unknown> : {}
   const memberInfo = record.member_info
+  const rawRemaining = record.quota_remaining_amount
+  const remainingAmount = typeof rawRemaining === 'number' && Number.isFinite(rawRemaining)
+    ? rawRemaining
+    : typeof rawRemaining === 'string' && rawRemaining.trim() !== ''
+      ? parseAmount(rawRemaining)
+      : undefined
   return {
     planName: String(display.product_name ?? ''),
     planShort: String(display.short_name ?? ''),
     active: memberInfo !== null && memberInfo !== undefined && typeof memberInfo === 'object'
       && (memberInfo as Record<string, unknown>).hasActiveSubscription === true,
     windows,
+    ...remainingAmount !== undefined ? { remainingAmount } : {},
     exhausted: windows.length > 0 && windows.every((row) => row.exhausted),
     at: Date.now(),
   }

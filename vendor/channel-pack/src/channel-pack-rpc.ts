@@ -2658,6 +2658,44 @@ function registerChannelPackEndpoints(
         return { ok: true, value: { accountId: id } }
       }
 
+      case 'mimo.reauthorize': {
+        // 在同一个账号上补 studio 会话：旧账号只有桌面 API 的 passToken，
+        // 官方 Studio 只认 mimo.mi.com 域 cookie，且前端没有任何用旧
+        // passToken 换发 studio cookie 的路径（2026-12-16 官方 bundle 实证）。
+        // 所以只能重走官方网页登录，但**不删账号**：账号 id、启用状态、
+        // 排序、统计都不动，只把新凭据合并进原 credentialRef。
+        const req = payload as { accountId?: unknown; credential?: unknown }
+        if (typeof req.accountId !== 'string' || req.accountId.length === 0) {
+          return { ok: false, error: { code: 'bad-request', message: 'accountId 必填' } }
+        }
+        const entry = pool.findAccount(req.accountId)
+        if (entry === undefined || entry.provider !== MIMO.id) {
+          return { ok: false, error: { code: 'bad-request', message: 'MiMo 账号不存在' } }
+        }
+        const raw = req.credential
+        if (typeof raw !== 'string') {
+          return { ok: false, error: { code: 'bad-request', message: '请先完成 MiMo 网页登录' } }
+        }
+        const fresh = parseMimoCredential(raw)
+        if (fresh === undefined || !isMimoCredentialUsable(fresh) || mimoIdentityOf(fresh) === '') {
+          return { ok: false, error: { code: 'bad-request', message: 'MiMo 凭据缺少 passToken，请重新登录' } }
+        }
+        const previous = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+        let merged = JSON.stringify(fresh)
+        if (previous !== undefined && previous !== null) {
+          try {
+            const parsed = JSON.parse(previous.value) as unknown
+            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              merged = JSON.stringify({ ...parsed as Record<string, unknown>, ...fresh })
+            }
+          } catch {
+            // 旧凭据损坏时以新登录结果为准，不再保留不可解析的内容。
+          }
+        }
+        await ctx.credentials.set(credentialRef(entry.credentialRef), merged)
+        return { ok: true, value: { accountId: entry.id } }
+      }
+
       case 'account.refresh': {
         const req = payload as RpcRefreshAccountRequest
         try {
@@ -3959,8 +3997,8 @@ function registerChannelPackEndpoints(
                 nickname: entry.nickname,
                 balance: null,
                 error: resolved === undefined
-                  ? '凭据已失效或无法读取，请在渠道页删除该账号后重新扫码登录'
-                  : '账号登录态已过期，请在渠道页删除该账号后重新扫码登录',
+                  ? '凭据已失效或无法读取，请在该账号上重新走网页登录'
+                  : '账号登录态已过期，请在该账号上重新走网页登录',
               })
               continue
             }
@@ -4007,7 +4045,7 @@ function registerChannelPackEndpoints(
                   : usage !== undefined
                     ? '小米按积分计费，但上游没给出剩余积分数量；请到小米 Token Plan 控制台查看'
                     : credential.studioCookies === undefined
-                      ? '小米按积分计费；该账号是旧登录凭据，缺少 studio 域会话，请在渠道页删除后重新网页登录'
+                      ? '小米按积分计费；该账号缺少 studio 域会话，请在该账号上点「重新授权」走官方网页登录'
                       : '小米按积分计费；账号会话没读到积分数量，请到小米 Token Plan 控制台查看',
                 // 查询失败走 `error`（界面渲染成红色原因），**不是** `status:'unknown'`：
                 // 「读不到」与「额度状态未知」是两件事，后者会让面板显示「待确认」。
@@ -4044,18 +4082,23 @@ function registerChannelPackEndpoints(
             try {
               const quota = await doubao.fetchQuota(credential!)
               const window = quota.windows[0]
+              // 官方面板优先显示顶层「可用额度」；只有它没有时才退回明细窗口。
+              // 读不到就保持 null，别把「没给数字」说成「没开通会员」。
+              const remaining = quota.remainingAmount ?? window?.left
               values.push({
                 accountId: entry.id,
                 nickname: entry.nickname,
-                balance: window === undefined
+                balance: remaining === undefined
                   ? null
                   : {
-                      total: window.left,
+                      total: remaining,
                       packages: [],
                       expiredTotal: 0,
                       unit: 'credit',
                     },
-                ...(window === undefined ? { note: '豆包余额响应没有可用会员窗口（未开通会员或当前周期无可用额度）' } : {}),
+                ...(remaining === undefined
+                  ? { note: '豆包额度响应未提供可用额度（可能未开通会员、当前周期无窗口，或返回为空）' }
+                  : {}),
               })
             } catch (error) {
               values.push({

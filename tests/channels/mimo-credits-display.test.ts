@@ -70,8 +70,10 @@ test('小米：积分数读不到就是 null，绝不编 0，也不当「待确�
   // 旧凭据（无 studioCookies）是「还没重登」，不算查询失败红字。
   assert.match(branch, /error:\s*usage === undefined && percent === undefined[\s\S]*?credential\.studioCookies !== undefined/)
   assert.doesNotMatch(branch, /status:\s*percent === undefined/)
-  // 旧凭据的说明直接点名「重新网页登录」，不再只说去控制台看。
+  // 旧凭据引导在原账号上重新授权，不再要求删号重登。
   assert.match(branch, /缺少 studio 域会话/)
+  assert.match(branch, /该账号上点「重新授权」/)
+  assert.doesNotMatch(branch, /删除后重新网页登录/)
 })
 
 test('小米：积分端点解析 creditUsed/creditTotal/creditRemaining', () => {

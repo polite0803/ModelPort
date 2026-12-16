@@ -181,6 +181,7 @@ export const IpcChannels = {
   MIMO_BROWSER_LOGIN_REVEAL: 'mimo:browserLoginReveal',
   MIMO_BROWSER_LOGIN_CANCEL: 'mimo:browserLoginCancel',
   MIMO_BROWSER_LOGIN_FINISH: 'mimo:browserLoginFinish',
+  MIMO_BROWSER_LOGIN_REAUTHORIZE: 'mimo:browserLoginReauthorize',
   MIMO_LOGIN_PROGRESS: 'mimo:loginProgress',
 
   ACCOUNTS_GET_ALL: 'accounts:getAll',

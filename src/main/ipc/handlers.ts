@@ -1982,6 +1982,34 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     return accountChannelManager.rpc('mimo.addAccount', payload)
   })
 
+  registerMainHandler(IpcChannels.MIMO_BROWSER_LOGIN_REAUTHORIZE, async (_, jobId: string, accountId: string) => {
+    if (typeof accountId !== 'string' || accountId.length === 0) {
+      return { ok: false, error: { code: 'bad-request', message: 'accountId 必填' } }
+    }
+    let login
+    try {
+      login = await finishMimoBrowserLogin(jobId)
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: error instanceof Error && error.message.includes('取消') ? 'cancelled' : 'login_failed',
+          message: error instanceof Error ? error.message : 'MiMo 登录失败',
+        },
+      }
+    }
+    const payload = {
+      credential: JSON.stringify(login.credential),
+      reauthorizeAccountId: accountId,
+    }
+    const desktop = isHostBound() ? getHost().desktop : undefined
+    if (desktop?.saveBrowserLoginCredential !== undefined) {
+      return await desktop.saveBrowserLoginCredential('mimo', payload)
+    }
+    // 重新授权保留原账号：只改该账号引用的凭据，不新建、不删除。
+    return accountChannelManager.rpc('mimo.reauthorize', payload)
+  })
+
   registerMainHandler(IpcChannels.CHANNELS_CREDITS, async (_, id: string) => {
     try {
       return await accountChannelManager.credits(id)

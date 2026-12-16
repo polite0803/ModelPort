@@ -235,6 +235,8 @@ export interface ShellBridge {
     reveal(jobId: string, origin: string): Promise<ChannelRpcResult>
     cancel(jobId: string, origin: string): Promise<ChannelRpcResult>
     finish(jobId: string, origin: string, nickname?: string): Promise<ChannelRpcResult>
+    /** 在原账号上补 MiMo studio 会话；老壳没有这项能力，页面会如实提示。 */
+    reauthorize?(jobId: string, accountId: string, origin: string): Promise<ChannelRpcResult>
     onProgress(callback: (payload: { jobId: string; phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'; qrDataUrl?: string; message?: string }) => void): () => void
   }
 

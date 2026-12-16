@@ -444,6 +444,16 @@ const wire: ApiWire = {
       if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
       return await bridge.finish(jobId, location.origin, nickname)
     },
+    reauthorize: async (jobId, accountId) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null || bridge.reauthorize === undefined) {
+        return {
+          ok: false,
+          error: { code: 'shell-unavailable', message: '当前控制台版本不支持原账号重新授权，请升级控制台' },
+        }
+      }
+      return await bridge.reauthorize(jobId, accountId, location.origin)
+    },
     onProgress: (callback) => {
       const bridge = browserLoginBridge()
       return bridge === null ? () => undefined : bridge.onProgress(callback)

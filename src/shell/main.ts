@@ -571,7 +571,14 @@ async function saveBrowserLoginCredential(
       normalized,
       found.secret,
       'channels:rpc',
-      [channel === 'doubao' ? 'doubao.addAccount' : 'mimo.addAccount', payload],
+      [
+        channel === 'doubao'
+          ? 'doubao.addAccount'
+          : typeof (payload as { reauthorizeAccountId?: unknown })?.reauthorizeAccountId === 'string'
+            ? 'mimo.reauthorize'
+            : 'mimo.addAccount',
+        payload,
+      ],
     )
   } catch (error) {
     return {
@@ -2195,6 +2202,7 @@ async function browserLoginFinish(
   jobId: string,
   origin: string,
   nickname?: string,
+  reauthorizeAccountId?: string,
 ): Promise<ChannelRpcResult> {
   try {
     const payload = channel === 'doubao'
@@ -2251,6 +2259,33 @@ ipcMain.handle('shell:browser-login-finish', async (event, jobId: string, origin
   const channel = activeLoginChannel(jobId)
   if (channel === undefined) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
   return await browserLoginFinish(channel, jobId, origin, nickname)
+})
+
+// 老壳升级兼容：finish 的签名保持不变，重新授权另开一条具名能力。
+ipcMain.handle('shell:browser-login-reauthorize', async (event, jobId: string, accountId: string, origin: string) => {
+  assertLoginSender(event, origin)
+  const channel = activeLoginChannel(jobId)
+  if (channel === undefined) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
+  if (channel !== 'mimo' || typeof accountId !== 'string' || accountId.length === 0) {
+    return { ok: false, error: { code: 'bad-request', message: '只有 MiMo 账号支持原账号重新授权' } }
+  }
+  try {
+    const payload = {
+      credential: JSON.stringify((await finishMimoBrowserLogin(jobId)).credential),
+      reauthorizeAccountId: accountId,
+    }
+    return await shellBrowserLoginDesktop(origin).saveBrowserLoginCredential('mimo', payload) as ChannelRpcResult
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: 'login_failed',
+        message: error instanceof Error ? error.message : '登录已完成或已取消',
+      },
+    }
+  } finally {
+    browserLoginSessions.delete(jobId)
+  }
 })
 
 ipcMain.handle('shell:version', async () => app.getVersion())

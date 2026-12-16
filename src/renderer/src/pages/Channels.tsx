@@ -180,6 +180,8 @@ interface CredentialAddState {
   /** 官方网页登录任务；只在主进程持有 Cookie，这里只有 jobId/二维码图片。 */
   loginJobId?: string
   loginProvider?: 'doubao' | 'mimo'
+  /** 非空表示在原 MiMo 账号上补 studio 会话，成功后走 mimo.reauthorize。 */
+  reauthorizeAccountId?: string
   loginPhase?: DoubaoLoginProgress['phase'] | MimoLoginProgress['phase']
   qrDataUrl?: string
   error?: string
@@ -580,7 +582,15 @@ export function Channels() {
     setCredentialAdd(current => {
       if (current === null || current.channel.id !== 'mimo' || current.loginJobId !== payload.jobId) return current
       if (payload.phase === 'success') {
-        void window.electronAPI.channels.mimoBrowserLoginFinish(current.loginJobId!, current.nickname)
+        const finish = current.reauthorizeAccountId !== undefined
+          && window.electronAPI.channels.mimoBrowserLoginReauthorize !== undefined
+          ? window.electronAPI.channels.mimoBrowserLoginReauthorize(
+            current.loginJobId!, current.reauthorizeAccountId,
+          )
+          : window.electronAPI.channels.mimoBrowserLoginFinish(
+            current.loginJobId!, current.nickname,
+          )
+        void finish
           .then(result => {
             if (!result.ok) {
               setCredentialAdd(prev => prev === null || prev.loginJobId !== current.loginJobId ? prev : {
@@ -589,7 +599,10 @@ export function Channels() {
               return
             }
             setCredentialAdd(null)
-            toast({ title: t('channels.credential.mimoAdded') })
+            toast({
+              title: t(current.reauthorizeAccountId !== undefined
+                ? 'channels.credential.mimoReauthorized' : 'channels.credential.mimoAdded'),
+            })
             void refresh()
           })
           .catch(() => {
@@ -759,8 +772,16 @@ export function Channels() {
     }
   }
 
-  const openCredentialAdd = (channel: ChannelView) => {
-    setCredentialAdd({ channel, apiKey: '', nickname: '', busy: false, manual: false })
+  const openCredentialAdd = (channel: ChannelView, reauthorizeAccountId?: string) => {
+    setCredentialAdd({
+      channel, apiKey: '', nickname: '', busy: false, manual: false,
+      ...(reauthorizeAccountId !== undefined ? { reauthorizeAccountId } : {}),
+    })
+  }
+
+  /** 在原账号上补 MiMo studio 会话：不删号、不换账号 id，只走官方网页登录回写凭据。 */
+  const startMimoReauthorize = (channel: ChannelView, accountId: string) => {
+    openCredentialAdd(channel, accountId)
   }
 
   const closeCredentialAdd = () => {
@@ -2294,6 +2315,18 @@ export function Channels() {
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                         </Button>
+                        {channel.id === 'mimo' && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="px-1"
+                            disabled={busy}
+                            title={t('channels.credential.mimoReauthorize')}
+                            onClick={() => startMimoReauthorize(channel, account.id)}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         {channel.proxyEdit !== undefined && (
                           <Button
                             variant="ghost"
@@ -2475,17 +2508,23 @@ export function Channels() {
       >
         <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
-            <DialogTitle>{t('channels.credential.title', { name: credentialAdd?.channel.name })}</DialogTitle>
+            <DialogTitle>
+              {credentialAdd?.reauthorizeAccountId !== undefined
+                ? t('channels.credential.mimoReauthorizeTitle')
+                : t('channels.credential.title', { name: credentialAdd?.channel.name })}
+            </DialogTitle>
             <DialogDescription>
               {credentialAdd?.manual === true
                 ? (credentialAdd?.channel.id === 'mimo'
                   ? t('channels.credential.mimoManualHint')
                   : t('channels.credential.manualHint'))
-                : credentialAdd?.channel.id === 'mimo'
-                  ? t('channels.credential.mimoHint')
-                  : credentialAdd?.channel.id === 'doubao'
-                    ? t('channels.credential.hint')
-                    : undefined}
+                : credentialAdd?.reauthorizeAccountId !== undefined
+                  ? t('channels.credential.mimoReauthorizeHint')
+                  : credentialAdd?.channel.id === 'mimo'
+                    ? t('channels.credential.mimoHint')
+                    : credentialAdd?.channel.id === 'doubao'
+                      ? t('channels.credential.hint')
+                      : undefined}
             </DialogDescription>
           </DialogHeader>
 
