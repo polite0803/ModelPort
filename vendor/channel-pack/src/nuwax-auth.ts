@@ -41,10 +41,29 @@ export interface NuwaxStartedLogin {
 export class NuwaxAuth {
   private readonly ctx: Context
   private readonly options: { fetcher: typeof fetch }
+  /**
+   * 最近一次目录拉取拿不到目录的原因（上游 code/message 原文、未自举说明、
+   * 凭据无法解析）。成功拿到目录即清空。由 `NuwaxAdapter.catalogFailure()`
+   * 透出到模型列表面板顶部（`model.list` 的 `note`），用户不必翻应用日志。
+   */
+  private catalogFailureNote: string | undefined
 
   constructor(ctx: Context, options: { fetcher: typeof fetch }) {
     this.ctx = ctx
     this.options = options
+  }
+
+  /** 最近一次目录拉取失败的原因；有值说明当前渠道模型列表为空且原因已知。 */
+  catalogFailure(): string | undefined {
+    return this.catalogFailureNote
+  }
+
+  private recordCatalogFailure(note: string): void {
+    this.catalogFailureNote = note
+  }
+
+  private clearCatalogFailure(): void {
+    this.catalogFailureNote = undefined
   }
 
   /** 解析指定 ref 的凭据。 */
@@ -83,9 +102,13 @@ export class NuwaxAuth {
       // 但如实记日志，让用户知道 OpenApi 通道此刻不可用、原因是什么。
       try {
         stored = await this.ensureOpenApiBootstrap(refName, credential)
+        this.clearCatalogFailure()
       } catch (error) {
+        const detail = errorMessage(error)
+        // 失败原因连同上游原文记入目录失败说明，模型面板直接可见。
+        this.recordCatalogFailure(`OpenApi 自举失败（推理暂不可用，重新登录或刷新后可补齐）：${detail}`)
         this.ctx.logger?.warn?.(
-          `[channel-pack] nuwax OpenApi 自举失败（推理暂不可用，稍后刷新可补齐）：${errorMessage(error)}`,
+          `[channel-pack] nuwax OpenApi 自举失败（推理暂不可用，稍后刷新可补齐）：${detail}`,
         )
       }
       await this.ctx.credentials.set(credentialRef(refName), JSON.stringify(stored))
@@ -155,6 +178,8 @@ export class NuwaxAuth {
    * 用户看到的不是「模型 0/0 无法启用」而无从排查。
    */
   async fetchModels(pool?: unknown): Promise<NuwaxRemoteModel[]> {
+    // 每次拉取从零记账：上一轮的具体原因（上游 code/message 等）不跨轮残留。
+    this.clearCatalogFailure()
     // 逐个账号找「资源已就绪」的那份凭据，而不是只认池里第一个：登录每次生成
     // 独立 ref（NUWAX_ACCOUNT_<随机后缀>），池中靠前的旧条目可能残留着一张从未
     // 自举完 / 已过期的凭据，只读 accounts[0] 会让新登录的完整凭据永远读不到，
@@ -174,7 +199,10 @@ export class NuwaxAuth {
       }
       const ready = candidate.api_key !== undefined && candidate.api_key.length > 0
         && candidate.agent_id !== undefined
-      if (ready) return this.listCatalog()
+      if (ready) {
+        this.clearCatalogFailure()
+        return this.listCatalog()
+      }
       // ticket 已过期但 api_key 在：用 api_key 补齐 agent_id（与 refresh 同口径）。
       const canBootstrap = !isNuwaxExpired(candidate)
         || (candidate.api_key !== undefined && candidate.api_key.length > 0)
@@ -182,8 +210,11 @@ export class NuwaxAuth {
         try {
           const completed = await this.ensureOpenApiBootstrap(refName, candidate)
           await this.ctx.credentials.set(credentialRef(refName), JSON.stringify(completed))
+          this.clearCatalogFailure()
           return this.listCatalog()
         } catch (error) {
+          // 上游原文进目录失败说明：面板顶部直接可见，不必翻应用日志。
+          this.recordCatalogFailure(`账号 ${refName} 自动补齐 OpenApi 资源失败（推理暂不可用）：${errorMessage(error)}`)
           this.ctx.logger?.warn?.(
             `[channel-pack] nuwax 自动补齐 OpenApi 资源失败（推理暂不可用）：${errorMessage(error)}`,
           )
@@ -192,13 +223,20 @@ export class NuwaxAuth {
     }
     const credential = firstCredential
     if (credential === undefined) {
+      this.recordCatalogFailure('凭据无法解析（未登录或登录态丢失），登录并完成 OpenApi 自举后渠道才会启用')
       this.ctx.logger?.warn?.(
         `[channel-pack] nuwax 模型目录为空：凭据无法解析（未登录或登录态丢失），登录并完成 OpenApi 自举后渠道才会启用`,
       )
       return []
     }
     // 逐个账号都没能补齐（ticket 真过期，或上游把登录态挤掉）：把第一份可解析
-    // 凭据的 ref 写进日志，用户才有从查日志的角度。
+    // 凭据的 ref 写进日志，用户才有从查日志的角度。循环里已记下具体原因
+    // （上游 code/message）时不覆盖成泛化行——面板要显示的是卡点本身。
+    if (this.catalogFailureNote === undefined) {
+      this.recordCatalogFailure(
+        `凭据 ${firstRefName} 尚未自举 OpenApi 资源（缺 user key 或云端 agent），完成登录自举后渠道才会启用`,
+      )
+    }
     this.ctx.logger?.warn?.(
       `[channel-pack] nuwax 模型目录为空：凭据 ${firstRefName} 尚未自举 OpenApi 资源（缺 user key 或云端 agent），完成登录自举后渠道才会启用`,
     )
@@ -271,12 +309,15 @@ export class NuwaxAuth {
     // 软 200：HTTP 200 也可能是业务失败（4010 会话失效 / 4030 无权限），必须查 code。
     const listCode = listPayload.code
     if (listCode !== undefined && listCode !== '0000' && listCode !== 0 && listCode !== '0') {
-      throw new Error(`nuwax: 列 user key 失败（code=${String(listCode)}）：登录态失效或被服务端挤掉，请重新短信登录`)
+      const detail = typeof listPayload.message === 'string' && listPayload.message.length > 0
+        ? `：${listPayload.message}`
+        : ''
+      throw new Error(`nuwax: 列 user key 失败（code=${String(listCode)}${detail}）：登录态失效或被服务端挤掉，请重新短信登录`)
     }
     const rows = extractApiKeys(listPayload)
     const hit = rows.find((row) => row.name === NUWAX_CHANNEL_KEY_NAME)
-    const hitKey = typeof hit?.accessKey === 'string' ? hit.accessKey : undefined
-    if (hitKey !== undefined && hitKey.length > 0) return hitKey
+    const hitKey = hit === undefined ? undefined : pickAccessKeyFromRow(hit)
+    if (hitKey !== undefined) return hitKey
 
     const createResp = await this.options.fetcher(`${NUWAX.apiBase}${openApiPaths.userKeyCreate}`, {
       method: 'POST',
@@ -288,9 +329,19 @@ export class NuwaxAuth {
       const text = await createResp.text().catch(() => '')
       throw new Error(`nuwax: 创建 user key 失败（HTTP ${createResp.status}）：${errorDetail(text)}`)
     }
-    const accessKey = pickAccessKey(safeJson(await createResp.text()))
+    const createPayload = safeJson(await createResp.text())
+    // 软 200 的业务失败此前会被当成「响应缺 accessKey」吞掉真实原因（限额 / 无权限
+    // 的 code + message 全丢），自举因此反复失败且无从排查。现在带上原文上抛。
+    const createCode = createPayload.code
+    if (createCode !== undefined && createCode !== '0000' && createCode !== 0 && createCode !== '0') {
+      const detail = typeof createPayload.message === 'string' && createPayload.message.length > 0
+        ? `：${createPayload.message}`
+        : ''
+      throw new Error(`nuwax: 创建 user key 失败（code=${String(createCode)}${detail}）`)
+    }
+    const accessKey = pickAccessKey(createPayload)
     if (accessKey === undefined) {
-      throw new Error('nuwax: user key 创建响应缺少 accessKey')
+      throw new Error(`nuwax: user key 创建响应缺少 accessKey（原文：${JSON.stringify(createPayload).slice(0, 200)}）`)
     }
     return accessKey
   }
@@ -319,11 +370,15 @@ export class NuwaxAuth {
     const agentCode = payload.code
     if (agentCode !== undefined && agentCode !== '0000' && agentCode !== 0 && agentCode !== '0') {
       // 软 200：4030 = user key 无效 / 无权限，4040 = agent 不存在，5000 = 系统错误。
-      throw new Error(`nuwax: 创建云端 agent 失败（code=${String(agentCode)}）：user key 失效或无权限，请重新短信登录重发自举`)
+      // 上游 message 原文带上（此前全丢，自举反复失败时面板/日志里无从判断卡点）。
+      const detail = typeof payload.message === 'string' && payload.message.length > 0
+        ? `：${payload.message}`
+        : ''
+      throw new Error(`nuwax: 创建云端 agent 失败（code=${String(agentCode)}${detail}）：user key 失效或无权限，请重新短信登录重发自举`)
     }
     const agentId = extractAgentId(payload)
     if (agentId === undefined) {
-      throw new Error('nuwax: agent/add 响应缺少 agent id')
+      throw new Error(`nuwax: agent/add 响应缺少 agent id（原文：${JSON.stringify(payload).slice(0, 200)}）`)
     }
     return agentId
   }
@@ -342,27 +397,52 @@ export function safeJson(text: string): Record<string, unknown> {
   }
 }
 
-/** 读 `accessKey`：create 的 data 是 `{id, accessKey, …}`，个别形态 data 直接是 key 串。 */
-function pickAccessKey(payload: Record<string, unknown>): string | undefined {
-  const data = payload.data
-  if (typeof data === 'string' && data.length > 0) return data
-  if (typeof data === 'object' && data !== null) {
-    const key = (data as Record<string, unknown>).accessKey
-    if (typeof key === 'string' && key.length > 0) return key
+/**
+ * user key 字段的字段名可能随上游改版漂移（实测 `accessKey`；个别形态
+ * `apiKey` / `key`）。逐字段兜住：只影响「读不到 key」，不影响任何发送内容。
+ */
+const ACCESS_KEY_FIELDS = ['accessKey', 'apiKey', 'key', 'ak'] as const
+
+function pickAccessKeyField(obj: Record<string, unknown>): string | undefined {
+  for (const field of ACCESS_KEY_FIELDS) {
+    const value = obj[field]
+    if (typeof value === 'string' && value.length > 0) return value
   }
   return undefined
 }
 
-/** 列 user key 的 `data`：可能是数组，也可能包一层 `{ list | records | items: [...] }`。 */
+/** 读 create 响应的 key：data 是 `{id, accessKey, …}`，个别形态 data 直接是 key 串。 */
+function pickAccessKey(payload: Record<string, unknown>): string | undefined {
+  const data = payload.data
+  if (typeof data === 'string' && data.length > 0) return data
+  if (typeof data === 'object' && data !== null) {
+    return pickAccessKeyField(data as Record<string, unknown>)
+  }
+  return undefined
+}
+
+/** 读 list 行里的 key：行本身就是 `{name, accessKey, …}`（不包 `data` 层）。 */
+function pickAccessKeyFromRow(row: Record<string, unknown>): string | undefined {
+  return pickAccessKeyField(row)
+}
+
+/**
+ * 列 user key 的 `data`：可能是**直接数组**，也可能包一层 `{ list | records | items: [...] }`。
+ *
+ * ⚠ 直接数组必须先判：数组本身 `typeof === 'object'`，若先走 wrapped 分支会把
+ * `data` 当对象读 `.list/.records/.items` 全落空、返回 `[]`，从而漏掉已存在的
+ * 同名 key，误走 create。
+ */
 function extractApiKeys(payload: Record<string, unknown>): Array<Record<string, unknown>> {
   const data = payload.data
   const pick = (value: unknown): Array<Record<string, unknown>> | undefined =>
     Array.isArray(value) ? value as Array<Record<string, unknown>> : undefined
+  if (Array.isArray(data)) return data as Array<Record<string, unknown>>
   if (typeof data === 'object' && data !== null) {
     const wrapped = data as Record<string, unknown>
     return pick(wrapped.list) ?? pick(wrapped.records) ?? pick(wrapped.items) ?? []
   }
-  return pick(data) ?? []
+  return []
 }
 
 /** `agent/add` 的 `data` 即 agent id：实测为数字，个别形态为字符串数字或对象。 */

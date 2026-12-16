@@ -28,6 +28,8 @@ export interface NuwaxAdapterOptions {
   readImage?: (attachment: unknown) => Promise<{ data: Uint8Array; mediaType: string } | undefined>
   accountPool?: AccountPool
   fetchImpl?: typeof fetch
+  /** 最近一次目录拉取拿不到目录的原因（`NuwaxAuth.catalogFailure()`）。 */
+  catalogFailure?: () => string | undefined
 }
 
 export class NuwaxAdapter extends LlmAdapter {
@@ -48,6 +50,17 @@ export class NuwaxAdapter extends LlmAdapter {
   providerInfo(provider: string): LlmProviderInfo {
     const id = typeof provider === 'string' && provider.length > 0 ? provider : this.product.id
     return { id, name: this.product.displayName }
+  }
+
+  /**
+   * 最近一次目录拉取失败的原因（`model.list` 的 `note`，模型列表面板顶部显示）。
+   *
+   * 目录非空就不报（成功即清，见 `NuwaxAuth`）；凭据未自举 / ticket 过期 / 上游
+   * 自举报错各归因。只进界面面板，不进任何模型请求。
+   */
+  catalogFailure(): string | undefined {
+    if (this.remoteModels !== undefined && this.remoteModels.length > 0) return undefined
+    return this.options.catalogFailure?.()
   }
 
   listAllModels(): readonly { id: string; name: string; supportsImage?: boolean }[] {

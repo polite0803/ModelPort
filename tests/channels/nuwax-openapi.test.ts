@@ -26,9 +26,12 @@ const COMPAT = join(ROOT, 'src', 'main', 'channelPack', 'compat')
 interface NuwaxBundle {
   NuwaxAuth: new (ctx: unknown, options: { fetcher: typeof fetch }) => {
     fetchModels(pool?: unknown): Promise<unknown[]>
+    catalogFailure(): string | undefined
   }
   NuwaxAdapter: new (options: Record<string, unknown>) => {
     stream(options: unknown): AsyncIterable<Record<string, unknown>>
+    listModels(provider: string): Promise<unknown[]>
+    catalogFailure(): string | undefined
   }
   extractConversationId(payload: Record<string, unknown>): number | undefined
   safeJson(text: string): Record<string, unknown>
@@ -178,6 +181,72 @@ test('fetchModels：凭据缺失（未登录）→ 返回空', async () => {
   const { NuwaxAuth } = await loadNuwax()
   const auth = new NuwaxAuth(stubCtx(undefined), { fetcher: fetch })
   assert.deepEqual(await auth.fetchModels(undefined), [])
+  // 未登录的原因同样要能透出（面板顶部可见，不必翻应用日志）。
+  assert.match(auth.catalogFailure() ?? '', /凭据无法解析/)
+})
+
+test('fetchModels：user key 创建软 200 业务失败 → 空目录且 catalogFailure 带上游 code/message', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  let created = false
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/user/api-key/list')) return jsonResponse({ code: '0000', data: [] })
+    if (u.endsWith('/api/user/api-key/create')) {
+      created = true
+      return jsonResponse({ code: '4001', message: 'api key quota exhausted', data: null, success: false })
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const auth = new NuwaxAuth(stubCtx({ access_token: 't' }), { fetcher: fetchImpl })
+  assert.deepEqual(await auth.fetchModels(undefined), [])
+  assert.equal(created, true)
+  // 具体原因（含上游原文）不得被循环后的泛化「尚未自举」行覆盖。
+  const failure = auth.catalogFailure() ?? ''
+  assert.match(failure, /4001/)
+  assert.match(failure, /quota exhausted/)
+  assert.match(failure, /NUWAX_ACCESS_TOKEN/)
+})
+
+test('fetchModels：list 行用 `apiKey` 字段（上游改形）→ 免 create 直接复用', async () => {
+  const { NuwaxAuth } = await loadNuwax()
+  let created = false
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/user/api-key/list')) {
+      return jsonResponse({ code: '0000', data: [{ name: 'ModelPort', apiKey: 'ak-777', status: 1 }] })
+    }
+    if (u.endsWith('/api/user/api-key/create')) {
+      created = true
+      return jsonResponse({ code: '0000', data: { id: 1, accessKey: 'ak-777' } })
+    }
+    if (u.endsWith('/api/v1/agent/add')) return jsonResponse({ code: '0000', data: 555 })
+    throw new Error(`unexpected url ${u}`)
+  }
+  const auth = new NuwaxAuth(stubCtx({ access_token: 't' }), { fetcher: fetchImpl })
+  const models = await auth.fetchModels(undefined)
+  assert.equal(models.length, 1)
+  assert.equal((models[0] as { id: string }).id, 'deepseek-flash')
+  assert.equal(created, false, 'list 已能按名字命中时不得再走 create')
+  assert.equal(auth.catalogFailure(), undefined)
+})
+
+test('NuwaxAdapter.catalogFailure：目录空时透出原因，非空时不回显旧原因', async () => {
+  const { NuwaxAdapter } = await loadNuwax()
+  const empty: NuwaxBundle['NuwaxAdapter'] = new NuwaxAdapter({
+    fetchRemoteModels: async () => [] as unknown[],
+    catalogFailure: () => '账号 NUWAX_ACCOUNT_x 尚未自举 OpenApi 资源',
+  })
+  await empty.listModels('nuwax')
+  assert.match(empty.catalogFailure() ?? '', /尚未自举 OpenApi 资源/)
+  const ok: NuwaxBundle['NuwaxAdapter'] = new NuwaxAdapter({
+    fetchRemoteModels: async () => [
+      { id: 'deepseek-flash', name: 'DeepSeek Flash', supportsImage: false, supportsThinking: false },
+    ],
+    catalogFailure: () => '上一轮旧原因',
+  })
+  const listed = await ok.listModels('nuwax')
+  assert.equal((listed as unknown[]).length, 1)
+  assert.equal(ok.catalogFailure(), undefined, '目录非空时不得再回显失败原因')
 })
 
 test('extractConversationId：兼容数字 / 字符串 / 对象 / 失败码', async () => {

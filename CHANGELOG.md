@@ -10,6 +10,13 @@
 
 ### Fixed（修复）
 
+- **Nuwax 渠道模型 0/0 原因透出，不再只能翻应用日志**：渠道凭据未自举 / ticket 过期 /
+  上游自举报错时，模型列表面板顶部直接显示具体原因（经 `model.list` 的 `note`，
+  复用既有 `catalogFailure` 管道）；根因是 nuwax 此前**漏挂** `modelAdapters`，
+  `listAllModels` / `catalogFailure` 都拿不到。自举失败信息补齐上游 `code` +
+  `message` 原文（user key 创建软 200 业务失败此前会被误报「响应缺少 accessKey」，
+  真实 code/message 全丢）；list / create 的 key 字段按 `accessKey` / `apiKey` /
+  `key` / `ak` 多形态兜读，上游改字段名不再导致自举反复失败。
 - **Trae 渠道身份兜底值对齐官方 3.4.36（构建号 2.3.118016）**：官方 CN 稳定版 2026-12-14
   发 3.4.36，此前兜底停留在 3.4.30 / 版本码 20261206（2026-12-10 核对值）。`client-identity`
   的 `TRAE_FALLBACK_APP_VERSION` 3.4.30 → 3.4.36、`TRAE_FALLBACK_VERSION_CODE` 20261206 →

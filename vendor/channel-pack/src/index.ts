@@ -1195,6 +1195,9 @@ export function apply(ctx: Context, config: {
     fetchRemoteModels: () => nuwax.fetchModels(pool),
     accountPool: pool,
     product: NUWAX,
+    // 目录拿不到时的原因（凭据未自举 / ticket 过期 / 上游自举报错）透给
+    // `model.list` 的 `note`，模型列表面板顶部直接可见。
+    catalogFailure: () => nuwax.catalogFailure(),
   })
 
   // ===== MiMo（小米）服务 =====
@@ -2408,6 +2411,10 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     mimo: pruned(MIMO.id, mimoAdapter),
     doubao: pruned(DOUBAO.id, doubaoAdapter),
     qwenwork: pruned(QWENWORK.id, qwenworkAdapter),
+    // Nuwax 此前漏挂：`model.list` 拿不到它的 `listAllModels` / `catalogFailure`，
+    // 目录为空时面板只显示 0/0、原因无处可见。挂上后失效模型剔除与
+    // 「凭据未自举 / 上游自举报错」原因同路透出。
+    nuwax: pruned(NUWAX.id, nuwaxAdapter),
     ...(opencodeAdapter === undefined ? {} : { opencode: pruned(OPENCODE.id, opencodeAdapter) }),
   }
 
