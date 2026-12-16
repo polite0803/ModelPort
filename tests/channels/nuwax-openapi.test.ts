@@ -267,6 +267,7 @@ test('safeJson：非 JSON / 空正文 → {}，不抛', async () => {
 
 test('stream：MESSAGE 增量 + FINAL_RESULT → text-delta + usage + finish(stop)', async () => {
   const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  const sessionId = 'case-message-usage'
   const fetchImpl: typeof fetch = async (url) => {
     const u = String(url)
     if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
@@ -280,7 +281,7 @@ test('stream：MESSAGE 增量 + FINAL_RESULT → text-delta + usage + finish(sto
     throw new Error(`unexpected url ${u}`)
   }
   const adapter = await adapterWith(resolved, fetchImpl)
-  const chunks = await collect(adapter.stream(baseGenerateOptions()))
+  const chunks = await collect(adapter.stream({ ...baseGenerateOptions(), sessionId }))
   const types = (chunks as Array<Record<string, unknown>>).map((c) => c.type)
   assert.deepEqual(types, ['block-start', 'text-delta', 'text-delta', 'block-end', 'usage', 'finish'])
   const usage = (chunks[4] as { usage: Record<string, number> }).usage
@@ -301,6 +302,7 @@ test('stream：缺 OpenApi 资源且 refresh 补不齐 → MISSING_CREDENTIAL', 
 
 test('stream：FINAL_RESULT success=false → 抛服务端错误（不吞、不报 finish）', async () => {
   const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  const sessionId = 'case-final-failure'
   const fetchImpl: typeof fetch = async (url) => {
     const u = String(url)
     if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
@@ -311,13 +313,14 @@ test('stream：FINAL_RESULT success=false → 抛服务端错误（不吞、不�
   }
   const adapter = await adapterWith(resolved, fetchImpl)
   await assert.rejects(
-    collect(adapter.stream(baseGenerateOptions())),
+    collect(adapter.stream({ ...baseGenerateOptions(), sessionId })),
     (error: unknown) => /上游推理失败：quota exhausted/.test((error as { message?: string })?.message ?? ''),
   )
 })
 
 test('stream：无帧无内容 → 空响应报错（不静默 finish）', async () => {
   const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  const sessionId = 'case-empty-response'
   const fetchImpl: typeof fetch = async (url) => {
     const u = String(url)
     if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
@@ -326,13 +329,14 @@ test('stream：无帧无内容 → 空响应报错（不静默 finish）', async
   }
   const adapter = await adapterWith(resolved, fetchImpl)
   await assert.rejects(
-    collect(adapter.stream(baseGenerateOptions())),
+    collect(adapter.stream({ ...baseGenerateOptions(), sessionId })),
     (error: unknown) => /空响应/.test((error as { message?: string })?.message ?? ''),
   )
 })
 
 test('stream：conversation/add 请求头使用 application/json（不再是 text/event-stream，避免 406）', async () => {
   const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
+  const sessionId = 'case-conversation-accept'
   let convAccept = ''
   const fetchImpl: typeof fetch = async (url, init) => {
     const u = String(url)
@@ -349,12 +353,13 @@ test('stream：conversation/add 请求头使用 application/json（不再是 tex
     throw new Error(`unexpected url ${u}`)
   }
   const adapter = await adapterWith(resolved, fetchImpl)
-  await collect(adapter.stream(baseGenerateOptions()))
+  await collect(adapter.stream({ ...baseGenerateOptions(), sessionId }))
   assert.equal(convAccept, 'application/json')
 })
 
 test('stream：conversation/add 401 → refresh 补齐资源后重试成功', async () => {
   const refreshed = { access_token: 't', api_key: 'ak-2', agent_id: 33307191 }
+  const sessionId = 'case-conversation-refresh'
   let convCalls = 0
   const fetchImpl: typeof fetch = async (url) => {
     const u = String(url)
@@ -372,7 +377,7 @@ test('stream：conversation/add 401 → refresh 补齐资源后重试成功', as
     throw new Error(`unexpected url ${u}`)
   }
   const adapter = await adapterWith({ access_token: 't', api_key: 'ak-1', agent_id: 33307191 }, fetchImpl, refreshed)
-  const chunks = await collect(adapter.stream(baseGenerateOptions()))
+  const chunks = await collect(adapter.stream({ ...baseGenerateOptions(), sessionId }))
   assert.equal(convCalls, 2)
   assert.deepEqual(
     (chunks as Array<Record<string, unknown>>).map((c) => c.type),
@@ -477,14 +482,20 @@ test('fetchNuwaxCreditSummary：HTTP 200 + code 4010 → null，不伪造余额'
   assert.equal(summary, null)
 })
 
-test('stream：多轮历史用闭合分段序列化，不让云端 agent 续写 user: 对话脚本', async () => {
-  const resolved = { access_token: 't', api_key: 'ak-1', agent_id: 33307191 }
-  let sentMessage = ''
+test('stream：同一会话复用 cid，第二轮只发新增消息，不重放整段历史', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-session-reuse', agent_id: 33307191 }
+  let conversationAdds = 0
+  const sent: Array<{ cid: string; message: string }> = []
   const fetchImpl: typeof fetch = async (url, init) => {
     const u = String(url)
-    if (u.endsWith('/api/v1/chat/conversation/add')) return jsonResponse({ code: '0000', data: 1769231 })
-    if (/\/api\/v1\/chat\/\d+$/.test(u)) {
-      sentMessage = String((JSON.parse(String(init?.body)) as { message?: string }).message ?? '')
+    if (u.endsWith('/api/v1/chat/conversation/add')) {
+      conversationAdds += 1
+      return jsonResponse({ code: '0000', data: 77001 + conversationAdds })
+    }
+    const match = /\/api\/v1\/chat\/(\d+)$/.exec(u)
+    if (match) {
+      const body = JSON.parse(String(init?.body)) as { conversationId?: number; message?: string }
+      sent.push({ cid: match[1], message: String(body.message ?? '') })
       return sseResponse([
         { eventType: 'MESSAGE', data: { text: '好' } },
         { eventType: 'FINAL_RESULT', data: { success: true, promptTokens: 10, completionTokens: 1, totalTokens: 11 } },
@@ -493,19 +504,98 @@ test('stream：多轮历史用闭合分段序列化，不让云端 agent 续写 
     throw new Error(`unexpected url ${u}`)
   }
   const adapter = await adapterWith(resolved, fetchImpl)
-  await collect(adapter.stream({
+  const first = {
     model: 'deepseek-flash',
     system: '你是助手',
+    sessionId: 'dsh-session-reuse-first',
+    messages: [{ role: 'user', content: '第一轮' }],
+  }
+  await collect(adapter.stream(first))
+  await collect(adapter.stream({
+    ...first,
     messages: [
-      { role: 'user', content: '第一轮' },
+      ...first.messages,
       { role: 'assistant', content: '回答' },
       { role: 'user', content: '第二轮' },
     ],
   }))
-  // 裸 `user: 第一轮` 这种续写脚本形状是现网复读的根因，必须消失。
-  assert.doesNotMatch(sentMessage, /(?:^|\n)user: /)
-  assert.match(sentMessage, /\[system\]\n你是助手\n\[\/system\]/)
-  assert.match(sentMessage, /\[user\]\n第一轮\n\[\/user\]/)
-  assert.match(sentMessage, /\[assistant\]\n回答\n\[\/assistant\]/)
-  assert.match(sentMessage, /\[user\]\n第二轮\n\[\/user\]/)
+
+  assert.equal(conversationAdds, 1, '同一会话不能每轮都新建 cid')
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].cid, sent[1].cid)
+  assert.match(sent[0].message, /\[system\]\n你是助手\n\[\/system\]/)
+  assert.match(sent[0].message, /\[user\]\n第一轮\n\[\/user\]/)
+  // 续轮只发新增的最后一条用户消息；绝不再把第一轮 / assistant 回复拼进去。
+  assert.equal(sent[1].message, '[user]\n第二轮\n[/user]')
+  assert.doesNotMatch(sent[1].message, /第一轮|回答|\[system\]|user: user:/)
+})
+
+test('stream：不同会话不共用 cid', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-session-isolation', agent_id: 33307191 }
+  let conversationAdds = 0
+  const cids: string[] = []
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) {
+      conversationAdds += 1
+      return jsonResponse({ code: '0000', data: 88000 + conversationAdds })
+    }
+    const match = /\/api\/v1\/chat\/(\d+)$/.exec(u)
+    if (match) {
+      cids.push(match[1])
+      return sseResponse([
+        { eventType: 'FINAL_RESULT', data: { success: true, promptTokens: 1, completionTokens: 1, totalTokens: 2 } },
+      ])
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith(resolved, fetchImpl)
+  const base = { model: 'deepseek-flash', system: '你是助手' }
+  await collect(adapter.stream({ ...base, sessionId: 'dsh-a', messages: [{ role: 'user', content: '会话 A' }] }))
+  await collect(adapter.stream({ ...base, sessionId: 'dsh-b', messages: [{ role: 'user', content: '会话 B' }] }))
+  assert.equal(conversationAdds, 2)
+  assert.equal(cids.length, 2)
+  assert.notEqual(cids[0], cids[1])
+})
+
+test('stream：会话失效后重建 cid，只发当轮消息，不重放历史', async () => {
+  const resolved = { access_token: 't', api_key: 'ak-session-gone', agent_id: 33307191 }
+  let conversationAdds = 0
+  let chatCalls = 0
+  const sent: string[] = []
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const u = String(url)
+    if (u.endsWith('/api/v1/chat/conversation/add')) {
+      conversationAdds += 1
+      return jsonResponse({ code: '0000', data: 99000 + conversationAdds })
+    }
+    if (/\/api\/v1\/chat\/\d+$/.test(u)) {
+      chatCalls += 1
+      sent.push(String((JSON.parse(String(init?.body)) as { message?: string }).message ?? ''))
+      if (chatCalls === 2) return jsonResponse({ message: 'conversation not found' }, 404)
+      return sseResponse([
+        { eventType: 'MESSAGE', data: { text: '好' } },
+        { eventType: 'FINAL_RESULT', data: { success: true, promptTokens: 1, completionTokens: 1, totalTokens: 2 } },
+      ])
+    }
+    throw new Error(`unexpected url ${u}`)
+  }
+  const adapter = await adapterWith(resolved, fetchImpl)
+  const base = { model: 'deepseek-flash', system: '你是助手', sessionId: 'dsh-gone' }
+  const firstMessages = [{ role: 'user', content: '第一轮' }]
+  await collect(adapter.stream({ ...base, messages: firstMessages }))
+  await assert.rejects(
+    collect(adapter.stream({
+      ...base,
+      messages: [...firstMessages, { role: 'assistant', content: '回答' }, { role: 'user', content: '第二轮' }],
+    })),
+    (error: unknown) => /推理失败（HTTP 404）/.test((error as { message?: string })?.message ?? ''),
+  )
+  await collect(adapter.stream({
+    ...base,
+    messages: [...firstMessages, { role: 'assistant', content: '回答' }, { role: 'user', content: '第二轮' }],
+  }))
+  assert.equal(conversationAdds, 2, '404 后必须重建 cid')
+  assert.equal(sent[2], '[user]\n第二轮\n[/user]', '重建后只发当轮消息，绝不重放第一轮与 system')
+  assert.doesNotMatch(sent[2], /第一轮|回答|\[system\]/)
 })

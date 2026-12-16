@@ -134,17 +134,19 @@ export class NuwaxAdapter extends LlmAdapter {
   /**
    * 无头推理（v1，单模型）：OpenApi 通道，用 user key + 云端 agent。
    *
-   * 流程：`conversation/add`（建会话）→ `chat/{cid}`（该 POST 本身回 SSE）→
+   * 流程：按会话键取（或新建）服务端会话 cid → `chat/{cid}`（POST 本身回 SSE）→
    * 逐帧解析 Nuwax `MESSAGE`（正文增量）/ `FINAL_RESULT`（成功 + token）。
    *
    * v1 是**纯文本**模型：不支持工具 / 图片 / 思考，故直接产最简
    * `StreamChunk` 序列（block-start → text-delta* → block-end → usage? →
-   * finish），不套 `consumeOpenAiSse` 的完整 OpenAI 机器（见 zcode-anthropic.ts
-   * 的同款手写范式）。
+   * finish），不套 `consumeOpenAiSse` 的完整 OpenAI 机器。
    *
-   * ⚠️ 会话是**服务端有状态**（按 cid），但 v1 每发都新建会话（`conversation/add`），
-   * 上下文靠**把整段历史折叠进单个 `message` 字符串**带过去，不靠持久 cid ——
-   * 这是 v1 的显式取舍（多轮上下文「在内容里」而非「在服务端」）。
+   * ⚠️ 历史必须留在服务端会话里。旧实现每次新建 cid、把整段多轮历史折叠成一个
+   * `message` 字段，云端 agent 把 `user:` / `[assistant]` 这些分段当待续写脚本，
+   * 现网持续复读 `user: user: user:` 并把 `system-reminder` 当正文吐回；闭合标签也
+   * 失败。这里改为复用 cid，每轮只发客户端新增的消息；缓存是模块级（适配器经
+   * `withQueueAccountRotation` 的 Proxy 每次取 `stream` 都会重新绑定），按会话键 +
+   * 凭据身份隔离，避免把不同账号 / 不同客户端会话串进同一个 cid。
    */
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     // 资源就绪检查：推理只需 api_key + agent_id（ukey 稳定不过期，**不**要求 ticket 新鲜）。
@@ -165,23 +167,81 @@ export class NuwaxAdapter extends LlmAdapter {
     let apiKey = credential!.api_key!
     let agentId = credential!.agent_id!
 
-    // 1) 建会话（ukey）。
-    let cid: number
-    try {
-      cid = await this.openConversation(apiKey, agentId, options.signal)
-    } catch (error) {
-      if (options.signal?.aborted) throw error
-      if (!(error instanceof LlmError) || (error.status !== 401 && error.status !== 403)) throw error
-      // 鉴权失败（ukey 被服务端作废 / 失效）：换一次凭据（refresh 会重读 / 补齐），重试一次。
-      const refreshed = await this.options.refresh()
-      if (refreshed === undefined || !hasResources(refreshed)) throw error
-      apiKey = refreshed.api_key!
-      agentId = refreshed.agent_id!
-      cid = await this.openConversation(apiKey, agentId, options.signal)
+    const messages = options.messages ?? []
+    const key = conversationKey(options.sessionId, options.system, options.model, apiKey, agentId, messages)
+    const fresh = pruneConversations(key.key)
+    let state = fresh?.state
+    // `seen` 为空说明会话建了却没成功发过消息：它不是真正的历史，下一轮按首轮处理。
+    const hadState = state !== undefined && state.seen.length > 0
+    let messageText = ''
+    let isNew = false
+
+    if (!hadState) {
+      // 首轮：发完整的当前消息序列（含客户端 system，绝不自造提示词）。
+      messageText = buildInitialMessage(options.system, messages, key.systemFingerprint)
+      if (messageText.length === 0) {
+        throw new LlmError('nuwax: 没有可发送的消息', 'INVALID_REQUEST')
+      }
+      isNew = true
+      state = undefined
+    } else {
+      const start = continuationStart(messages, state!.seen)
+      if (start === -1) {
+        // 历史分叉 / 回滚：旧 cid 里存的是另一段对话，不能接着用。
+        forgetConversation(key, state!.cid)
+        state = undefined
+        messageText = buildInitialMessage(options.system, messages, key.systemFingerprint)
+        isNew = true
+      } else {
+        // 无论 cid 是否还有效，续轮都只发新增的最后一条用户消息 —— 这正是
+        // 避免云端 agent 把整段历史当对话脚本续写的关键。cid 失效时只换新 cid。
+        messageText = buildTurnMessage(messages.slice(start))
+        isNew = state!.gone === true
+      }
+      if (messageText.length === 0) {
+        throw new LlmError('nuwax: 没有可发送的新消息', 'INVALID_REQUEST')
+      }
     }
 
-    // 2) 发起推理（POST 本身回 SSE）并逐帧产出（用会话成功所用的 key）。
-    yield* this.consumeChatSse(apiKey, cid, buildNuwaxMessageText(options), options)
+    let cid = state?.gone === true ? undefined : state?.cid
+    if (cid === undefined) {
+      try {
+        cid = await this.openConversation(apiKey, agentId, options.signal)
+      } catch (error) {
+        if (options.signal?.aborted) throw error
+        if (!(error instanceof LlmError) || (error.status !== 401 && error.status !== 403)) throw error
+        // 鉴权失败（ukey 被服务端作废 / 失效）：换一次凭据（refresh 会重读 / 补齐），重试一次。
+        const refreshed = await this.options.refresh()
+        if (refreshed === undefined || !hasResources(refreshed)) throw error
+        apiKey = refreshed.api_key!
+        agentId = refreshed.agent_id!
+        cid = await this.openConversation(apiKey, agentId, options.signal)
+      }
+    }
+
+    // 先在内部消费完整流再向调用方让出控制权：`rememberConversation` 必须在本轮
+    // generator 的 finally 之前落好，否则调用方提前 break / 下一轮重入时会看见空缓存。
+    let chunks: StreamChunk[]
+    try {
+      chunks = []
+      for await (const chunk of this.consumeChatSse(apiKey, cid, messageText, options)) {
+        chunks.push(chunk)
+      }
+      rememberConversation(key, {
+        cid,
+        accountKey: key.accountKey,
+        seen: messageFingerprints(messages),
+        updatedAt: Date.now(),
+        systemFingerprint: key.systemFingerprint,
+      })
+    } catch (error) {
+      // 会话本身失效 / 被服务端清理时忘掉它；下一次请求会新建 cid，只发当轮消息，
+      // 不会把整段历史重放成续写脚本。传输中断、限流与业务失败不动会话缓存。
+      if (isNew && !hadState) forgetConversation(key, cid)
+      else if (error instanceof LlmError && isConversationGone(error)) markConversationGone(key, cid)
+      throw error
+    }
+    yield* chunks
   }
 
   /** `conversation/add`（ukey）→ cid。401/403 抛带 status 的 LlmError（供调用方重试）。 */
@@ -348,25 +408,190 @@ interface NuwaxFinalResult {
 }
 
 /**
- * 把整段会话折叠成 Nuwax 期望的**单个** `message` 字符串（v1 不靠持久 cid 带上下文，
- * 靠把系统 + 全部历史塞进这一发）。`contentToText` 展平字符串 / 块数组两种 content。
+ * Nuwax 会话缓存（模块级）。适配器被 `withQueueAccountRotation` 的 Proxy 包装后，
+ * 每次取 `stream` 都重新绑定方法；实例字段会在账号轮换 / 重试时丢掉会话。
+ * 模块级 Map 是唯一能跨这些边界复用 cid 的地方；键里带账号与客户端会话，绝不串号。
  */
-function buildNuwaxMessageText(options: GenerateOptions): string {
-  const lines: string[] = []
-  if (typeof options.system === 'string' && options.system.length > 0) {
-    lines.push(`[system]\n${options.system}\n[/system]`)
+const NUWAX_CONVERSATION_TTL_MS = 30 * 60 * 1_000
+const NUWAX_CONVERSATION_CACHE_MAX = 128
+const nuwaxConversations = new Map<string, NuwaxConversationState[]>()
+
+interface NuwaxConversationState {
+  cid: number
+  accountKey: string
+  /** 已经成功下发过的消息指纹；下一轮据此只发增量。 */
+  seen: string[]
+  systemFingerprint: string
+  updatedAt: number
+  /**
+   * 服务端已宣告该 cid 不存在。保留 `seen` 是为了下一轮继续只发增量：
+   * 删掉状态会让重开会话时重放整段历史，正是复读事故的复发路径。
+   */
+  gone?: boolean
+}
+
+interface NuwaxConversationKey {
+  key: string
+  accountKey: string
+  systemFingerprint: string
+}
+
+function hashKey(input: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
   }
-  for (const message of options.messages) {
+  return (hash >>> 0).toString(16)
+}
+
+function messageFingerprint(message: { role?: unknown; content?: unknown }): string {
+  const content = Array.isArray(message.content)
+    ? JSON.stringify(message.content)
+    : contentToText(message.content)
+  return `${String(message.role ?? '')}\u0000${content}`
+}
+
+function messageFingerprints(messages: readonly { role?: unknown; content?: unknown }[]): string[] {
+  return messages.map(messageFingerprint)
+}
+
+function firstUserText(messages: readonly { role?: unknown; content?: unknown }[]): string {
+  for (const message of messages) {
+    if (message.role !== 'user') continue
+    const text = contentToText(message.content).trim()
+    if (text.length > 0) return text
+  }
+  return ''
+}
+
+function conversationKey(
+  sessionId: unknown,
+  systemText: string | undefined,
+  model: string,
+  apiKey: string,
+  agentId: number,
+  messages: readonly { role?: unknown; content?: unknown }[],
+): NuwaxConversationKey {
+  const systemFingerprint = hashKey(systemText ?? '')
+  // 客户端自己给的会话标识优先（DSH / Codex 的 session_id）；没有则沿用 comate
+  // 的口径：system + 第一条用户文本。绝不把整段历史哈希进去 —— 那会每轮换 cid。
+  const session = typeof sessionId === 'string' && sessionId.length > 0
+    ? sessionId
+    : hashKey(`${systemText ?? ''}\u0001${firstUserText(messages)}`)
+  // apiKey 只进哈希，不进明文缓存键，避免把 ukey 留在内存键里。
+  const accountKey = hashKey(`${apiKey}\u0001${agentId}`)
+  return {
+    key: hashKey(`${model}\u0001${accountKey}\u0001${session}`),
+    accountKey,
+    systemFingerprint,
+  }
+}
+
+function isPrefix(prefix: readonly string[], values: readonly string[]): boolean {
+  return prefix.length <= values.length && prefix.every((item, index) => item === values[index])
+}
+
+function continuationStart(messages: readonly { role?: unknown; content?: unknown }[], seen: readonly string[]): number {
+  if (seen.length === 0 || messages.length === 0) return -1
+  const fingerprints = messageFingerprints(messages)
+  if (!isPrefix(seen, fingerprints)) return -1
+  return lastUserStart(messages)
+}
+
+function lastUserStart(messages: readonly { role?: unknown; content?: unknown }[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') return index
+  }
+  return -1
+}
+
+function pruneConversations(key: string): { states: NuwaxConversationState[]; state?: NuwaxConversationState } | undefined {
+  const states = nuwaxConversations.get(key)
+  if (states === undefined || states.length === 0) return undefined
+  const now = Date.now()
+  const fresh = states.filter(state => now - state.updatedAt <= NUWAX_CONVERSATION_TTL_MS)
+  if (fresh.length === 0) {
+    nuwaxConversations.delete(key)
+    return undefined
+  }
+  if (fresh.length !== states.length) nuwaxConversations.set(key, fresh)
+  return { states: fresh, state: fresh[fresh.length - 1] }
+}
+
+function rememberConversation(key: NuwaxConversationKey, state: NuwaxConversationState): void {
+  const states = (nuwaxConversations.get(key.key) ?? []).filter(item =>
+    item.cid !== state.cid && item.accountKey !== state.accountKey,
+  )
+  states.push(state)
+  states.sort((left, right) => left.updatedAt - right.updatedAt)
+  while (states.length > 8) states.shift()
+  nuwaxConversations.set(key.key, states)
+
+  if (nuwaxConversations.size <= NUWAX_CONVERSATION_CACHE_MAX) return
+  let oldestKey: string | undefined
+  let oldestAt = Number.POSITIVE_INFINITY
+  for (const [candidateKey, candidates] of nuwaxConversations) {
+    const latest = candidates.reduce((max, candidate) => Math.max(max, candidate.updatedAt), 0)
+    if (latest < oldestAt) {
+      oldestAt = latest
+      oldestKey = candidateKey
+    }
+  }
+  if (oldestKey !== undefined && oldestKey !== key.key) nuwaxConversations.delete(oldestKey)
+}
+
+function forgetConversation(key: NuwaxConversationKey, cid: number): void {
+  const states = nuwaxConversations.get(key.key)
+  if (states === undefined) return
+  const remaining = states.filter(state => state.cid !== cid)
+  if (remaining.length === 0) nuwaxConversations.delete(key.key)
+  else nuwaxConversations.set(key.key, remaining)
+}
+
+function markConversationGone(key: NuwaxConversationKey, cid: number): void {
+  const states = nuwaxConversations.get(key.key)
+  if (states === undefined) return
+  const state = states.find(item => item.cid === cid)
+  if (state === undefined) return
+  state.gone = true
+  state.updatedAt = Date.now()
+}
+
+function isConversationGone(error: LlmError): boolean {
+  const status = error.status ?? error.failure?.status
+  return status === 400 || status === 401 || status === 403 || status === 404
+}
+
+function renderTurn(messages: readonly { role?: unknown; content?: unknown }[]): string {
+  const rendered: string[] = []
+  for (const message of messages) {
     const text = contentToText(message.content).trim()
     if (text.length === 0) continue
-    // 用带闭合的显式分段而不是裸 `role: content`：云端 agent 会把后者当作
-    // 待续写的对话脚本，顺着 user: 一路复读（DSH 连接 Nuwax 的现网事故：
-    // 连续输出 user: user: user: 并把 system-reminder / 历史命令当正文吐回）。
-    // 闭合标签把每一段框成「已结束的历史」，而不是待续写的 prompt。
+    // 首轮 / 新会话仍需把角色信息带过去；后续轮次只发新增的用户消息，
+    // 让服务端 cid 记住 assistant 回复与工具结果。
     const role = message.role === 'tool' ? 'tool' : message.role
-    lines.push(`[${role}]\n${text}\n[/${role}]`)
+    rendered.push(`[${String(role ?? 'user')}]\n${text}\n[/${String(role ?? 'user')}]`)
   }
-  return lines.join('\n\n')
+  return rendered.join('\n\n')
+}
+
+function buildInitialMessage(
+  systemText: string | undefined,
+  messages: readonly { role?: unknown; content?: unknown }[],
+  systemFingerprint: string,
+): string {
+  const rendered = renderTurn(messages)
+  if (systemText === undefined || systemText.trim().length === 0 || systemFingerprint === hashKey('')) {
+    return rendered
+  }
+  // 系统提示只在新建会话时发一次；它是客户端自己的 system，不是网关自造文本。
+  const system = `[system]\n${systemText.trim()}\n[/system]`
+  return rendered.length === 0 ? system : `${system}\n\n${rendered}`
+}
+
+function buildTurnMessage(messages: readonly { role?: unknown; content?: unknown }[]): string {
+  return renderTurn(messages)
 }
 
 export function registerNuwaxLlm(ctx: Context, options: NuwaxAdapterOptions): NuwaxAdapter {

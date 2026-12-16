@@ -65,6 +65,9 @@ export interface OpenAiChatRequest {
   reasoning_effort?: unknown
   tools?: unknown
   tool_choice?: unknown
+  prompt_cache_key?: unknown
+  user?: unknown
+  metadata?: unknown
 }
 
 export function normalizeMaxTokens(value: number | undefined, provider: string, model: string): number | undefined {
@@ -475,6 +478,27 @@ export async function toGenerateOptions(
     // 两者都不能写进请求。写成 `=== undefined` 会把 null 塞进
     // `ReasoningEffortId(null)`，等于又发了一个非法档位。
     ...reasoningEffort == null ? {} : { reasoningEffort: ReasoningEffortId(reasoningEffort) },
+    ...clientSessionId(body) === undefined ? {} : { sessionId: clientSessionId(body) as GenerateOptions['sessionId'] },
     signal,
   }
+}
+
+/**
+ * OpenAI 请求体里的会话标识。只认**会话粒度**字段，按与宿主
+ * `shared/clientSessionKey.ts` 相同的优先级取第一个非空值。
+ *
+ * 适配器靠它复用服务端会话（Nuwax 的 cid、其它按 sessionId 累计的渠道）。这里
+ * 不把值写进日志、不写进任何出站 body —— 只是给适配器一个关联键。
+ */
+function clientSessionId(body: OpenAiChatRequest): string | undefined {
+  const cacheKey = typeof body.prompt_cache_key === 'string' ? body.prompt_cache_key.trim() : ''
+  if (cacheKey !== '') return cacheKey
+  const user = typeof body.user === 'string' ? body.user.trim() : ''
+  if (user !== '') return user
+  const metadata = body.metadata
+  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    const userId = (metadata as Record<string, unknown>).user_id
+    if (typeof userId === 'string' && userId.trim() !== '') return userId.trim()
+  }
+  return undefined
 }
