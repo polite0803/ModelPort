@@ -2601,13 +2601,15 @@ export function Channels() {
             {(credentialAdd?.channel.id !== 'doubao' && credentialAdd?.channel.id !== 'mimo')
               || credentialAdd?.manual === true ? (
               <>
-                <Button
-                  variant="secondary"
-                  disabled={credentialAdd?.busy === true || credentialAdd?.channel.credentialAdd?.anonymous === undefined}
-                  onClick={() => void submitCredentialAdd('anonymous')}
-                >
-                  {t('channels.credential.addAnonymous')}
-                </Button>
+                {credentialAdd?.channel.credentialAdd?.anonymous !== undefined && (
+                  <Button
+                    variant="secondary"
+                    disabled={credentialAdd?.busy === true}
+                    onClick={() => void submitCredentialAdd('anonymous')}
+                  >
+                    {t('channels.credential.addAnonymous')}
+                  </Button>
+                )}
                 <Button
                   disabled={credentialAdd?.busy === true || credentialAdd?.channel.credentialAdd?.withKey === undefined}
                   onClick={() => void submitCredentialAdd('key')}
