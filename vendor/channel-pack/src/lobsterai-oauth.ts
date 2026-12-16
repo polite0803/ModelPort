@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto'
 import {
   LOBSTERAI_CALLBACK_PATH,
   LOBSTERAI_EXCHANGE_PATH,
+  LOBSTERAI_KEYFROM,
   LOBSTERAI_LOGIN_TIMEOUT_MS,
   LOBSTERAI_REQUEST_TIMEOUT_MS,
   isLobsteraiRefreshable,
@@ -65,20 +66,19 @@ export interface LobsteraiLoginFlowOptions {
 /**
  * 登录会话状态。
  *
- * `uuid` / `firstKeyfrom` 由**客户端**生成并贯穿整个账号生命周期：
- * 它们不在服务端响应里，而是要在 exchange 时提交、并在之后**每次续期**时
- * 原样回传（见 `lobsteraiRefreshBody`）。因此必须随凭据持久化。
+ * `uuid` 由**客户端**生成并贯穿整个账号生命周期：它不在服务端响应里，
+ * 要在 exchange 时提交、并在之后**每次续期**时原样回传
+ * （见 `lobsteraiRefreshBody`），因此必须随凭据持久化。
+ * 官方 `getOrCreateInstallationId()`（main.ts:6120-6133）同款语义。
  */
 export interface LobsteraiLoginSession {
-  /** 安装 UUID（对齐 `main.go:166` `newUuid()`）。 */
+  /** 安装 UUID（`crypto.randomUUID()`，与官方安装标识同形）。 */
   uuid: string
-  /** 首次登录时间戳（毫秒字符串，对齐 `nowMillis()`）。 */
-  firstKeyfrom: string
 }
 
-/** 生成一次性登录会话（uuid + firstKeyfrom）。 */
-export function createLobsteraiLoginSession(nowMs: number = Date.now()): LobsteraiLoginSession {
-  return { uuid: randomUUID(), firstKeyfrom: String(nowMs) }
+/** 生成一次性登录会话（安装 uuid）。 */
+export function createLobsteraiLoginSession(): LobsteraiLoginSession {
+  return { uuid: randomUUID() }
 }
 
 /**
@@ -115,10 +115,10 @@ export function buildLobsteraiLoginUrl(
 /**
  * 用授权码换取凭据。
  *
- * 请求体**必须**含 5 个字段（对齐 `main.go:264-270`）：
+ * 请求体与官方 `withKeyfromBody({ authCode })`（main.ts:9240）逐字段一致：
  * `authCode` / `firstKeyfrom` / `latestKeyfrom` / `uuid` / `version`。
- * 其中 `uuid` 与 `firstKeyfrom` 来自 {@link LobsteraiLoginSession}，
- * `latestKeyfrom` 取当前时刻，`version` 用动态拉取的真值。
+ * 两个 keyfrom 字段是**渠道归因串 `'official'`**（见 `LOBSTERAI_KEYFROM`），
+ * 不是时间戳；`version` 用动态拉取的真值（官方为 `app.getVersion()`）。
  *
  * 该端点**不需要** `Authorization` 头（换 token 时还没有 token）。
  *
@@ -134,8 +134,8 @@ export async function exchangeLobsteraiAuthCode(
 ): Promise<LobsteraiCredential> {
   const body = {
     authCode: code,
-    firstKeyfrom: session.firstKeyfrom,
-    latestKeyfrom: String(Date.now()),
+    firstKeyfrom: LOBSTERAI_KEYFROM,
+    latestKeyfrom: LOBSTERAI_KEYFROM,
     uuid: session.uuid,
     version: clientVersion,
   }
@@ -147,7 +147,7 @@ export async function exchangeLobsteraiAuthCode(
   try {
     response = await fetcher(`${product.apiBase}${LOBSTERAI_EXCHANGE_PATH}`, {
       method: 'POST',
-      headers: lobsteraiAnonymousHeaders(product),
+      headers: lobsteraiAnonymousHeaders(product, clientVersion),
       body: JSON.stringify(body),
       signal: signalToUse,
     })
@@ -174,11 +174,7 @@ export async function exchangeLobsteraiAuthCode(
     throw new Error('LobsterAI exchange 响应缺少 accessToken')
   }
 
-  return buildLobsteraiCredential(payload, {
-    uuid: session.uuid,
-    firstKeyfrom: session.firstKeyfrom,
-    latestKeyfrom: body.latestKeyfrom,
-  })
+  return buildLobsteraiCredential(payload, { uuid: session.uuid })
 }
 
 /** 把凭据包成一次登录流程的结果。 */

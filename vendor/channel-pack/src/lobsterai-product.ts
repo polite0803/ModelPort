@@ -69,43 +69,47 @@ export const LOBSTERAI_CLIENT_VERSION_API
  *
  * `sigin.py:73-76` 在取不到版本号时**整个脚本放弃签到**；本插件比它宽容：
  * 用这个兜底值继续尝试，并在日志里警告。理由是宁可用一个稍旧的版本号试，
- * 也别让用户完全无法签到 —— 后端对 `version` 并不强校验
- * （反证：Go 侧一直发假值 `0.1.0` 也未导致失败）。
+ * 也别让用户完全无法签到。
  *
- * 取值来自 2026 年实测的最后一个已知版本；随着客户端更新会逐渐变旧。
+ * 取值对齐官方开源仓库（netease-youdao/LobsterAI）`package.json` 的当前
+ * 版本（2026-12-16 核对为 `2026.12.11`）；随官方发版更新。
  */
-export const LOBSTERAI_FALLBACK_CLIENT_VERSION = '2026.9.4'
+export const LOBSTERAI_FALLBACK_CLIENT_VERSION = '2026.12.11'
 
 /**
  * 客户端能力声明（`X-LobsterAI-Client-Capabilities` 头）。
  *
- * 两个能力**都必须声明**，各自解决一个具体问题（2026-09-17 真实凭据实测）：
+ * **与官方开源客户端逐项对齐**（netease-youdao/LobsterAI
+ * `src/shared/providers/modelRuntimeProfiles.ts:23-29` 的
+ * `LOBSTERAI_CLIENT_CAPABILITIES`，顺序也一致）：
  *
+ * - `virtual-models-v1`：虚拟模型（yd-fast / yd-ultra）解析协议；
  * - `kimi-k3-agentic-v1`：**模型列表的准入条件**。不带该能力时
- *   `/api/models/available` 只返回 25 个模型且**没有 `kimi-k3`**；带上才 26 个。
- *   该值来自 `internal/upstream/client.go:99` 的硬编码。
- * - `thinking-level-control-v1`：**思考档位协议的前提**。`reasoning_effort`
- *   的常规档位（low/high/max/xhigh）不需要它，但 `"off"`（关闭思考）
- *   在**不带**该能力时服务端直接 HTTP 500（`{"code":500,"message":"服务器内部错误"}`），
- *   带上则正常返回。也就是说「关掉思考」这条协议要先声明支持它。
+ *   `/api/models/available` 不返回 `kimi-k3`（2026-09-17 实测 25 vs 26 个）；
+ * - `thinking-level-control-v1`：**思考档位协议的前提**。`reasoning_effort: "off"`
+ *   在不带该能力时服务端直接 HTTP 500（2026-09-17 实测）；
+ * - `upstream-error-details-v1`：上游错误详情透传协议；
+ * - `context-window-selection-v1`：上下文窗口选择协议
+ *   （官方 `modelContextWindow.ts` 的 `CONTEXT_WINDOW_SELECTION_CAPABILITY`）。
  *
- * 顺序无关（两种顺序都实测通过），但保持与 IDE 的
- * `LOBSTERAI_CLIENT_CAPABILITIES`（`modelRuntimeProfiles.js`）一致的排列。
+ * ⚠️ 历史上本插件只发中间两项 —— 与官方客户端的能力指纹不一致，
+ * 属于可被服务端识别的第三方特征，已补齐。
  */
 export const LOBSTERAI_CLIENT_CAPABILITIES
-  = 'kimi-k3-agentic-v1,thinking-level-control-v1'
+  = 'virtual-models-v1,kimi-k3-agentic-v1,thinking-level-control-v1,upstream-error-details-v1,context-window-selection-v1'
 
 /**
- * User-Agent。
+ * User-Agent 前缀；完整 UA 为 `LobsterAI/<clientVersion>`（动态真值）。
  *
- * 原样照抄 `client.go:21` 的 `clientUA = "LobsterAI/0.1.0"`。
+ * 官方客户端（Electron）不显式设置 UA，`net.fetch` 的默认 UA 里携带
+ * `LobsterAI/<appVersion>`；本插件按 qoder/trae 渠道的同款策略让 UA 跟随
+ * 动态解析的真版本号。
  *
- * **刻意不跟着真版本号改**：Go 侧用这个 UA 是实测可用的，而
- * `X-LobsterAI-Client-Version` 头用真值 `2026.9.4`（见下方说明）。
- * 若同时改两处，一旦服务端行为变化将无法归因是哪一个导致的，
- * 故先只改有确定依据的那一个（版本头），UA 待单独实测。
+ * ⚠️ 历史上这里是从 Go 桥接层照抄的**静态假值 `LobsterAI/0.1.0`** ——
+ * 官方从未发布过 0.1.0，且与 `X-LobsterAI-Client-Version` 头的真版本号
+ * 自相矛盾，是最容易被风控识别的指纹之一（2026-12-16 更正）。
  */
-export const LOBSTERAI_USER_AGENT = 'LobsterAI/0.1.0'
+export const LOBSTERAI_USER_AGENT_PREFIX = 'LobsterAI'
 
 /**
  * LobsterAI 产品配置。
@@ -123,8 +127,8 @@ export interface LobsteraiProduct {
   clientVersionApi: string
   /** 版本号动态拉取失败时的兜底值。 */
   fallbackClientVersion: string
-  /** `User-Agent` 头取值。 */
-  userAgent: string
+  /** `User-Agent` 头取值前缀；完整 UA 为 `<前缀>/<动态版本>`。 */
+  userAgentPrefix: string
   /** `X-LobsterAI-Client-Capabilities` 头取值。 */
   clientCapabilities: string
   /** 默认凭据 ref（无账号池时的单凭据回退）。 */
@@ -183,7 +187,7 @@ export const LOBSTERAI: LobsteraiProduct = {
   apiBase: LOBSTERAI_API_BASE,
   clientVersionApi: LOBSTERAI_CLIENT_VERSION_API,
   fallbackClientVersion: LOBSTERAI_FALLBACK_CLIENT_VERSION,
-  userAgent: LOBSTERAI_USER_AGENT,
+  userAgentPrefix: LOBSTERAI_USER_AGENT_PREFIX,
   clientCapabilities: LOBSTERAI_CLIENT_CAPABILITIES,
   defaultCredentialRef: 'LOBSTERAI_ACCESS_TOKEN',
   fallbackModels: LOBSTERAI_FALLBACK_MODELS,

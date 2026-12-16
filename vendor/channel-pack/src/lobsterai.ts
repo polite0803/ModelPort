@@ -15,7 +15,7 @@
  * 唯一例外是 chat 端点 —— 它返回**裸 SSE，不套信封**。
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { jwtExpiresAtMs } from './credential-expiry.js'
 import type { LobsteraiProduct } from './lobsterai-product.js'
 
@@ -41,6 +41,26 @@ export const LOBSTERAI_CALLBACK_PATH = '/auth/callback'
 
 /** 控制面请求超时（毫秒）；对话流式请求不适用。 */
 export const LOBSTERAI_REQUEST_TIMEOUT_MS = 30_000
+
+/**
+ * keyfrom 渠道归因值（exchange / refresh / models / profile-summary 共用）。
+ *
+ * **来源：官方开源客户端**（netease-youdao/LobsterAI）：
+ * - `src/shared/keyfrom/constants.ts`：`DefaultKeyfrom.Official = 'official'`；
+ * - `src/main/libs/keyfromAttribution.ts`：`firstKeyfrom` / `latestKeyfrom`
+ *   是**发行渠道归因串**（合法形态 `^[a-z0-9_-]{1,64}$`，非法值一律归一化为
+ *   `'official'`），`firstKeyfrom` 持久化首次安装时的渠道、`latestKeyfrom`
+ *   随当前构建渠道更新；
+ * - `src/main/main.ts` 的 `buildKeyfromPayload()`：两个字段原样进
+ *   exchange / refresh 请求体与 models / profile-summary 的 query。
+ *
+ * ⚠️ **历史缺陷（2026-12-16 更正）**：本插件此前照 Go 桥接层
+ * （lobsterai2api）把这两个字段当成**毫秒时间戳**发送。官方客户端从不发
+ * 时间戳，这是与官方身份载荷最刺眼的偏差，属于风控可直接判别的特征。
+ * 现恒发 `'official'`（官方默认构建的唯一渠道值）；旧凭据里残留的时间戳
+ * 字段不再被读取，续期落盘时也会被归一化。
+ */
+export const LOBSTERAI_KEYFROM = 'official'
 /** 登录流程总超时（毫秒）；对齐 `main.go:36` 的 10 分钟回调窗口。 */
 export const LOBSTERAI_LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 
@@ -82,7 +102,12 @@ export interface LobsteraiCredential {
   expires_at?: string
   /** 用户唯一 ID（账号池去重、候选排序的标识）。 */
   uid?: string
-  /** 有道 yid（用于 refresh 请求体，与 uid 不一定相同）。 */
+  /**
+   * refresh / models 身份载荷里的 `userId`。
+   *
+   * 官方 `getAuthUserId()`（main.ts）的取值顺序是 **`user.yid` 优先**、
+   * 其次 `user.userId` —— 与 `uid`（本地账号标识）不是同一回事。
+   */
   user_id?: string
   /** 昵称（UI 展示）。 */
   nickname?: string
@@ -94,9 +119,9 @@ export interface LobsteraiCredential {
    * 它是服务端识别「同一安装」的依据。
    */
   uuid?: string
-  /** 首次登录时间戳（毫秒字符串，exchange/refresh 必带）。 */
+  /** 首次渠道归因（恒为 {@link LOBSTERAI_KEYFROM}；旧凭据可能是历史遗留的时间戳，读取时忽略）。 */
   first_keyfrom?: string
-  /** 最近活动时间戳（毫秒字符串，**每次刷新后更新**）。 */
+  /** 当前渠道归因（恒为 {@link LOBSTERAI_KEYFROM}；旧凭据可能是历史遗留的时间戳，读取时忽略）。 */
   latest_keyfrom?: string
 }
 
@@ -276,27 +301,26 @@ export function isLobsteraiRefreshable(credential: LobsteraiCredential): boolean
 /**
  * 构造 `keyfrom` 身份载荷。
  *
- * 对应 Go 的 `Auth.KeyfromBody()`（`auth.go:37-50`）。三个字段的含义：
+ * 对应官方客户端 `main.ts` 的 `buildKeyfromPayload()`：
  *
- * - `firstKeyfrom` —— 首次登录时间戳，标识「这个账号是什么时候开始用的」；
- * - `latestKeyfrom` —— 最近活动时间戳，随每次调用更新；
- * - `version` —— 客户端版本号（**动态真值**，见 §7.2 R11 的说明）；
+ * - `firstKeyfrom` / `latestKeyfrom` —— **渠道归因串，恒为 `'official'`**
+ *   （见 {@link LOBSTERAI_KEYFROM}；不是时间戳！）；
+ * - `version` —— 客户端版本号（动态真值）；
  * - `uuid` / `userId` —— 可选，缺失时不带该键（而非带空串）。
  *
- * `uuid` / `userId` 缺省时**删除键**而不是写空串：Go 的 `if a.Uuid != ""`
- * 就是「有才带」，空串可能被服务端当成非法值。
+ * `uuid` / `userId` 缺省时**删除键**而不是写空串：官方 `buildKeyfromPayload`
+ * 就是 `...(uuid ? { uuid } : {})` 的「有才带」，空串可能被服务端当成非法值。
+ *
+ * 旧凭据里 `first_keyfrom` / `latest_keyfrom` 残留的时间戳**刻意不读**：
+ * 那是 Go 桥接层的错误形态，原样回发只会延续错误指纹。
  */
 export function lobsteraiKeyfromBody(
   credential: LobsteraiCredential,
   clientVersion: string,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
-    firstKeyfrom: credential.first_keyfrom ?? '',
-    // 直接用凭据里**存储的**值，不取当前时刻 —— 严格对齐 Go 的
-    // `KeyfromBody()`（`auth.go:37-50`）：它读的就是 `a.LatestKeyfrom`，
-    // 而 `RefreshToken`（`client.go:137-145`）从不更新该字段。
-    // 因此 Go 每次续期发的都是「登录时的那一刻」，本插件照做。
-    latestKeyfrom: credential.latest_keyfrom ?? '',
+    firstKeyfrom: LOBSTERAI_KEYFROM,
+    latestKeyfrom: LOBSTERAI_KEYFROM,
     version: clientVersion,
   }
   if (credential.uuid !== undefined && credential.uuid.length > 0) body.uuid = credential.uuid
@@ -305,11 +329,30 @@ export function lobsteraiKeyfromBody(
 }
 
 /**
+ * 构造 keyfrom 身份载荷的 query 串（models / profile-summary 共用）。
+ *
+ * 官方对这两个 GET 端点都走 `appendKeyfromQuery()`（main.ts:6159-6168）：
+ * `firstKeyfrom` / `latestKeyfrom` / `uuid` / `userId` / `version` 全部作为
+ * query 参数，空值跳过。**不含 `refreshToken`** —— 放进 query 既是信息泄露
+ * （会进服务端访问日志），也不是这些端点的预期输入。
+ */
+export function buildLobsteraiKeyfromQuery(
+  credential: LobsteraiCredential,
+  clientVersion: string,
+): string {
+  const body = lobsteraiKeyfromBody(credential, clientVersion)
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(body)) {
+    if (typeof value === 'string' && value.length > 0) params.set(key, value)
+  }
+  return params.toString()
+}
+
+/**
  * 构造续期请求体 = keyfrom 载荷 + `refreshToken`。
  *
- * `latestKeyfrom` 与 `firstKeyfrom` 都用**凭据里存储的原值**，不取当前时刻
- * （对齐 Go：`KeyfromBody()` 读 `a.LatestKeyfrom`，而 `RefreshToken`
- * 从不更新该字段）。详见 {@link lobsteraiKeyfromBody} 的说明。
+ * 与官方 `buildRefreshRequestBody`（main.ts:6220，
+ * `JSON.stringify(withKeyfromBody({ refreshToken }))`）逐字段一致。
  *
  * 注意 `version` 由调用方传入而非在函数内取全局缓存：这样本函数是纯函数、
  * 可完整单测，也不把「版本号从哪来」这个决策硬编码进来。
@@ -398,12 +441,13 @@ export function resolveLobsteraiUid(payload: LobsteraiTokenPayload): string {
  * 3. 都拿不到则留空（`credentialExpiresAtMs` 会再尝试 JWT，仍失败则
  *    「不判定过期」——见 `isLobsteraiExpired`）。
  *
- * `uuid` / `first_keyfrom` / `latest_keyfrom` 必须由调用方提供 ——
- * 它们不在响应里，而是登录流程自己生成的状态（见 `lobsterai-oauth.ts`）。
+ * `uuid` 必须由调用方提供 —— 它不在响应里，而是登录流程自己生成的
+ * 安装标识（见 `lobsterai-oauth.ts`）。`first_keyfrom` / `latest_keyfrom`
+ * 恒写 {@link LOBSTERAI_KEYFROM}（渠道归因，见常量说明）。
  */
 export function buildLobsteraiCredential(
   payload: LobsteraiTokenPayload,
-  session: { uuid: string; firstKeyfrom: string; latestKeyfrom: string },
+  session: { uuid: string },
 ): LobsteraiCredential {
   const expiresAt = payload.expiresIn !== undefined && payload.expiresIn > 0
     ? String(Date.now() + payload.expiresIn * 1000)
@@ -417,29 +461,27 @@ export function buildLobsteraiCredential(
     refresh_token: payload.refreshToken,
     expires_at: expiresAt,
     uid,
-    user_id: payload.accountUserId !== undefined && payload.accountUserId.length > 0
-      ? payload.accountUserId
-      : (payload.yid ?? ''),
+    // 官方 `getAuthUserId()`：**yid 优先**，其次 userId（与旧实现相反，
+    // 2026-12-16 按官方 main.ts 更正）。
+    user_id: payload.yid !== undefined && payload.yid.length > 0
+      ? payload.yid
+      : (payload.accountUserId ?? ''),
     nickname: payload.nickname ?? '',
     uuid: session.uuid,
-    first_keyfrom: session.firstKeyfrom,
-    latest_keyfrom: session.latestKeyfrom,
+    first_keyfrom: LOBSTERAI_KEYFROM,
+    latest_keyfrom: LOBSTERAI_KEYFROM,
   }
 }
 
 /**
  * 用续期结果更新凭据（保留服务端未返回的字段）。
  *
- * **所有身份字段一律沿用旧值**（`uuid` / `first_keyfrom` / `latest_keyfrom`
- * / `uid` / `user_id` / `nickname`）：LobsterAI 的 refresh 响应只带令牌，
- * 不含 account 对象。
+ * 身份字段 `uuid` / `uid` / `user_id` / `nickname` 一律沿用旧值：
+ * LobsterAI 的 refresh 响应只带令牌，不含 account 对象。
  *
- * ⚠️ `latest_keyfrom` **刻意不更新为当前时刻**（虽然字段名叫「最近活动」）——
- * 严格对齐 Go：`RefreshToken`（`client.go:137-145`）只改 token 与过期时间，
- * `LatestKeyfrom` 永久停留在登录时那一刻，续期时原样回发。
- * 语义上「刷新即活动、理应更新」是更直觉的读法，但 Go 是唯一在生产验证过的
- * 实现；若服务端对该字段有校验，自作聪明地更新会让续期失败，
- * 而这不是能从代码推导出来的，需要实测支撑（见计划文档 §7.2）。
+ * `first_keyfrom` / `latest_keyfrom` 落盘时**归一化为 `'official'`**：
+ * 旧凭据里残留的时间戳是 Go 桥接层的错误形态（见 {@link LOBSTERAI_KEYFROM}），
+ * 每续期一次就顺手纠正一次存储；请求侧 `lobsteraiKeyfromBody` 本就不再读它们。
  */
 export function applyLobsteraiRefresh(
   previous: LobsteraiCredential,
@@ -458,10 +500,35 @@ export function applyLobsteraiRefresh(
     // refresh 响应可能不返回新 refreshToken（沿用旧的），不能覆盖成空串。
     refresh_token: payload.refreshToken.length > 0 ? payload.refreshToken : previous.refresh_token,
     expires_at: expiresAt,
+    first_keyfrom: LOBSTERAI_KEYFROM,
+    latest_keyfrom: LOBSTERAI_KEYFROM,
   }
 }
 
 // ── 请求头 ──
+
+/**
+ * 完整 User-Agent：`LobsterAI/<clientVersion>`。
+ *
+ * 缺省版本时用产品兜底值（版本解析失败场景），绝不发与版本头矛盾的
+ * 静态假值（历史教训见 `LOBSTERAI_USER_AGENT_PREFIX`）。
+ */
+export function lobsteraiUserAgent(product: LobsteraiProduct, clientVersion?: string): string {
+  return `${product.userAgentPrefix}/${clientVersion ?? product.fallbackClientVersion}`
+}
+
+/**
+ * 生成 W3C `traceparent`（`00-<32hex traceId>-<16hex spanId>-01`）。
+ *
+ * 官方客户端对**每一个**发往 `/api/proxy/v1/*` 的请求都带该头 ——
+ * 没有 Cowork 会话的请求也会现场生成 trace/span id（`openclawTokenProxy.ts`
+ * 的 `createProxyRequestTrace`：「Requests outside a traced run still get ids
+ * so client and server logs match」）。本插件没有会话概念，与官方「无会话
+ * native run」的形态一致：每次请求生成一对新 id。
+ */
+export function createLobsteraiTraceparent(): string {
+  return `00-${randomBytes(16).toString('hex')}-${randomBytes(8).toString('hex')}-01`
+}
 
 /**
  * 构造带 Bearer 的通用请求头。
@@ -470,26 +537,24 @@ export function lobsteraiAuthHeaders(
   credential: LobsteraiCredential,
   product: LobsteraiProduct,
   accept = 'application/json',
+  clientVersion?: string,
 ): Record<string, string> {
   return {
     Authorization: `Bearer ${credential.access_token}`,
     Accept: accept,
     'Content-Type': 'application/json',
-    'User-Agent': product.userAgent,
+    'User-Agent': lobsteraiUserAgent(product, clientVersion),
   }
 }
 
 /**
  * 构造对话请求头。
  *
- * 比 {@link lobsteraiAuthHeaders} 多两个 `X-LobsterAI-Client-*` 头，
- * `Accept` 为 SSE。这两个头来自 `client.go:94-101` 的实测实现：
- * `Capabilities` 声明客户端支持的 agentic 协议版本（影响工具调用行为），
- * `Version` 是客户端版本号（**用动态真值**，见下方说明）。
- *
- * 注意 `X-LobsterAI-Client-Version` 用传入的 `clientVersion` 而非
- * `product.fallbackClientVersion`：Go 侧一直发假值 `0.1.0` 未被拒绝，
- * 说明服务端不强校验，但**没有理由继续发假值**。
+ * 比 {@link lobsteraiAuthHeaders} 多 `X-LobsterAI-Client-*` 两个头与
+ * `traceparent`，`Accept` 为 SSE。与官方 `buildUpstreamRequestHeaders`
+ * （`openclawTokenProxy.ts:1626-1654`）对齐：
+ * `Capabilities` 声明客户端支持的协议能力（完整五项，见产品配置），
+ * `Version` 是客户端版本号（动态真值），`traceparent` 每请求生成。
  */
 export function lobsteraiChatHeaders(
   credential: LobsteraiCredential,
@@ -497,9 +562,10 @@ export function lobsteraiChatHeaders(
   clientVersion: string,
 ): Record<string, string> {
   return {
-    ...lobsteraiAuthHeaders(credential, product, 'text/event-stream, application/json'),
+    ...lobsteraiAuthHeaders(credential, product, 'text/event-stream, application/json', clientVersion),
     'X-LobsterAI-Client-Capabilities': product.clientCapabilities,
     'X-LobsterAI-Client-Version': clientVersion,
+    traceparent: createLobsteraiTraceparent(),
   }
 }
 
@@ -525,7 +591,7 @@ export function lobsteraiModelsHeaders(
   clientVersion: string,
 ): Record<string, string> {
   return {
-    ...lobsteraiAuthHeaders(credential, product, 'application/json'),
+    ...lobsteraiAuthHeaders(credential, product, 'application/json', clientVersion),
     'X-LobsterAI-Client-Capabilities': product.clientCapabilities,
     'X-LobsterAI-Client-Version': clientVersion,
   }
@@ -538,11 +604,14 @@ export function lobsteraiModelsHeaders(
  * 续期时服务端只认请求体里的 `refreshToken`（`auth.go:104-108` 的
  * `authHeaders` 同样不设该头）。
  */
-export function lobsteraiAnonymousHeaders(product: LobsteraiProduct): Record<string, string> {
+export function lobsteraiAnonymousHeaders(
+  product: LobsteraiProduct,
+  clientVersion?: string,
+): Record<string, string> {
   return {
     Accept: 'application/json',
     'Content-Type': 'application/json',
-    'User-Agent': product.userAgent,
+    'User-Agent': lobsteraiUserAgent(product, clientVersion),
   }
 }
 
@@ -626,7 +695,7 @@ export class LobsteraiClientVersionResolver {
     try {
       const response = await fetched(product.clientVersionApi, {
         method: 'GET',
-        headers: { Accept: 'application/json', 'User-Agent': product.userAgent },
+        headers: { Accept: 'application/json', 'User-Agent': lobsteraiUserAgent(product) },
         signal: AbortSignal.timeout(LOBSTERAI_REQUEST_TIMEOUT_MS),
       })
       if (response.ok) {

@@ -138,7 +138,12 @@ test('正常响应：总额取 totalCreditsRemaining，明细按 label 建包；
   const legacy = await fetchLobsteraiCreditBalance(CREDENTIAL, LOBSTERAI, b.fetcher)
   assert.equal(legacy.total, 5297.72, '旧的只要数值的签名行为不变（余额门控依赖它）')
 
-  assert.match(a.urls[0], /\/api\/user\/profile-summary$/)
+  // 官方客户端对 profile-summary 走 appendKeyfromQuery：必须带 keyfrom 身份载荷。
+  assert.match(a.urls[0], /\/api\/user\/profile-summary\?/)
+  const parsed = new URL(a.urls[0])
+  assert.equal(parsed.searchParams.get('firstKeyfrom'), 'official')
+  assert.equal(parsed.searchParams.get('latestKeyfrom'), 'official')
+  assert.ok(parsed.searchParams.get('version'), 'query 必须带客户端版本号')
 })
 
 test('负数读数 clamp 到 0，不显示成欠费', async (t) => {

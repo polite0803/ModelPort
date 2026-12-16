@@ -11,7 +11,7 @@ import type { ChannelDefinition } from '../../../shared/channels'
 export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
   {
     id: 'lobsterai',
-    upstreamIdentity: { declared: 'User-Agent: LobsterAI/0.1.0 · X-LobsterAI-Client-Version: 官方最新版本', risk: 'high' },
+    upstreamIdentity: { declared: 'User-Agent: LobsterAI/<动态版本> · X-LobsterAI-Client-Version: 官方最新版本 · keyfrom=official（对齐开源官方客户端）', risk: 'high' },
     name: 'LobsterAI (有道)',
     vendor: '有道',
     loginKind: 'browser',

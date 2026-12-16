@@ -4354,7 +4354,9 @@ function registerChannelPackEndpoints(
           }
           const values = await collectCreditBalances<LobsteraiCredential, typeof LOBSTERAI>(accounts, LOBSTERAI, {
             resolve: (ref) => ctx.credentials.resolve(ref),
-            fetchBalanceDetailed: (credential, product) => fetchLobsteraiCreditBalanceDetailed(credential, product),
+            fetchBalanceDetailed: async (credential, product) => fetchLobsteraiCreditBalanceDetailed(
+              credential, product, undefined, await lobsterai.resolveClientVersion(),
+            ),
             warn: (msg) => ctx.logger?.warn?.(msg),
           })
           // ⚠️ LobsterAI 也回传窗口天数（用户报障「账号的积分没按长期、临时方式

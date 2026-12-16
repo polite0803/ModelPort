@@ -25,9 +25,9 @@ import {
   LOBSTERAI_CHAT_PATH,
   LOBSTERAI_MODELS_PATH,
   LOBSTERAI_REQUEST_TIMEOUT_MS,
+  buildLobsteraiKeyfromQuery,
   isLobsteraiExpired,
   lobsteraiChatHeaders,
-  lobsteraiKeyfromBody,
   readNumberField,
   readStringField,
   type LobsteraiCredential,
@@ -329,21 +329,15 @@ export function parseLobsteraiModels(body: unknown): LobsteraiRemoteModel[] {
 /**
  * 构造模型列表请求的 query 串（keyfrom 身份载荷）。
  *
- * 注意**不含 `refreshToken`** —— `client.go:229-241` 只用了 `KeyfromBody()`
- * 的字段（firstKeyfrom/latestKeyfrom/version/uuid/userId）。
- * 把 refreshToken 放进 query 既是信息泄露（会进服务端访问日志），
- * 也不是该端点的预期输入。
+ * 实现已收敛到 `buildLobsteraiKeyfromQuery`（lobsterai.ts）——
+ * profile-summary 用的是同一份身份载荷（官方 `appendKeyfromQuery`），
+ * 两处各写一份迟早分叉。本导出仅为兼容既有调用方保留。
  */
 export function buildLobsteraiModelsQuery(
   credential: LobsteraiCredential,
   clientVersion: string,
 ): string {
-  const body = lobsteraiKeyfromBody(credential, clientVersion)
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(body)) {
-    if (typeof value === 'string' && value.length > 0) params.set(key, value)
-  }
-  return params.toString()
+  return buildLobsteraiKeyfromQuery(credential, clientVersion)
 }
 
 /** `LobsteraiAdapter` 的构造选项。 */

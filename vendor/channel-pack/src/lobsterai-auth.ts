@@ -5,8 +5,9 @@
  *    会把网络抖动也当成终态而停止续期；本实现按 HTTP 状态码 +
  *    `classifyLobsteraiError` 的 `session-dead` 判定，其余错误交给
  *    `RefreshScheduler` 走可重试路径。
- * 2. **凭据里必须回写 `latest_keyfrom`**（LobsterAI 的续期请求体不是只带
- *    refreshToken，还要带身份字段；见 `lobsteraiRefreshBody`）。
+ * 2. **续期请求体带 keyfrom 身份载荷**（与官方 `withKeyfromBody` 一致：
+ *    `firstKeyfrom`/`latestKeyfrom` 恒为渠道串 `'official'`，外加
+ *    `uuid`/`userId`/`version`；见 `lobsteraiRefreshBody`）。
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -284,7 +285,7 @@ export class LobsteraiAuth extends Service {
    */
   async loginWithCode(
     code: string,
-    session: { uuid: string; firstKeyfrom: string },
+    session: { uuid: string },
     options: { refName?: string; accountId?: string; pool?: AccountPool } = {},
   ): Promise<LobsteraiLoginResult> {
     this.active = true
@@ -488,7 +489,7 @@ export class LobsteraiAuth extends Service {
     try {
       response = await this.fetchImpl(`${this.product.apiBase}${LOBSTERAI_REFRESH_PATH}`, {
         method: 'POST',
-        headers: lobsteraiAnonymousHeaders(this.product),
+        headers: lobsteraiAnonymousHeaders(this.product, clientVersion),
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(LOBSTERAI_REQUEST_TIMEOUT_MS),
       })

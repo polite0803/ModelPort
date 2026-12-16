@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { LOBSTERAI_REQUEST_TIMEOUT_MS, parseLobsteraiEnvelope } from './lobsterai.js'
+import { LOBSTERAI_REQUEST_TIMEOUT_MS, buildLobsteraiKeyfromQuery, parseLobsteraiEnvelope } from './lobsterai.js'
 import { lobsteraiAuthHeaders, type LobsteraiCredential } from './lobsterai.js'
 import type { LobsteraiProduct } from './lobsterai-product.js'
 import type { ClaimOutcome, CreditBalance, CreditPackage } from './credits.js'
@@ -86,12 +86,12 @@ async function requestJson(
   credential: LobsteraiCredential,
   product: LobsteraiProduct,
   fetcher: typeof fetch,
-  init: { method: 'GET' | 'POST'; body?: string } = { method: 'GET' },
+  init: { method: 'GET' | 'POST'; body?: string; clientVersion?: string } = { method: 'GET' },
 ): Promise<PostResult> {
   try {
     const response = await fetcher(url, {
       method: init.method,
-      headers: lobsteraiAuthHeaders(credential, product),
+      headers: lobsteraiAuthHeaders(credential, product, 'application/json', init.clientVersion),
       ...init.body === undefined ? {} : { body: init.body },
       signal: AbortSignal.timeout(LOBSTERAI_REQUEST_TIMEOUT_MS),
     })
@@ -173,7 +173,7 @@ export async function fetchLobsteraiActivitySlot(
   })
   const result = await requestJson(
     `${product.apiBase}${LOBSTERAI_ACTIVITY_SLOT_PATH}?${query.toString()}`,
-    credential, product, fetcher,
+    credential, product, fetcher, { method: 'GET', clientVersion },
   )
   if (!result.ok) return null
   const envelope = parseLobsteraiEnvelope(result.body)
@@ -322,10 +322,15 @@ export async function fetchLobsteraiCreditBalanceDetailed(
   credential: LobsteraiCredential,
   product: LobsteraiProduct,
   fetcher: typeof fetch = fetch,
+  clientVersion?: string,
 ): Promise<LobsteraiBalanceResult> {
-  const result = await requestJson(
-    `${product.apiBase}${LOBSTERAI_PROFILE_SUMMARY_PATH}`, credential, product, fetcher,
-  )
+  // 官方对 profile-summary 同样走 `appendKeyfromQuery()`（main.ts:9596）：
+  // keyfrom 身份载荷（firstKeyfrom/latestKeyfrom/uuid/userId/version）必须
+  // 作为 query 带上。历史实现裸请求该端点，与官方流量形态不一致。
+  const version = clientVersion ?? product.fallbackClientVersion
+  const query = buildLobsteraiKeyfromQuery(credential, version)
+  const url = `${product.apiBase}${LOBSTERAI_PROFILE_SUMMARY_PATH}${query.length > 0 ? `?${query}` : ''}`
+  const result = await requestJson(url, credential, product, fetcher, { method: 'GET', clientVersion: version })
   if (!result.ok) return { balance: null, error: result.message }
   const envelope = parseLobsteraiEnvelope(result.body)
   if (!envelope.ok) return { balance: null, error: `上游返回：${envelope.message}` }
@@ -423,8 +428,9 @@ export async function fetchLobsteraiCreditBalance(
   credential: LobsteraiCredential,
   product: LobsteraiProduct,
   fetcher: typeof fetch = fetch,
+  clientVersion?: string,
 ): Promise<CreditBalance | null> {
-  return (await fetchLobsteraiCreditBalanceDetailed(credential, product, fetcher)).balance
+  return (await fetchLobsteraiCreditBalanceDetailed(credential, product, fetcher, clientVersion)).balance
 }
 
 /**
