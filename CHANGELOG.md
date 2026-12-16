@@ -8,6 +8,121 @@
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-16
+
+版本边界：tag `v1.10.0`（相对 `v1.8.44`）。此前 1.8.45 – 1.9.9 共 15 个版本只升了版本号、
+未写日志，本节一次性补齐。主题是**账号渠道的大扩容与登录链路收口**：新增 Nuwax、天翼云
+星辰 TokenHub 等渠道，豆包/MiMo 改走官方网页扫码登录；同时把「登录完成后 finish 必败」
+的竞态、验证码卡死、创建会话 406 这类登录链路上的形态级缺陷逐个修掉。聚合侧则补上了
+京东云套餐目录的平台旗标与上游拒绝理由的显性化。
+
+### Added（新增）
+
+- **Nuwax 账号渠道**：`nuwax-product` / `nuwax` / `nuwax-credits` / `nuwax-auth` / `nuwax-adapter`
+  五件套接入渠道包，积分走官方 `GET /api/credit/summary`（桌面端「我的订阅」同源端点），
+  主数字是「剩余积分」，凭据失效或网络异常 fail-open 返回 `null` + 原因，绝不写 0 冒充
+  余额为零。官方全 bundle 无 claim/sign 领取端点，`dailyCheckin` 保持 false。 (`a0e8f42`, `42b687e`, `62ed17a`)
+
+- **天翼云星辰 TokenHub 聚合条目**：OpenAI 兼容 `/v1` 接入，附免费量包说明与 Key 添加回归测试。 (`fe530e0`, `fe27c67`)
+
+- **豆包官方网页扫码登录**：主进程开隐藏临时窗口加载官方登录页，由官方 JS 生成二维码，
+  以 data URL 经 `doubao:loginProgress` 事件回渲染层，Cookie 只留主进程、finish 才落盘；
+  host 的 `openBrowserLogin` 增 hidden / onProgress / reveal / cancel，渲染层按 jobId 认进度事件。
+  无头宿主上该通道进管理面 RPC `NOT_EXPOSED` 名单。 (`b78a60a`)
+
+- **京东云 plan 端点同步改走平台目录旗标**：实测 `tokenPlan` 端点的 `GET /models` 返回平台
+  全量目录（392 条 `cl-*` 官方短代号），逐个调未覆盖模型一律 403 `PERMISSION_DENIED「No
+  permission」`，而套餐模型 `maas-token-latest` 200 通过 —— 目录清单 ≠ 套餐权限。`AggregateEntry`
+  新增 `platformWideModelList` 旗标，声明条目的在线同步不出网、账本对齐目录基线 `models`，
+  `modelSource` 按 `catalog` 上报；面板对 catalog 结果走专用提示「已对齐目录基线，本次同步未出网」。 (`9f48832`)
+
+- **聚合网络失败归层与瞬时重试**：新增 `networkErrors.ts`，按 `ECONNREFUSED` / `ENOTFOUND` /
+  `EAI_AGAIN` / `ECONNRESET` / 超时 / TLS 归 6 层 `errorKind`，detail 补「实际目标 域名:端口」，
+  瞬时失败隔 1.5s 自动重试一次（超时 / TLS 不重），最终失败落 app 日志；`errorKind` 经 shared
+  类型与 IPC 透传界面，五个展示点改中/英人话文案，axios 英文原文不再进 UI。 (`81464e0`)
+
+### Fixed（修复）
+
+- **LobsterAI 渠道身份对齐官方开源客户端（防封控）**：`firstKeyfrom` / `latestKeyfrom` 从错误的
+  毫秒时间戳改为官方归因串 `official`（旧凭据续期时归一化自愈）；补齐官方完整五项
+  `X-LobsterAI-Client-Capabilities`；User-Agent 改为 `LobsterAI/<动态版本>` 并移除官方从未发布
+  的静态假值 `LobsterAI/0.1.0`；`user_id` 按官方顺序取 `yid` 优先；`profile-summary` 补 keyfrom
+  query；chat 请求补 W3C `traceparent`；兜底客户端版本更新为 2026.12.11。 (`a5de551`)
+
+- **网页登录成功后 finish 必败的竞态与二维码热链裂图**：登录任务在 result 落定时就地删除，
+  导致 finish 时任务已不在、扫码/短信登录成功后 100% 报「登录失败」；改为成功结果留给 finish
+  消费完再删。shell 的 `browserLoginFinish` 捕获异常并把真实原因带回界面。二维码在登录页自身
+  上下文带 Cookie 转 data URL 回传，不再热链官方图床（豆包/小米防盗链裂图）；二维码 onError
+  时自动弹出官方登录窗口。 (`1d4cfd5`)
+
+- **Nuwax 短信登录接入官方阿里云验证码，修复「校验参数异常」**：上游 `code/send` 现强校验
+  `captchaVerifyParam`，不带一律 `code:0001「校验参数异常」`。服务端新增 `/nuwax/captcha-config`
+  从官方公开 `/api/tenant/config` 实时读 `captchaSceneId` / `captchaPrefix`（只暴露这两字段，
+  密钥字段不外泄）；本地页加载阿里云验证码 SDK，点「发送验证码」先完成验证、把 token 作为
+  `captchaVerifyParam` 发上游。 (`50d5e6c`)
+
+- **Nuwax 短信登录页验证码卡在「正在发送…」**：官方阿里云验证码 SDK 的失败回调是 `fail` /
+  `onError` 而非 `error`，原实现只挂 `error` 且 `runCaptcha()` 无超时，Promise 永久 pending、
+  按钮停在「正在发送…」。改为按官方机制初始化并在点击发送时 `show()` 触发验证，初始化 20s /
+  验证 30s 硬超时，粘入的 `+86` 手机号规范化为 11 位。 (`60c60c0`)
+
+- **Nuwax `conversation/add` 创建会话 406**：该端点返回 JSON 而非 SSE，此前复用 chat 通道的
+  `nuwaxOpenApiHeaders`（`Accept: text/event-stream`）被服务端以 HTTP 406 拒绝，用户看到
+  「创建会话失败（HTTP 406）」；改用 `nuwaxOpenApiJsonHeaders`（`Accept: application/json`），
+  与同通道 `agent/add` 一致。 (`c8a01d0`)
+
+- **provider.status 按供应商隔离，杜绝单一适配器故障清空全部账号渠道**：1.8.46/47 新进
+  的 doubao / qwenwork 适配器未实现 `listAllModels`，provider.status RPC 调 `undefined()`
+  整包崩溃，宿主按全失败处理把各渠道账号数算成 0、`applyChannel` 一次性 `dropProvider`，
+  升级后几十个账号记录被抹掉、所有渠道变 `not_configured`。channel-pack-rpc 两处 `listAllModels`
+  加可选调用守卫，provider.status 循环逐供应商 try/catch，单家故障只进新增 `failed` 清单；
+  `RpcProviderStatusResponse` 增 `failed?: string[]`；doubao-adapter / qwenwork-llm 补齐
+  `listAllModels`（缺省走 fallback 目录）；宿主侧 packStatus 整包失败不再 dropProvider。 (`9a39dad`)
+
+- **qwenwork 上游错误状态码丢失**：上游错误帧里的 `code` / `status` 此前被普通 Error 丢掉、
+  宿主兜成 502、auto 路由多家失败后收口成 503 `no_available_model`；协议层把机读事实传到
+  `LlmError`，避免误判账号故障。 (`ef1f51f`)
+
+- **多 Key 轮询与限流转号**：账户池按模型轮转账号、qwenwork 首字节前遇限流自动换号；派发
+  账本增账号维度、同模型多 Key 按欠债轮转；具名路由 round-robin 与会话亲和不再钉死同一账号；
+  识别中文额度限速文案，避免单账号限流放大成 503。 (`a744492`)
+
+- **豆包 addAccount 凭据校验导入**：channel-pack-rpc 补 `normalizeDoubaoCredential` 导入，
+  避免 RPC 运行时报未定义；恢复端到端测试覆盖自动登录 Cookie 写入、账号 id 与错误脱敏。 (`99bdcd2`)
+
+- **豆包 / 小米官方网页登录自动切手机号短信分支**：完成后自动保存凭据、清理扫码引导文案、
+  处理二维码与短信阶段竞态。 (`8c0447f`)
+
+- **同步 / 测试把上游 401/403 拒绝理由显性化并落 app 日志**：天翼网关实测 401
+  `api_key_not_found「ApiKey不正确，请使用正确的ApiKey」`；probe 同步 401/403 时把脱敏上游
+  正文写进 detail 并落 app 日志，testModel 补 401/403 app 日志（此前只有网络错误落盘）。 (`d6bf922`)
+
+- **讯飞积分查询保留真实失败原因**：`100002` 明确提示凭据失效需重新登录，业务/网络失败不再
+  压成笼统「凭据失效或响应异常」；反重力配额查询汇总全部端点结果、不再被首个 sandbox 403
+  / HTML 误导；模型目录手动刷新绕过 TTL、拉取失败原因透传到徽标/面板/toast。 (`fe27c67`)
+
+- **账号渠道积分取数与显示**：修复小米登录态双域 cookie、千问办公额度回退、文心快码人民币
+  额度读取、讯飞积分汇总，并补齐渠道回归测试与脱敏诊断脚本。 (`c40d268`)
+
+- **文心快码双端点积分与天翼退役地址迁移**：文心快码按官方 CLI 2.0.0 还原双端点取数
+  （`autoModelCheck` 判状态 `exceeded = !!autoModel` + `daily_cost` 取数 used/limit/remaining，
+  数字缺席即上游 `data:null` 只报真实状态词不编造 0，主动查询成功写 `lastAt`）；天翼云星辰
+  旧文档示例地址 `ai.ctaigw.cn` 与在线推理 AppKey 不同套、5 模型全 401「ApiKey不正确」，
+  登记进 `RETIRED_BASE_URLS` 迁移到目录钉的 `api-maas.teleai.com.cn`。 (`fc2e028`)
+
+- **shell 浏览器登录边界**：shell 不得 import `src/main`，豆包/MiMo 浏览器登录本地化为
+  `src/shell/{doubao,mimo}Login.ts`，共享契约抽到 `src/shared/browserLogin.ts`，宿主能力经
+  `setBrowserLoginHost` 参数注入。 (`fc2e028`)
+
+- **豆包协议测试改用 esbuild Node API**：此前直接 spawn `node_modules/.bin/esbuild`，Windows
+  无扩展名 shim 无法 `spawnSync`（ENOENT）致 CI `windows-latest` gate 失败。 (`da17af1`)
+
+### Changed（变更）
+
+- **README / CODE_WIKI / docs 同步渠道计数**：聚合目录实际 104 条 / 642 个模型、账号渠道
+  19 个，此前文档停留在 92 / 580 / 13 / 15。 (`README.md`, `README_CN.md`, `CODE_WIKI.md`,
+  `docs/providers/README.md`)
+
 ## [1.8.44] - 2026-12-11
 
 版本边界：tag `v1.8.44`（相对 1.8.43）。主题是**两处「账号渠道的读数与官方客户端不一致」的修复**：反重力的配额查询不再固定打 sandbox，Loomy 的积分改读官方 2.0 客户端真正在用的账本。

@@ -24,7 +24,7 @@
 
 <p align="center">
   ModelPort 是一个运行在本机的 Electron 桌面应用，对外提供 OpenAI 兼容的 API 网关。它内置
-  92 条聚合渠道 / 580 个模型、13 个由随附渠道包管理的账号渠道，以及用户自定义供应商；一个
+  104 条聚合渠道 / 642 个模型、19 个由随附渠道包管理的账号渠道，以及用户自定义供应商；一个
   Base URL 即可对接任意 OpenAI 兼容 SDK 或 Agent 客户端。
 </p>
 
@@ -36,8 +36,8 @@
   `GET /v1/models` 和 `GET /v1/models/:model`。入站的 Anthropic `/v1/messages` 与 Codex
   Responses `/v1/responses` 会转换到同一套路由、故障转移、配额和日志链路上。管理接口位于
   `/v1/management/*`。
-- **三类供应商。** 89 条聚合渠道（带 Key、免密，以及需要 Google ADC 的 `unsupported` 条目）、
-  13 个拥有独立账号池与积分账本的账号渠道，以及指向任意 OpenAI 兼容端点的自定义供应商。
+- **三类供应商。** 104 条聚合渠道（带 Key、免密，以及需要 Google ADC 的 `unsupported` 条目）、
+  19 个拥有独立账号池与积分账本的账号渠道，以及指向任意 OpenAI 兼容端点的自定义供应商。
 - **故障转移与路由。** 支持轮询、填充优先、故障转移、智能、匀速五种策略，并提供虚拟 `auto`
   模型按能力、上下文长度和实时健康度选路。客户端自身造成的错误不会重试；401/403/404/5xx
   与网络错误会切到下一个候选，404 会切换但不给账号降温。
@@ -61,8 +61,8 @@
 
 | 供应商类别 | 认证方式 | 数量 | 说明 |
 | ---------- | -------- | ---- | ---- |
-| 聚合目录 | API Key / 免密 / 不支持 | 92 条 / 580 个模型 | `openai-chat` 与 `anthropic-messages` 两种线路；含 Kilo 免密免费池 |
-| 账号渠道 | 浏览器 / 设备码 / OAuth / API Key | 15 个渠道 | 每个渠道维护自己的账号池、每日积分领取与模型门禁 |
+| 聚合目录 | API Key / 免密 / 不支持 | 104 条 / 642 个模型 | `openai-chat` 与 `anthropic-messages` 两种线路；含 Kilo 免密免费池 |
+| 账号渠道 | 浏览器 / 设备码 / OAuth / API Key | 19 个渠道 | 每个渠道维护自己的账号池、每日积分领取与模型门禁 |
 | 自定义供应商 | 按供应商自行配置 | — | 任意你定义的 OpenAI 兼容 HTTP 端点 |
 
 聚合目录可在**聚合渠道**页面浏览，每条会列出类别、线路协议和模型数。保存一条渠道会生成带
@@ -70,7 +70,8 @@
 Base URL 含 `{placeholders}` 的条目（Azure、Vertex）必须先覆盖端点才能保存。
 
 **账号渠道**页面覆盖 `lobsterai`、`qoder`、`qodercn`、`trae`、`cline`、`loomy`、`raccoon`、
-`minimax`、`zcode`、`gemini`、`workbuddy`、`buddy` 和 `opencode`。模型名会带上游的积分倍率，
+`minimax`、`zcode`、`gemini`、`workbuddy`、`buddy`、`opencode`、`codearts`、`nuwax`、`mimo`、
+`doubao`、`qwenwork` 和 `comate`。模型名会带上游的积分倍率，
 共三种形态（`· x4.0`、`· x0.2→x0.1`、`· 免费`），免费模型单独标注；上游不再报告健康的模型
 也可以在同一面板恢复。`opencode` 渠道是其中的 API Key 例外：它接受匿名槽位或粘贴 `sk-`
 密钥，不打开浏览器。

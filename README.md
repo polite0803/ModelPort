@@ -24,7 +24,7 @@
 
 <p align="center">
   ModelPort is an Electron desktop application that runs an OpenAI-compatible API gateway on your
-  machine. It ships an aggregate catalogue of 92 endpoints / 580 models, fifteen account channels
+  machine. It ships an aggregate catalogue of 104 endpoints / 642 models, nineteen account channels
   managed by a vendored channel pack, and user-defined custom providers, so one base URL serves any
   OpenAI-compatible SDK or agent client.
 </p>
@@ -37,8 +37,8 @@
   and `GET /v1/models/:model`. Inbound Anthropic `/v1/messages` and Codex Responses `/v1/responses`
   are translated onto the same routing, failover, quota and logging path. A management HTTP API
   lives under `/v1/management/*`.
-- **Three provider classes.** 89 aggregate entries (key-based, key-less, and `unsupported` entries
-  that need Google ADC), fifteen account channels with their own account pools and credit
+- **Three provider classes.** 104 aggregate entries (key-based, key-less, and `unsupported` entries
+  that need Google ADC), nineteen account channels with their own account pools and credit
   accounting, and custom providers pointing at any OpenAI-compatible endpoint.
 - **Failover and routing.** Round-robin, fill-first, failover, smart and pace strategies, plus a
   virtual `auto` model that picks a candidate by capability, context size and live health. Client
@@ -68,8 +68,8 @@
 
 | Provider class | Auth types | Count | Notes |
 | -------------- | ---------- | ----- | ----- |
-| Aggregate catalogue | API key / none / unsupported | 92 entries / 580 models | `openai-chat` and `anthropic-messages` wires; includes Kilo's key-less free pool |
-| Account channels | Browser / device-code / OAuth / API key | 13 channels | Each channel keeps its own account pool, daily credit claim and model gating |
+| Aggregate catalogue | API key / none / unsupported | 104 entries / 642 models | `openai-chat` and `anthropic-messages` wires; includes Kilo's key-less free pool |
+| Account channels | Browser / device-code / OAuth / API key | 19 channels | Each channel keeps its own account pool, daily credit claim and model gating |
 | Custom provider | Configured per provider | — | Any OpenAI-compatible HTTP endpoint you define yourself |
 
 The aggregate catalogue is browsable in the **Aggregate Channels** page, which lists each entry with
@@ -79,7 +79,8 @@ list. Entries whose base URL contains `{placeholders}` (Azure, Vertex) must be o
 they can be saved.
 
 The **Account Channels** page covers `lobsterai`, `qoder`, `qodercn`, `trae`, `cline`, `loomy`,
-`raccoon`, `minimax`, `zcode`, `gemini`, `workbuddy`, `buddy` and `opencode`. Model names carry the
+`raccoon`, `minimax`, `zcode`, `gemini`, `workbuddy`, `buddy`, `opencode`, `codearts`, `nuwax`,
+`mimo`, `doubao`, `qwenwork` and `comate`. Model names carry the
 upstream credit multiplier in one of three shapes (`· x4.0`, `· x0.2→x0.1`, `· 免费`), free models
 are badged, and a model the upstream no longer reports as healthy can be restored from the same
 panel. The `opencode` channel is the API-key exception: it accepts an anonymous slot or a pasted
