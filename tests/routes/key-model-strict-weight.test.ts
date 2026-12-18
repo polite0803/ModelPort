@@ -119,7 +119,7 @@ test('被标识的模型各拿约 40%，未标识的备用拿约 20%，30 轮内
     const chosen = decision.candidates[0]
     assert.ok(chosen, '路由不该选空')
     counts[chosen.displayName] = (counts[chosen.displayName] ?? 0) + 1
-    dispatchLedger.record(chosen.provider.id, chosen.actualModel, undefined, route.name)
+    dispatchLedger.record(chosen.provider.id, chosen.actualModel, undefined, route.name, chosen.account.id)
   }
 
   assert.equal(Object.keys(counts).length, 3, `三行都该被派到：${JSON.stringify(counts)}`)
@@ -140,7 +140,7 @@ test('取消全部重点标识后配额消失：回到原来的轮转序列，�
       const decision = autoRouter.select(request, 'round-robin', undefined, route)
       const chosen = decision.candidates[0]
       assert.ok(chosen)
-      dispatchLedger.record(chosen.provider.id, chosen.actualModel, undefined, route.name)
+      dispatchLedger.record(chosen.provider.id, chosen.actualModel, undefined, route.name, chosen.account.id)
     }
     // 无配额时走 fairnessLead 的均匀轮转：任何一行都不会被固定成唯一队首。
     const picks = new Set<string>()

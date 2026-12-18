@@ -57,16 +57,15 @@ export function accountDispatchKeyOf(providerId: string, actualModel: string, ac
  * 路由作用域前缀。硬比例配额要数「这条路由自己派了几次」，但全池公平轮转仍要数
  * 所有路由的合计。两套账共用一个桶表，用前缀隔开；`snapshot(route)` 只返回该前缀的
  * 读数，并把前缀剥掉，键口径因此仍是 `dispatchKeyOf(providerId, actualModel)`。
+ *
+ * 账号级键**不带**这个前缀：账号轮转读的是全局快照，带前缀的账号键永远读不到。
  */
 const ROUTE_SCOPE_PREFIX = '\u0001route\u0001'
 
 function scopedKeyOf(providerId: string, actualModel: string, route?: string): string {
-  return scopedRawKeyOf(dispatchKeyOf(providerId, actualModel), route)
-}
-
-/** 已经拼好的键（如账号级键）只加路由作用域，绝不能再接一层 provider 前缀。 */
-function scopedRawKeyOf(base: string, route?: string): string {
-  return route === undefined || route === '' ? base : `${ROUTE_SCOPE_PREFIX}${route}\u0000${base}`
+  return route === undefined || route === ''
+    ? dispatchKeyOf(providerId, actualModel)
+    : `${ROUTE_SCOPE_PREFIX}${route}\u0000${dispatchKeyOf(providerId, actualModel)}`
 }
 
 /** `snapshot()` 的读数：窗口内每键派发次数与总数 */
@@ -110,7 +109,13 @@ class DispatchLedger {
     const bucket = Math.floor(now / BUCKET_MS) * BUCKET_MS
     perKey.set(bucket, (perKey.get(bucket) ?? 0) + 1)
     if (accountId !== undefined && accountId !== '') {
-      const accountKey = scopedRawKeyOf(accountDispatchKeyOf(providerId, actualModel, accountId), route)
+      // 账号级轮转读的是**全局**快照（`autoRouter.collectCandidates()` 里的
+      // `snapshot(now)`），它按设计跳过一切带路由前缀的键。这里若也套上 route，
+      // 每一发都写进一个读不到的桶：dispatchCount 恒为 undefined，同模型多把 Key
+      // 就退化成按 accountId / 粘性分数固定排序，一直压在同一把 Key 上直到限速。
+      // 模型级键继续按 route 分桶（硬比例配额只数本路由），两者口径不同，
+      // 不能共用一个前缀。
+      const accountKey = accountDispatchKeyOf(providerId, actualModel, accountId)
       let accountPerKey = this.buckets.get(accountKey)
       if (accountPerKey === undefined) {
         this.boundTable(now)

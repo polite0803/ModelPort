@@ -62,7 +62,7 @@ test('自动路由在同模型多 Key 间按账号派发数轮转，粘性不把
     picked.push(first.account.id)
     // 真实转发器在成功尝试后把这一跳记进账本；测试必须模拟同一次写入，
     // 否则路由看不到派发欠债，当然会把所有请求压回账号 a。
-    dispatchLedger.record('multi', 'shared-upstream', Date.now(), undefined, first.account.id)
+    dispatchLedger.record('multi', 'shared-upstream', Date.now(), route.route?.name, first.account.id)
   }
   assert.deepEqual(picked, ['key-a', 'key-b', 'key-a', 'key-b'], JSON.stringify(picked))
   dispatchLedger.reset()

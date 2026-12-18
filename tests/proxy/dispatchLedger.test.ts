@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   DISPATCH_WINDOW_MS,
+  accountDispatchKeyOf,
   dispatchKeyOf,
   dispatchLedger,
 } from '../../src/main/proxy/dispatchLedger.ts'
@@ -22,6 +23,19 @@ test('派发账本按 (供应商, 模型) 计数，供应商名相同但模型�
   assert.equal(counts.get(dispatchKeyOf('qwen', 'qwen3.7-max')), 2)
   assert.equal(counts.get(dispatchKeyOf('qwen', 'qwen3.5-flash')), 1)
   assert.equal(total, 3)
+})
+
+test('带路由记账时账号级键仍进全局快照，供同模型多 Key 轮转读取', () => {
+  dispatchLedger.record('qwen', 'qwen3.7-max', NOW, 'route-a', 'key-a')
+
+  const global = dispatchLedger.snapshot(NOW)
+  assert.equal(global.counts.get(accountDispatchKeyOf('qwen', 'qwen3.7-max', 'key-a')), 1)
+  // 模型级账仍严格按路由隔离，硬比例配额不把别的路由流量算进欠债。
+  assert.equal(global.counts.get(dispatchKeyOf('qwen', 'qwen3.7-max')), undefined)
+  assert.equal(
+    dispatchLedger.snapshot(NOW, 'route-a').counts.get(dispatchKeyOf('qwen', 'qwen3.7-max')),
+    1,
+  )
 })
 
 test('同一个模型名挂在两家供应商下不互相顶账', () => {
