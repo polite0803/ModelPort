@@ -8,6 +8,16 @@
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-19
+
+### Added（新增）
+
+- **池分配策略接进选路（`poolDispatch`）**：路由的 `poolDispatch` 配置过去是「可写但不生效」（选路层从未读取）。现已接进 `select()`——`pool` 作用域下按模型簇（`provider × 模型名`）对候选重排：`least-used` 把派发账本里次数最少的簇领前（摊平全池磨损），`pacing` 把日限额占用最松的簇领前（优先尚有额度的账号）。缺省与 `order` 原样返回同一引用，行为与改前逐字一致；`single`/`family` 不受影响。策略只重排、不筛选、不删除：钉、熔断、粘性与分区顺序都在其后照常生效，它只决定「哪个模型簇领前」，不决定「谁能上台」。 (a45f2c6)
+
+### Fixed（修复）
+
+- **补全全局额度总览链路**：③ 全局额度总览此前有两个断点——`creditsOverview` 被接进了 `aggregateAPI`（渲染层拿不到），且存在一份重复的 `CreditsOverviewResult` 类型。现将 `creditsOverview` 提到 `electronAPI` 顶层、类型统一为 `CreditOverviewResult`、handler 补双层兜底并补齐 i18n 键，额度总览页可端到端取数与显示。 (7152ab6)
+
 ## [1.10.3] - 2026-12-16
 
 ### Fixed（修复）
