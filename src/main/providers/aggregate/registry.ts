@@ -3079,6 +3079,38 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
       {
         "id": "jev-1.13-free",
         "name": "Jev 1.13 Free"
+      },
+      {
+        "id": "deepseek-v4.1-flash-free",
+        "name": "DeepSeek V4.1 Flash Free"
+      },
+      {
+        "id": "nemotron-3.5-super-vl-free",
+        "name": "Nemotron 3.5 Super VL Free"
+      },
+      {
+        "id": "hy4-flash-free",
+        "name": "Hy4 Flash Free"
+      },
+      {
+        "id": "iceman-free",
+        "name": "Iceman Free"
+      },
+      {
+        "id": "muse-ember-1.1-free",
+        "name": "Muse Ember 1.1 Free"
+      },
+      {
+        "id": "tidepool-alpha-free",
+        "name": "Tidepool Alpha Free"
+      },
+      {
+        "id": "flint-v1.1-free",
+        "name": "Flint 1.1 Free"
+      },
+      {
+        "id": "subq-savant-1.4-free",
+        "name": "SubQ Savant 1.4 Free"
       }
     ],
     "authUrl": "https://opencode.ai/auth",
@@ -3088,8 +3120,18 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "notes": "PAYG key; FCC dispatches each catalog route over chat or responses. The -free ids below were the 9router notice's free lane; 6 of the 9 were gone from the live catalog by 2026-12-07 and the 2 that remain answer FreeUsageLimitError from any non-OpenCode client (upstream: free models work in OpenCode). No live row has a zero cost — the zero-cost lane this entry was transcribed for no longer exists, so it is an ordinary keyed endpoint and its discovery now follows the vendor's own catalog.",
     "website": "https://opencode.ai/zen",
     "freeModelsHint": [
+      "deepseek-v4.1-flash-free",
       "mimo-v2.6-flash-free",
-      "nemotron-3.5-lightning-free"
+      "nemotron-3.5-lightning-free",
+      "nemotron-3.5-super-vl-free",
+      "big-pickle",
+      "muse-ember-1.1-free",
+      "tidepool-alpha-free",
+      "iceman-free",
+      "flint-v1.1-free",
+      "hy4-flash-free",
+      "subq-savant-1.4-free",
+      "jev-1.13-free"
     ]
   },
   {

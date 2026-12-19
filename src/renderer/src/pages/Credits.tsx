@@ -1,0 +1,107 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { PageHeader } from '@/components/layout/PageHeader'
+import type { CreditOverviewGroup, CreditOverviewRow } from '@shared/creditsOverview'
+
+/**
+ * 全局额度总览：只读、零轮询。
+ *
+ * 数据来自 `credits:overview` 一次调用：渠道侧复用批量 creditsAll，聚合侧只读
+ * store 里的上次手点快照。页面**不触发任何额度探测 GET**，也不在挂载时定时刷新 ——
+ * 「一次点击 = 每个 key 一次 GET」的不变量在聚合页保持不变。
+ */
+function Row({ row }: { row: CreditOverviewRow }) {
+  const { t } = useTranslation()
+  const amount = row.remaining === undefined
+    ? row.status === undefined
+      ? '—'
+      : t(`credits.status_${row.status}`, { defaultValue: row.status })
+    : `${row.remaining}${row.limit === undefined ? '' : ` / ${row.limit}`} ${t(`credits.unit_${row.unit ?? 'credit'}`)}`
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 py-2 last:border-0">
+      <div className="min-w-0">
+        <div className="truncate text-sm font-medium">{row.name}</div>
+        <div className="text-xs text-muted-foreground">
+          {t('credits.accounts', { count: row.accounts })}
+          {row.enabled ? '' : ` · ${t('credits.disabled')}`}
+          {row.asOf === undefined
+            ? ` · ${t('credits.notQueried')}`
+            : ` · ${t('credits.asOf', { at: new Date(row.asOf).toLocaleString() })}`}
+        </div>
+        {row.windows?.map(window => (
+          <div key={`${window.window}-${window.unit}`} className="text-xs text-muted-foreground">
+            {t(`credits.window_${window.window}`)} · {window.limit} {t(`credits.unit_${window.unit}`)}
+          </div>
+        ))}
+        {row.error !== undefined && (
+          <div className="flex items-center gap-1 text-xs text-destructive">
+            <AlertTriangle className="h-3 w-3" /> {row.error}
+          </div>
+        )}
+      </div>
+      <div className="text-sm tabular-nums">{amount}</div>
+    </div>
+  )
+}
+
+export function Credits() {
+  const { t } = useTranslation()
+  const [groups, setGroups] = useState<CreditOverviewGroup[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    const api = window.electronAPI?.creditsOverview
+    if (api === undefined) {
+      setError(t('credits.unavailable'))
+      return
+    }
+    setBusy(true)
+    try {
+      const result = await api()
+      setGroups(result.groups)
+      setError(result.error ?? null)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('credits.loadFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }, [t])
+
+  useEffect(() => { void load() }, [load])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={t('credits.title')}
+        description={t('credits.description')}
+        actions={(
+          <Button variant="outline" size="sm" onClick={() => void load()} disabled={busy}>
+            <RefreshCw className={`h-4 w-4 mr-1 ${busy ? 'animate-spin' : ''}`} />
+            {t('credits.refresh')}
+          </Button>
+        )}
+      />
+      {error !== null && (
+        <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertTriangle className="h-4 w-4" /> {error}
+        </div>
+      )}
+      {groups.map(group => (
+        <Card key={group.kind}>
+          <CardHeader><CardTitle>{t(`credits.group_${group.kind}`)}</CardTitle></CardHeader>
+          <CardContent>
+            {group.rows.length === 0
+              ? <p className="text-sm text-muted-foreground">{t('credits.empty')}</p>
+              : group.rows.map(row => <Row key={row.id} row={row} />)}
+          </CardContent>
+        </Card>
+      ))}
+      <p className="text-xs text-muted-foreground">{t('credits.footnote')}</p>
+    </div>
+  )
+}

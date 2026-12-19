@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
 import type { LoadBalanceStrategy, AutoPreference, ModelRoute } from '@/types/electron'
-import type { AutoModelTier, ModelScope, WriteToolTier } from '../../../../shared/types'
+import type { AutoModelTier, ModelScope, PoolDispatchStrategy, WriteToolTier } from '../../../../shared/types'
 import {
   AUTO_MODEL_TIERS,
   AUTO_POOL_PRESETS,
@@ -15,6 +15,7 @@ import {
   DEFAULT_WRITE_TOOL_TIER,
   FAIRNESS_LEAD_MAX,
   MODEL_SCOPES,
+  POOL_DISPATCH_STRATEGIES,
   WRITE_TOOL_TIERS,
   type AutoPoolPresetMeta,
   type AutoPoolStrategy,
@@ -40,6 +41,8 @@ export interface ModelRouteFieldValues {
    * 缺键读作 `single` —— 与主进程 `normalizeModelRoutes` 同一条兜底口径。
    */
   modelScope: ModelScope
+  /** `pool` 作用域的池内派发顺序；`single` / `family` 下不显示也不生效。 */
+  poolDispatch: PoolDispatchStrategy
   /**
    * 能力下限：低于这一档的候选整条路由都不派。与 `strong-tier` / `balanced-tier`
    * 这类“等号”策略不同，它是“至少”，且排在策略之前 —— 策略再怎么 include 也捞不回
@@ -126,6 +129,7 @@ export function defaultRouteFieldValues(strategy: LoadBalanceStrategy): ModelRou
     prefer: DEFAULT_AUTO_ROUTING_CONFIG.prefer,
     // 架构 A 的缺省范围就是主进程读侧的缺省：一轮只服务一个模型。
     modelScope: 'single' as ModelScope,
+    poolDispatch: 'order' as PoolDispatchStrategy,
     minTier: undefined,
     writeToolTier: DEFAULT_WRITE_TOOL_TIER,
     maxAttempts: DEFAULT_AUTO_ROUTING_CONFIG.maxAttempts,
@@ -148,6 +152,7 @@ export function routeFieldValuesOf(route: ModelRoute): ModelRouteFieldValues {
     prefer: route.prefer,
     // 盘上缺这一格 = 一轮一个模型，与 `autoRouter` 读侧同一条兜底。
     modelScope: route.modelScope ?? 'single',
+    poolDispatch: route.poolDispatch ?? 'order',
     minTier: route.minTier,
     // 盘上缺这一格 = 出厂默认 balanced，与主进程读侧同一条兜底。
     writeToolTier: route.writeToolTier ?? DEFAULT_WRITE_TOOL_TIER,
@@ -286,6 +291,28 @@ export function ModelRouteFields({
         </Select>
         <p className="text-xs text-muted-foreground">{t('proxy.autoRoutingModelScopeHelp')}</p>
       </div>
+
+      {values.modelScope === 'pool' && (
+        <div className="space-y-2">
+          <Label htmlFor={`route-pool-dispatch-${idPrefix}`}>{t('proxy.poolDispatch')}</Label>
+          <Select
+            value={values.poolDispatch}
+            onValueChange={(value) => onChange({ poolDispatch: value as PoolDispatchStrategy })}
+          >
+            <SelectTrigger id={`route-pool-dispatch-${idPrefix}`}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {POOL_DISPATCH_STRATEGIES.map((dispatch) => (
+                <SelectItem key={dispatch} value={dispatch}>
+                  {t(`proxy.poolDispatch_${dispatch}`)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">{t('proxy.poolDispatchHelp')}</p>
+        </div>
+      )}
 
       <div className="space-y-2">
         <Label htmlFor={`route-min-tier-${idPrefix}`}>{t('proxy.routeMinTier')}</Label>

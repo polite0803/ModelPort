@@ -21,6 +21,7 @@ import type {
   CompressionConfig,
   AnthropicInboundConfig,
   ModelListRefreshConfig,
+  ChannelAccountHealthConfig,
   PromptCachingConfig,
 } from '../../shared/types.ts'
 import type { ChannelLoginKind } from '../../shared/channels.ts'
@@ -427,6 +428,12 @@ export interface AppConfig {
    * `storeManager.updateConfig({ modelListRefresh })` 直接编译不过（UI 写路径就是它）。
    */
   modelListRefresh?: ModelListRefreshConfig
+  /**
+   * 渠道账号低频定时健康探测。与 `shared/types.ts` 同一字段，两处都要写 ——
+   * 少这一处，主进程 `storeManager.updateConfig({ channelAccountHealth })` 编译不过。
+   * 缺席即默认（关、6h），见 `DEFAULT_CHANNEL_ACCOUNT_HEALTH`。
+   */
+  channelAccountHealth?: ChannelAccountHealthConfig
   /**
    * 按渠道的「走系统代理」开关（`shared/types.ts` 同一字段，两处都要写）。
    *

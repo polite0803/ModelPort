@@ -1275,9 +1275,11 @@ class AutoRouter {
         // 27 笔 `503 no_available_model` —— 头部 `OpenCode / Big Pickle` 的免费日额度
         // 在 00:00 UTC 前打满，池子里另外 51 个模型一次都没被派过。选路阶段读这条状态，
         // 头部才能落到下一个模型；`until` 让空池投影能算准 `Retry-After`。
-        // 这是**模型级**读数：它一个模型一个原因，逐账号重复只是为了让空池投影能
-        // 按（账号, 模型）统计条数。展示口径下不整模型出局，而是把它当下面每个账号
-        // 的初始原因 —— 「这个模型到 X 点前别碰」正是队列要说的那句话。
+        // 这是**模型级**读数，不含账号粒度（`rateLimitMarks` 按 `(channel, model)` 记）。
+        // 渠道 worker 亲口说这个模型整体限流到某个时刻：该模型下所有账号都被挡下，
+        // 展示口径标成 `blocked.rate_limited`，并喂给 `transientSkips`（空池时把 503 翻
+        // 成可重试的 429 + Retry-After）。这是「整模型不可用」的正确处置，与下面
+        // 逐账号的账号级冷却互不影响。
         let modelBlock: RouteModelBlock | undefined
         if (!options.ignoreTransientAvailability) {
           const rateLimitedUntil = accountChannelManager.modelRateLimitResetAt(
@@ -1313,6 +1315,10 @@ class AutoRouter {
 
         for (const account of accounts) {
           // 这一轮挡下这个 (账号, 模型) 的原因；`undefined` = 可以派。
+          // 初始值继承整模型 `modelBlock`（渠道 worker 报的该模型整体限流）：该模型下
+          // 所有账号一并被挡下，展示口径标成 blocked.rate_limited。逐账号能否派发再由
+          // 账号级读数（dailyLimit / quota / runtime.coolingUntil）单独判定，没过冷却
+          // 的 Key 仍进 rankInputs 继续轮转，这样一个 Key 打爆后才能落到下一把。
           let block = modelBlock
           if (!options.ignoreTransientAvailability) {
             if (account.dailyLimit && dailyUsageOf(account, now) >= account.dailyLimit) {
@@ -1352,6 +1358,16 @@ class AutoRouter {
           // 带上这个候选的真实模型名：429 限流档按 (账号, 模型) 记，只查账号会漏掉
           // 「账号健康、但这个模型正在限流里」的那一档
           const runtime = accountRuntime.snapshot(account.id, now, model.actualModelId)
+          // 该账号对这个模型曾被 429 / 额度窗口拒绝且仍在冷却期内：不再放进 rankInputs，
+          // 让没过冷却的 Key 轮转。整模型 `modelBlock` 已在上面给每个 account 当初始
+          // block，这里只叠加账号级冷却（二者并集，取更晚的解禁时刻）。
+          if (!options.ignoreTransientAvailability && runtime.coolingUntil !== undefined && runtime.coolingUntil > now) {
+            block = preferBlock(block, {
+              reason: 'rate_limited',
+              until: runtime.coolingUntil,
+              untilSource: 'upstream',
+            })
+          }
           const key = candidateKey(provider.id, account.id, model.displayName)
           const hints = capabilityHintsFor(
             provider,
@@ -1548,7 +1564,7 @@ class AutoRouter {
         ? inputs
         : inputs.filter(input => pinNameMatches(input, earlyPinRef))
 
-    const { rankInputs: collectedInputs, candidatesByKey, skipped, transientSkips } = this.collectCandidates(request, now)
+    const { rankInputs: collectedInputs, candidatesByKey, skipped, transientSkips, blockedCandidates } = this.collectCandidates(request, now)
     // 预检排除集：只摘这一轮的候选，不进 `skipped`（预检已经把原因写进调用方那份
     // 决策的 skipped 并会并回来，这里再写一次就成了两条同义记录）。
     const excludedKeys = new Set(
@@ -1724,9 +1740,13 @@ class AutoRouter {
       && stickyLatencyExceeded(ranked, sticky, latencyGateMs)
     // 配额按模型欠债决定队首；会话粘性如果还硬提升，同一会话会一直把刚派过的模型
     // 拉回第一位，比例就永远收敛不了。显式硬钉（pinRef）仍在下一节优先，不受影响。
-    const stickyOrdered = weightedDispatch !== undefined || route?.stickyHardPin === false || stickyGated
-      ? ranked
-      : promoteSticky(ranked, sticky)
+    // `dispatched`：基础排序结果，不做 sticky 提前到队首。三元表达式只在
+    // 显式关硬钉或延迟门触发时才取它（即「跳过 sticky 提升」）；否则调用
+    // sticky 提升把上一轮成功的模型拉到队首。
+    const dispatched = ranked
+    const stickyOrdered = route?.stickyHardPin === false || stickyGated
+      ? dispatched
+      : promoteSticky(dispatched, sticky)
 
     // 钉优先于粘性（用户意图高于历史惯性），失配不静默：钉住的模型不在池里时
     // `pinMiss` 要进日志与响应头 —— 否则托盘显示的选择与实际行为会长期不一致而无处可查。
@@ -1740,7 +1760,10 @@ class AutoRouter {
     // `pinMiss`，直接取收窄池里被钉的候选 —— 冷却/瞬时/能力缺口都从它身上读。
     const pinMatches = pinRef === undefined
       ? []
-      : rankPool.filter(input => pinNameMatches(input, pinRef))
+      : [
+          ...rankPool.filter(input => pinNameMatches(input, pinRef)),
+          ...blockedCandidates.filter(input => pinNameMatches(input, pinRef)),
+        ]
     // 裁定 2026-11-15：钉是硬闸，不分软/持久 —— 会话级钉与路由级 `preferredModel`
     // 同一套处置。「这一轮用不了」分四种，全部**拒答保钉**，绝不回落普通顺序：
     // 全在退避 → 429 可重试（`pinCooling`）；全被瞬时状态挡下 → 429 可重试
@@ -1808,7 +1831,9 @@ class AutoRouter {
     const effectivePinMiss = pinMiss ?? (pinUnavailable ? pinRef?.displayName : undefined)
     const pinStale: AutoRouteDecision['pinStale'] = effectivePinMiss === undefined
       || pinMatches.length > 0
+      || pinCooling !== undefined
       || pinTransient !== undefined
+      || pinBlocked !== undefined
       ? undefined
       : { displayName: effectivePinMiss, scope: pinScope, source: pinSource, action: 'held' }
     // 裁剪前的模型数（同一模型的多个账号算一个）：`reason: 'only'` 的判据。

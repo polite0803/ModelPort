@@ -8,6 +8,7 @@ import {
   DataManagement,
   ManagementApiSettings,
   ModelListRefreshSettings,
+  ChannelAccountHealthSettings,
 } from '@/components/settings'
 import { About } from '@/pages/About'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -59,6 +60,7 @@ export function Settings() {
             <AppearanceSettings />
             <GeneralSettings />
             <ModelListRefreshSettings />
+            <ChannelAccountHealthSettings />
           </div>
         </TabsContent>
 

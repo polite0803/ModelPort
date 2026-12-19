@@ -1044,6 +1044,11 @@ const modelRefreshAPI = {
     wire.invoke(IpcChannels.MODEL_REFRESH_TRIGGER_NOW),
 }
 
+const channelHealthAPI = {
+  triggerNow: (): Promise<{ ok: boolean; reason?: string }> =>
+    wire.invoke(IpcChannels.CHANNEL_HEALTH_TRIGGER_NOW),
+}
+
 const aggregateAPI = {
   list: (): Promise<AggregateListResult> =>
     wire.invoke(IpcChannels.AGGREGATE_LIST),
@@ -1111,6 +1116,17 @@ const aggregateAPI = {
   // 账号级实时额度：点一次问一次。没有轮询通道，也没有开页自动发。
   queryCredits: (id: string): Promise<AggregateCreditQueryResult> =>
     wire.invoke(IpcChannels.AGGREGATE_QUERY_CREDITS, id),
+
+  // 全局额度总览（只读、零轮询）：一次手点查一次聚合入口的快照。
+  // 渠道侧复用 creditsAll，聚合侧只读 store 里的上次手点快照。
+  // 无定时、无开页自动查 —— 「一次点击 = 每个 key 一次 GET」的不变量在聚合页保持不变。
+  creditsOverview: async () => {
+    const result: { ok: boolean; groups?: any; error?: string } = await wire.invoke(
+      IpcChannels.CREDITS_OVERVIEW,
+    )
+    if (!result.ok || result.error) throw new Error(result.error ?? 'credits:overview failed')
+    return { groups: result.groups }
+  },
 }
 
 const channelsAPI = {
@@ -1270,6 +1286,7 @@ const electronAPI = {
   visionRelay: visionRelayAPI,
   tray: trayAPI,
   modelRefresh: modelRefreshAPI,
+  channelHealth: channelHealthAPI,
 
   // 这里刻意**没有**通用的 `invoke` / `send` / `on`。曾经有，等于把整个 `ipcRenderer`
   // 原样交给渲染进程：任何在渲染层执行的 JS 都能调用全部通道，包括

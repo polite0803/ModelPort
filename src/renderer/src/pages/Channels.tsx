@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   SlidersHorizontal,
+  Tag,
   Tags,
   Ticket,
   Trash2,
@@ -58,7 +59,9 @@ import {
 } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
+import { parseBatchKeys } from '../../../shared/channelBatchImport'
 
 /**
  * 渠道包 `onboarding.status` 的一条任务（`RpcOnboardingTaskItem` 的渲染层镜像）。
@@ -223,6 +226,45 @@ interface TraeDeviceState {
   error?: string
 }
 
+/**
+ * 账号标签编辑对话框。
+ *
+ * 标签是**纯展示/过滤**字段（不参与选路），保存走通用的 `account.update`
+ * RPC，归一化（trim / 去重 / 8 个 × 32 字符上限）由渠道包统一执行 ——
+ * 这里只做拆分与最直观的空值处理，不复制一份校验规则。
+ */
+interface AccountTagsState {
+  channel: ChannelView
+  accountId: string
+  accountName: string
+  /** 输入框当前值：逗号/顿号分隔（打开时把现有标签拼回）。 */
+  input: string
+  busy: boolean
+  error?: string
+}
+
+/**
+ * 批量粘贴导入对话框（`batchKeyImport` 渠道专用）。
+ *
+ * 逐行循环调渠道包的加账号端点，每次调用**幂等**（重复 key 回 `existed`），
+ * 结束后按 新增 / 已存在 / 失败 三档汇报 —— 半途失败不回滚已导入的行，
+ * 与「逐条幂等」语义一致。
+ */
+interface BatchImportState {
+  channel: ChannelView
+  text: string
+  busy: boolean
+  result?: {
+    /** 本次真正新建的账号数。 */
+    added: number
+    /** 上游幂等回「已存在」的行数。 */
+    existed: number
+    /** 逐条失败原因（带行号与 key 尾号，便于对着粘贴内容定位）。 */
+    failed: string[]
+  }
+  error?: string
+}
+
 // 2.5s 轮询叠加上面那次「一次刷新十几个 RPC」，会把远程 UI 自己打到 429。
 // 登录轮询 5s 仍远快于人工感知；自动签到的状态变化也不需要 2.5s 的精度。
 const POLL_INTERVAL_MS = 5000
@@ -307,6 +349,12 @@ export function Channels() {
   const [credentialAdd, setCredentialAdd] = useState<CredentialAddState | null>(null)
   const [proxyEdit, setProxyEdit] = useState<ProxyEditState | null>(null)
   const [traeDevice, setTraeDevice] = useState<TraeDeviceState | null>(null)
+  /** 账号标签编辑对话框（纯展示/过滤字段，走通用 `account.update`）。 */
+  const [accountTags, setAccountTags] = useState<AccountTagsState | null>(null)
+  /** 每渠道的账号标签过滤词；空串 = 不过滤。按渠道分开存，互不影响。 */
+  const [tagFilter, setTagFilter] = useState<Record<string, string>>({})
+  /** 批量粘贴导入对话框（`batchKeyImport` 渠道专用）。 */
+  const [batchImport, setBatchImport] = useState<BatchImportState | null>(null)
   /**
    * 标注对话框的目标行。存 `(channel, model)` 而不是算好的 displayName：
    * 展示名由 `channelModelDisplayName` 现算，和主进程写目录用的是同一个函数，
@@ -1062,6 +1110,107 @@ export function Channels() {
     await window.electronAPI.channels.rpc('account.delete', { accountId })
     setBusyId(null)
     await refresh()
+  }
+
+  /**
+   * 打开账号标签编辑框：现有标签拼回输入框（逗号分隔），留空保存 = 清除全部。
+   * 校验（8 个 × 32 字符、去重）由渠道包统一执行，这里不复制一份规则。
+   */
+  const openAccountTags = (channel: ChannelView, account: ChannelAccountView) => {
+    setAccountTags({
+      channel,
+      accountId: account.id,
+      accountName: account.nickname,
+      input: (account.tags ?? []).join(', '),
+      busy: false,
+    })
+  }
+
+  /** 把输入框按逗号/顿号/分号/换行拆成标签（trim、去空、不去重 —— 去重归渠道包）。 */
+  const parseTagInput = (input: string): string[] =>
+    input.split(/[,，、;；\n]/)
+      .map(tag => tag.trim())
+      .filter(tag => tag.length > 0)
+
+  const submitAccountTags = async () => {
+    const current = accountTags
+    if (current === null || current.busy) return
+    setAccountTags({ ...current, busy: true, error: undefined })
+    const result = await window.electronAPI.channels.rpc('account.update', {
+      accountId: current.accountId,
+      patch: { tags: parseTagInput(current.input) },
+    })
+    if (!result.ok) {
+      setAccountTags(prev => prev === null ? null : {
+        ...prev,
+        busy: false,
+        error: result.error?.message ?? t('channels.tags.failed'),
+      })
+      return
+    }
+    setAccountTags(null)
+    toast({ title: t('channels.tags.saved') })
+    void refresh()
+  }
+
+  /** 打开批量导入对话框（只在 `batchKeyImport` 渠道的入口处被调）。 */
+  const openBatchImport = (channel: ChannelView) => {
+    setBatchImport({ channel, text: '', busy: false })
+  }
+
+  /**
+   * 批量导入：逐行循环调目录声明的加账号端点（形状与单账号提交一致），
+   * 每次调用幂等 —— 重复 key 上游回 `existed`，计入「已存在」而不是失败。
+   * 半途失败不回滚已导入的行，最后按三档汇总。
+   */
+  const submitBatchImport = async () => {
+    const current = batchImport
+    if (current === null || current.busy) return
+    const method = current.channel.credentialAdd?.withKey
+    if (method === undefined) {
+      setBatchImport({ ...current, error: t('channels.credential.misconfigured') })
+      return
+    }
+    const parsed = parseBatchKeys(current.text)
+    if (parsed.keys.length === 0) {
+      setBatchImport({ ...current, error: t('channels.batchImport.nothingToImport') })
+      return
+    }
+    setBatchImport({ ...current, busy: true, error: undefined, result: undefined })
+    const failed: string[] = []
+    let added = 0
+    let existed = 0
+    for (const entry of parsed.keys) {
+      const payload = {
+        apiKey: entry.key,
+        ...(entry.nickname !== undefined ? { nickname: entry.nickname } : {}),
+      }
+      try {
+        const result = await window.electronAPI.channels.rpc(method, payload)
+        if (result.ok) {
+          const value = result.value as { existed?: boolean } | undefined
+          if (value?.existed === true) existed += 1
+          else added += 1
+        } else {
+          const tail = entry.key.slice(-6)
+          failed.push(t('channels.batchImport.rowFailed', {
+            tail,
+            reason: result.error?.message ?? t('channels.batchImport.failed'),
+          }))
+        }
+      } catch (error) {
+        failed.push(t('channels.batchImport.rowFailed', {
+          tail: entry.key.slice(-6),
+          reason: error instanceof Error ? error.message : String(error),
+        }))
+      }
+    }
+    setBatchImport(prev => prev === null ? prev : {
+      ...prev,
+      busy: false,
+      result: { added, existed, failed },
+    })
+    void refresh()
   }
 
   /**
@@ -2209,9 +2358,51 @@ export function Channels() {
                   )}
                 </div>
 
-                {channel.accounts.list.length > 0 && (
+                {/*
+                  标签过滤：只要该渠道有任何账号带标签就给一个过滤输入。
+                  过滤是**纯展示层**行为（子串匹配、大小写不敏感），不碰选路；
+                  匹配不到时显示一行说明而不是空列表 —— 空列表会被读成「账号全没了」。
+                */}
+                {channel.accounts.list.some(account => (account.tags?.length ?? 0) > 0) && (
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={tagFilter[channel.id] ?? ''}
+                      onChange={event => setTagFilter(current => ({
+                        ...current,
+                        [channel.id]: event.target.value,
+                      }))}
+                      placeholder={t('channels.tags.filterPlaceholder')}
+                      className="h-7 text-xs"
+                    />
+                    {(tagFilter[channel.id] ?? '') !== '' && (
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {t('channels.tags.filterCount', {
+                          count: channel.accounts.list.filter(account =>
+                            (account.tags ?? []).some(tag =>
+                              tag.toLowerCase().includes(tagFilter[channel.id]!.trim().toLowerCase()),
+                            )).length,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {(() => {
+                  // 过滤后的可见账号：标签子串匹配（大小写不敏感）；无过滤词时整表。
+                  const filter = (tagFilter[channel.id] ?? '').trim().toLowerCase()
+                  const visibleAccounts = filter === ''
+                    ? channel.accounts.list
+                    : channel.accounts.list.filter(account =>
+                        (account.tags ?? []).some(tag => tag.toLowerCase().includes(filter)))
+                  if (visibleAccounts.length === 0) {
+                    return channel.accounts.list.length > 0 && filter !== ''
+                      ? <p className="text-xs text-muted-foreground">{t('channels.tags.filterNoMatch')}</p>
+                      : null
+                  }
+                  return (
                   <ul className="space-y-1">
-                    {channel.accounts.list.map((account, index) => {
+                    {visibleAccounts.map((account) => {
+                      const index = channel.accounts.list.indexOf(account)
                       // 该账号的余额读数（`channels:credits` 的逐账号明细）。
                       // 只有「确认为 0」才标：查询失败 / 未报 / 未知一律不标 ——
                       // 把「查不到」画成「耗尽」比不显示更糟。
@@ -2226,6 +2417,18 @@ export function Channels() {
                       return (
                       <li key={account.id} className="flex items-center gap-2 rounded border px-2 py-1 text-sm">
                         <span className="min-w-0 flex-1 truncate">{account.nickname}</span>
+                        {/* 标签 chips：纯展示（点击进编辑）。tooltip 说明字段不参与选路。 */}
+                        {account.tags?.map(tag => (
+                          <button
+                            key={tag}
+                            type="button"
+                            className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent"
+                            title={t('channels.tags.chipHint')}
+                            onClick={() => openAccountTags(channel, account)}
+                          >
+                            {tag}
+                          </button>
+                        ))}
                         {creditsExhausted && (
                           <span
                             className="shrink-0 text-xs text-destructive"
@@ -2315,6 +2518,16 @@ export function Channels() {
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                         </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="px-1"
+                          disabled={busy}
+                          title={t('channels.tags.button')}
+                          onClick={() => openAccountTags(channel, account)}
+                        >
+                          <Tag className="h-3.5 w-3.5" />
+                        </Button>
                         {channel.id === 'mimo' && (
                           <Button
                             variant="ghost"
@@ -2369,7 +2582,8 @@ export function Channels() {
                       )
                     })}
                   </ul>
-                )}
+                  )
+                })()}
 
                 <div className="mt-auto flex flex-wrap items-center gap-2">
                   <Button
@@ -2384,6 +2598,23 @@ export function Channels() {
                     <Plus className="mr-1 h-3.5 w-3.5" />
                     {t('channels.addAccount')}
                   </Button>
+                  {/*
+                    批量导入入口：只对目录声明 `batchKeyImport` 的渠道渲染 ——
+                    即 key 是普通 API 密钥、一行一个可拆的表单渠道（opencode 这类）。
+                    mimo / doubao 的凭据是整段 cookie / 设备码语义，按行拆没有意义，
+                    目录不声明该位，界面自然不出现。
+                  */}
+                  {channel.batchKeyImport === true && channel.credentialAdd?.withKey !== undefined && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => openBatchImport(channel)}
+                    >
+                      <Tags className="mr-1 h-3.5 w-3.5" />
+                      {t('channels.batchImport.button')}
+                    </Button>
+                  )}
                   {channel.dailyCheckin && (
                     <Button
                       variant="outline"
@@ -2817,6 +3048,132 @@ export function Channels() {
             >
               {traeDevice?.saving === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {t('channels.device.save')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={accountTags !== null}
+        onOpenChange={open => { if (!open && accountTags?.busy !== true) setAccountTags(null) }}
+      >
+        <DialogContent className="sm:max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle>{t('channels.tags.title', { name: accountTags?.accountName })}</DialogTitle>
+            <DialogDescription>{t('channels.tags.hint')}</DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 text-sm">
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground" htmlFor="channel-account-tags">
+                {t('channels.tags.inputLabel')}
+              </label>
+              <Input
+                id="channel-account-tags"
+                autoComplete="off"
+                disabled={accountTags?.busy === true}
+                value={accountTags?.input ?? ''}
+                placeholder={t('channels.tags.placeholder')}
+                onChange={event => setAccountTags(current => current === null
+                  ? null
+                  : { ...current, input: event.target.value, error: undefined })}
+              />
+            </div>
+            {accountTags?.error !== undefined && <p className="text-destructive">{accountTags.error}</p>}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button variant="outline" disabled={accountTags?.busy === true} onClick={() => setAccountTags(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button disabled={accountTags?.busy === true} onClick={() => void submitAccountTags()}>
+              {accountTags?.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t('channels.tags.save')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={batchImport !== null}
+        onOpenChange={open => { if (!open && batchImport?.busy !== true) setBatchImport(null) }}
+      >
+        <DialogContent className="sm:max-w-[520px]">
+          <DialogHeader>
+            <DialogTitle>{t('channels.batchImport.title', { name: batchImport?.channel.name })}</DialogTitle>
+            <DialogDescription>{t('channels.batchImport.hint')}</DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 text-sm">
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground" htmlFor="channel-batch-import">
+                {t('channels.batchImport.inputLabel')}
+              </label>
+              <Textarea
+                id="channel-batch-import"
+                spellCheck={false}
+                disabled={batchImport?.busy === true}
+                className="min-h-[160px] font-mono text-xs"
+                value={batchImport?.text ?? ''}
+                placeholder={t('channels.batchImport.textPlaceholder')}
+                onChange={event => setBatchImport(current => current === null
+                  ? null
+                  : { ...current, text: event.target.value, error: undefined, result: undefined })}
+              />
+            </div>
+
+            {(() => {
+              // 解析预览：N 个可提交 key + M 个将被跳过的行。解析是纯函数，
+              // 每次输入现算，不缓存 —— 结果与文本永远一致。
+              if (batchImport === null || batchImport.busy === true) return null
+              const parsed = parseBatchKeys(batchImport.text)
+              if (parsed.keys.length === 0 && parsed.errors.length === 0) return null
+              return (
+                <div className="space-y-1 rounded-md border bg-muted/30 p-2 text-xs">
+                  <p>{t('channels.batchImport.preview', { count: parsed.keys.length })}</p>
+                  {parsed.errors.length > 0 && (
+                    <ul className="list-inside list-disc text-destructive">
+                      {parsed.errors.map(error => <li key={error}>{error}</li>)}
+                    </ul>
+                  )}
+                </div>
+              )
+            })()}
+
+            {batchImport?.result !== undefined && (
+              <div className="space-y-1 rounded-md border p-2 text-xs">
+                <p>
+                  {t('channels.batchImport.done', {
+                    added: batchImport.result.added,
+                    existed: batchImport.result.existed,
+                    failed: batchImport.result.failed.length,
+                  })}
+                </p>
+                {batchImport.result.failed.length > 0 && (
+                  <ul className="list-inside list-disc text-destructive">
+                    {batchImport.result.failed.map(reason => <li key={reason}>{reason}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {batchImport?.error !== undefined && <p className="text-destructive">{batchImport.error}</p>}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button variant="outline" disabled={batchImport?.busy === true} onClick={() => setBatchImport(null)}>
+              {t('common.close')}
+            </Button>
+            <Button
+              disabled={batchImport?.busy === true
+                || batchImport === undefined
+                || parseBatchKeys(batchImport?.text ?? '').keys.length === 0}
+              onClick={() => void submitBatchImport()}
+            >
+              {batchImport?.busy === true && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {batchImport?.busy === true
+                ? t('channels.batchImport.importing')
+                : t('channels.batchImport.submit', { count: parseBatchKeys(batchImport?.text ?? '').keys.length })}
             </Button>
           </DialogFooter>
         </DialogContent>

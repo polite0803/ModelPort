@@ -41,6 +41,12 @@ export interface ChannelDefinition {
    */
   credentialAdd?: { withKey: string; anonymous?: string }
   /**
+   * 该渠道的 key 是**普通 API 密钥**（一行一个可批量粘贴导入，重复 key 由
+   * 加账号端点幂等回 `existed`）。cookie / 设备码语义的表单渠道（mimo / doubao）
+   * 不声明这一位 —— 整段凭据不能按行拆，界面据此不渲染「批量导入」。
+   */
+  batchKeyImport?: boolean
+  /**
    * 账号维度出口代理的渠道方法名；只有声明了这一项的渠道，界面才渲染「出口」入口。
    *
    * opencode 的匿名额度按**出口 IP** 计，所以「一条槽一条出口」才是真正的扩容手段；
@@ -141,6 +147,14 @@ export interface ChannelAccountView {
    */
   serviceStopped?: { at: number; text: string }
   /**
+   * 用户自由分组标签（渠道包 `account.update` 归一化后的形状：trim / 去空 /
+   * 去重 / ≤8 个 × ≤32 字符）。
+   *
+   * ⚠️ **只做展示与过滤，不参与任何选路逻辑** —— 主进程与渲染层都不得把它
+   * 读进候选池、熔断或配额判定。缺省 = 该账号没有标签。
+   */
+  tags?: string[]
+  /**
    * 该账号名下仍在期（未过期）的模型级限流：模型 id → 上游声明的解禁时刻（epoch ms）。
    *
    * 只带未来的条目（过期的在 worker 池里已被 sweep，即便残留也不投影）。这是
@@ -157,6 +171,8 @@ export interface ChannelView {
   vendor: string
   loginKind: ChannelLoginKind
   credentialAdd?: { withKey: string; anonymous?: string }
+  /** 来自 {@link ChannelDefinition.batchKeyImport} —— 界面据此渲染「批量导入」入口。 */
+  batchKeyImport?: boolean
   /** 来自 {@link ChannelDefinition.proxyEdit} —— 缺省表示该渠道没有账号级出口可配。 */
   proxyEdit?: { set: string; test: string }
   /** 来自 {@link ChannelDefinition.dailyCheckin} —— 界面按它决定渲染不渲染「领取积分」。 */

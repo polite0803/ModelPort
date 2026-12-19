@@ -630,6 +630,11 @@ export interface ModelRoute {
    */
   modelScope?: ModelScope
   /**
+   * `modelScope: 'pool'` 的池内派发顺序；缺省 `order`。只对 pool 作用域生效，
+   * 不筛选候选、不绕过 pin / minTier / 熔断 / 契约过滤。未知值归一为 `order`。
+   */
+  poolDispatch?: PoolDispatchStrategy
+  /**
    * 用户钉住的模型：这条路由**只**用这个模型（持久硬钉，裁定 2026-11-15）。
    *
    * 控制台「固定」与托盘「固定」写的是同一颗：没有倒计时，任何算法（粘性/打分/
@@ -705,6 +710,21 @@ export type ModelScope = 'single' | 'family' | 'pool'
 
 /** `ModelScope` 的声明顺序：界面按它列选项，`normalize` 按它收值。 */
 export const MODEL_SCOPES: readonly ModelScope[] = ['single', 'family', 'pool']
+
+/**
+ * `modelScope: 'pool'` 时池成员的派发顺序策略。它只重排池内候选，不筛选、
+ * 不删除任何候选 —— 静态筛选归 `poolStrategies`，跨模型范围归 `modelScope`。
+ *
+ * - `order`（缺省）：现状，按打分顺序的稳定分区（同模型聚簇、跨供应商同名优先）。
+ * - `least-used`：先派最近窗口里派发次数最少的模型，再在同模型内按打分排。
+ * - `pacing`：按日限额占用率摊匀，占用率高的模型排后，避免先打满一个窗口。
+ */
+export type PoolDispatchStrategy = 'order' | 'least-used' | 'pacing'
+
+/** 声明顺序：界面按它列选项，`normalize` 按它收值。 */
+export const POOL_DISPATCH_STRATEGIES: readonly PoolDispatchStrategy[] = ['order', 'least-used', 'pacing']
+
+export const DEFAULT_POOL_DISPATCH: PoolDispatchStrategy = 'order'
 
 /**
  * 写入型请求的档位托底（见 `ModelRoute.writeToolTier`）。`off` 关闭；两个档位值与
@@ -1358,6 +1378,11 @@ export interface AppConfig {
    */
   modelListRefresh?: ModelListRefreshConfig
   /**
+   * 渠道账号低频定时健康探测。缺席即默认行为（见 `DEFAULT_CHANNEL_ACCOUNT_HEALTH`）：
+   * 默认关，用户在设置里显式打开才会注册调度任务。与 `routes` 同款"缺席即默认"门禁。
+   */
+  channelAccountHealth?: ChannelAccountHealthConfig
+  /**
    * 按渠道的「走系统代理」开关：`渠道 id → 是否走系统代理`。
    *
    * 开 = 沿用应用已探到的系统代理链（环境代理 / 宿主机代理文件 / Windows 系统代理）；
@@ -1525,6 +1550,41 @@ export function normalizeModelListRefresh(input: unknown): ModelListRefreshConfi
     accountChannels: raw.accountChannels !== false,
     aggregate: raw.aggregate !== false,
     builtin: raw.builtin !== false,
+  }
+}
+
+/**
+ * 渠道账号定时健康探测配置。
+ *
+ * 默认关：探测会**真发最小请求**消耗免费额度，不能默认打开。开启后按 `intervalHours`
+ * 逐个账号串行 `account.test`（单账号连通性探测，不写任何存储、不查额度）。
+ */
+export interface ChannelAccountHealthConfig {
+  enabled: boolean
+  /** 探测周期档位（小时），只允许 1 / 6 / 24，缺省 6。 */
+  intervalHours: 1 | 6 | 24
+}
+
+/** 1 / 6 / 24 小时对应的毫秒数。 */
+export const HOUR_MS = 60 * 60 * 1000
+
+/** 出厂默认：关闭，间隔 6 小时。 */
+export const DEFAULT_CHANNEL_ACCOUNT_HEALTH: ChannelAccountHealthConfig = {
+  enabled: false,
+  intervalHours: 6,
+}
+
+/** 把任意（含 undefined / 畸形）输入归一成合法的 `ChannelAccountHealthConfig`。 */
+export function normalizeChannelAccountHealth(input: unknown): ChannelAccountHealthConfig {
+  if (input === undefined || input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return { ...DEFAULT_CHANNEL_ACCOUNT_HEALTH }
+  }
+  const raw = input as Partial<ChannelAccountHealthConfig>
+  return {
+    enabled: raw.enabled === true,
+    intervalHours: raw.intervalHours === 1 || raw.intervalHours === 6 || raw.intervalHours === 24
+      ? raw.intervalHours
+      : DEFAULT_CHANNEL_ACCOUNT_HEALTH.intervalHours,
   }
 }
 

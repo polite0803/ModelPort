@@ -263,6 +263,13 @@ export const IpcChannels = {
   // 立即刷新一把走 triggerNow。与 AGGREGATE_QUERY_CREDITS 同款"手动触发才发一次"纪律。
   MODEL_REFRESH_GET_STATUS: 'modelRefresh:getStatus',
   MODEL_REFRESH_TRIGGER_NOW: 'modelRefresh:triggerNow',
+
+  // 渠道账号低频定时健康探测：配置走 config:update 的 channelAccountHealth 字段，
+  // 手动探一次走 triggerNow（逐个启用账号串行 account.test，不查额度）。
+  CHANNEL_HEALTH_TRIGGER_NOW: 'channelHealth:triggerNow',
+
+  // 全局额度总览（只读、零轮询）：渠道侧复用 creditsAll，聚合侧只读上次快照。
+  CREDITS_OVERVIEW: 'credits:overview',
 } as const
 
 export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]

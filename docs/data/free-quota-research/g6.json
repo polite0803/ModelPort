@@ -175,7 +175,7 @@
     "local": false,
     "source": "undocumented",
     "docUrl": "https://opencode.ai/docs/zen",
-    "asOf": "2026-10-29",
+    "asOf": "2026-12-19",
     "scope": "mixed",
     "quota": {
       "rpm": null,
@@ -187,20 +187,39 @@
     },
     "perModel": [],
     "freeModelIds": [
-      "big-pickle",
-      "jev-1.13-free",
+      "deepseek-v4.1-flash-free",
       "mimo-v2.6-flash-free",
-      "nemotron-3-ultra-free",
-      "nemotron-3.5-lightning-free"
+      "nemotron-3.5-lightning-free",
+      "nemotron-3.5-super-vl-free",
+      "big-pickle",
+      "muse-ember-1.1-free",
+      "tidepool-alpha-free",
+      "iceman-free",
+      "flint-v1.1-free",
+      "hy4-flash-free",
+      "subq-savant-1.4-free",
+      "jev-1.13-free"
     ],
     "evidence": [
-      "\"Free-tier chat models require OpenCode; use paid models or Go from other clients.\"",
-      "\"GLM-5.3-Flash Free is free on OpenCode for a limited time.\"",
-      "\"Big Pickle is a stealth model that's free on OpenCode for a limited time.\"",
-      "\"Nemotron 3 Ultra Free (NVIDIA free endpoints): Trial use only - do not submit personal or confidential data. Your use is logged for security purposes...\"",
-      "\"A processing fee of 4.6% + $0.31 is added to each credit purchase\""
+      "\"Free-tier chat models require OpenCode; use paid models or Go from other clients.\"（2026-10-29 首记，2026-12-19 逐字复核仍在）",
+      "\"A processing fee of 4.6% + $0.31 is added to each credit purchase\"（2026-12-19 复核完整原句：\"A processing fee of 4.6% + $0.31 is added to each credit purchase to cover payment costs; we don’t charge anything beyond that.\"）",
+      "\"DeepSeek V4.1 Flash 1214 Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.\"",
+      "\"MiMo-V2.6-Flash Free is available on OpenCode for a limited time. The team is using this time to collect feedback.\"",
+      "\"Nemotron 3.5 Lightning Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.\"",
+      "\"Nemotron 3.5 Super VL Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.\"",
+      "\"Big Pickle is a stealth model that’s free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.\"",
+      "\"Muse Ember 1.1 Free is free on OpenCode for a limited time. It’s only available in certain regions.\"",
+      "\"Tidepool Alpha Free is a stealth model that’s free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.\"",
+      "\"Iceman Free is a stealth model that’s free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.\"",
+      "\"Flint 1.1 Free is free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.\"",
+      "\"Hy4 flash Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.\"",
+      "\"SubQ Savant 1.4 Free is free on OpenCode for a limited time, with its own daily request limit. Its provider does not use your data for model training.\"",
+      "\"Jev 1.13 Free is available on OpenCode for a limited time.\"",
+      "\"Big Pickle Free Free Free -\"（Pricing 表 2026-12-19 的免费行形态：Input/Output/Cache read 三列均为 Free；同型免费行共 12 条，Jev 1.13 Free 的 Cache 列为 -）",
+      "\"GLM-5.3-Flash Free is free on OpenCode for a limited time.\"（2026-10-29 页原句；2026-12-19 已不在官方页，GLM-5.3-Flash 现按付费档公布 $0.15 input / $0.50 output）",
+      "\"Nemotron 3 Ultra Free (NVIDIA free endpoints): Trial use only - do not submit personal or confidential data. Your use is logged for security purposes...\"（2026-10-29 页原句；2026-12-19 复核 nemotron-3-ultra-free 已不在官方页，NVIDIA 条款现只覆盖 Nemotron 3.5 Lightning / Super VL Free）"
     ],
-    "notes": "registry: category free-tier / authKind apiKey / baseUrl https://opencode.ai/zen/v1 / website https://opencode.ai/zen / 75 models，freeModelsHint 9 条。官方 Zen（Console）页把免费模型的价格全表写成 \"Free / Free / Free\"，并按条注明 'free on OpenCode for a limited time'，**没有任何 RPM/RPD/TPM/TPD/月度 token 或上下文数字**，所以六个字段全 null、记 undocumented（免费池存在但官方不公布数字）。**必须原句记录的 ToS（OpenCode 系关键条款）**：\"Free-tier chat models require OpenCode; use paid models or Go from other clients.\" —— 即免费档聊天模型只能在 OpenCode 客户端内使用，从 ModelPort 这类第三方代理调用违反该条款；ModelPort 走 https://opencode.ai/zen/v1 属于\"other client\"。另记：NVIDIA 免费端点（nemotron-*-free）是试用口径、会被记录用于安全与产品改进、需同意 NVIDIA API Trial Terms of Service；Big Pickle / Flint 40B Free / MiMo-V2.6-Flash Free 在免费期内收集的数据可能被用于改进模型；Beam Free 不用于训练但保留 30 天，并且**在地区列表中排除中国大陆**（Angola/Belarus/Cambodia/China/Cuba/… 不可用）。freeModelIds 只列\"官方点名 free 且我们目录里确实存在该 id\"的 5 条：big-pickle、jev-1.13-free、mimo-v2.6-flash-free、nemotron-3-ultra-free、nemotron-3.5-lightning-free；官方当前页面上的 glm-5.3-flash-free、deepseek-v4.1-flash-free、beam-free、flint-40b-free、nemotron-3.5-super-vl-free 不在我们的模型列表里，而 registry freeModelsHint 中的 deepseek-v4-flash-free、mimo-v2.5-free、ling-3.0-flash-fin-free、muse-spark-1.2/1.3-contributor-free 在今天的官方 Zen 页已不再以该 id 出现（官方另有 DeepSeek V4 Flash 于 October 26, 2026 弃用的 Deprecated models 表），故不录入。可在 OpenCode 中用 OPENCODE_DISABLE_FREE_MODELS=1 隐藏免费模型。"
+    "notes": "registry: category free-tier / authKind apiKey / baseUrl https://opencode.ai/zen/v1 / website https://opencode.ai/zen / 83 models（2026-12-19 从官方 docs 模型表新增 8 条免费 id），freeModelsHint 12 条。官方 Zen 页（https://opencode.ai/zen）2026-12-19 已改为 Console Models 定价页，**全页不再有免费模型表**，只逐行列 29 个付费模型；免费口径只剩 https://opencode.ai/docs/zen 的「Free models」一节与 Pricing 表的 Free 行：DeepSeek V4.1 Flash 1214 Free / MiMo-V2.6-Flash Free / Nemotron 3.5 Lightning Free / Nemotron 3.5 Super VL Free / Big Pickle / Muse Ember 1.1 Free / Tidepool Alpha Free / Iceman Free / Flint 1.1 Free / Hy4 flash Free / SubQ Savant 1.4 Free / Jev 1.13 Free 共 12 条，Input/Output/Cache read 全为 \"Free\"，**仍没有任何 RPM/RPD/TPM/TPD/月度 token 或上下文数字**，六个字段全 null、记 undocumented（免费池存在但官方不公布数字）。**必须原句记录的 ToS（OpenCode 系关键条款，2026-12-19 逐字复核仍在）**：\"Free-tier chat models require OpenCode; use paid models or Go from other clients.\" —— 即免费档聊天模型只能在 OpenCode 客户端内使用，ModelPort 走 https://opencode.ai/zen/v1 属于 other client。另记：SubQ Savant 1.4 Free \"with its own daily request limit\"（官方未给数字）；Muse Ember 1.1 Free \"only available in certain regions\"；NVIDIA 免费端点（Nemotron 3.5 Lightning / Super VL Free）为试用口径、记录用于安全与产品改进、需同意 NVIDIA API Trial Terms of Service；Big Pickle / Tidepool Alpha Free / Iceman Free / Flint 1.1 Free 免费期数据会被保留或用于改进模型；Muse Ember 1.1 Free 与 Flint 1.1 Free 数据保留 30 天。**相对 2026-11-26 快照的变动**：beam-free、flint-40b-free、seaglass-alpha-free 已从官方页下架（2026-12-19 全页 0 命中），新增 muse-ember-1.1-free、tidepool-alpha-free、flint-v1.1-free、subq-savant-1.4-free；2026-10-29 记录的 glm-5.3-flash-free、nemotron-3-ultra-free 与 registry 曾列的 deepseek-v4-flash-free（官方 Deprecated models 表：\"DeepSeek V4 Flash October 26, 2026\"）、mimo-v2.5-free、ling-3.0-flash-fin-free、muse-spark-1.2/1.3-contributor-free 均不再以 free 身份出现在官方页，supportedModels 旧条目照仓内惯例保留、不标 dead，只摘出 freeModelsHint。freeModelIds 只列「官方页点名 free 且（更新后）目录里确实存在」的 12 条。models.dev live 目录（2026-12-18 UTC 抓取）opencode 家 155 条里四价全 0 且未 deprecated 的有 59 条，含本 12 条中的 11 条（jev-1.13-free 不在 models.dev，但官方 docs 端点表仍在：jev-1.13-free -> https://opencode.ai/inference/systemone/v1/systemone）。实探（2026-12-18T17:01Z，scripts/probe-opencode-free.mjs，无凭据）：iceman-free 429 FreeUsageLimitError，retry-after=4211s 指向次日 00:00Z（每日 UTC 零点重置）；openai 组抽样 space-bunny-free / longcat-2.0-free / trinity-large-preview-free 400 server_error，anthropic 组抽样 minimax-m3-free / minimax-m2.5-free / minimax-m2.1-free / qwen3.6-plus-free 400 api_error；无一次 200。registry notes 记录（2026-12-07）：live /zen/v1/models 已无零价行、剩余免费模型对非 OpenCode 客户端答 FreeUsageLimitError。可在 OpenCode 中用 OPENCODE_DISABLE_FREE_MODELS=1 隐藏免费模型（2026-12-19 原句仍在：\"To hide free models in OpenCode, set OPENCODE_DISABLE_FREE_MODELS=1 .\"）。"
   },
   {
     "entryId": "opencode_go",

@@ -15,7 +15,7 @@
  *
  * 快照：models.dev https://models.dev/api.json
  * 复核日期 2026-11-19；30 家有标价 / 128 条模型，
- * 其中 58 条零价。官方免费清单：16 家 / 47 条
+ * 其中 58 条零价。官方免费清单：16 家 / 54 条
  * （回执里另有 0 条不在本目录模型清单内，已丢弃，不给发不出去的模型打标）。
  */
 
@@ -372,9 +372,9 @@ export const AGGREGATE_OFFICIAL_FREE: Record<string, AggregateOfficialFree> = {
     asOf: '2026-10-29',
   },
   'opencode_zen': {
-    models: ['big-pickle', 'jev-1.13-free', 'mimo-v2.6-flash-free', 'nemotron-3-ultra-free', 'nemotron-3.5-lightning-free'],
+    models: ['deepseek-v4.1-flash-free', 'mimo-v2.6-flash-free', 'nemotron-3.5-lightning-free', 'nemotron-3.5-super-vl-free', 'big-pickle', 'muse-ember-1.1-free', 'tidepool-alpha-free', 'iceman-free', 'flint-v1.1-free', 'hy4-flash-free', 'subq-savant-1.4-free', 'jev-1.13-free'],
     docUrl: 'https://opencode.ai/docs/zen',
-    asOf: '2026-10-29',
+    asOf: '2026-12-19',
   },
   'orcarouter': {
     models: ['deepseek/deepseek-v4-flash-free'],

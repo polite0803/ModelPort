@@ -148,10 +148,17 @@ const messagesBody = (model: string, extra: Payload = {}): Payload => ({
   ...extra,
 })
 
-beforeEach(() => {
+beforeEach(async () => {
   seenBodies = []
   upstreamMode = 'ok'
   reasoningMode = 'none'
+  // 测试隔离：每个用例从干净运行时起步。前一笔 502 会把唯一账号记进冷却
+  // （`accountRuntime` 的 `coolingUntil`，进程内单例），若不清就会随 502 泄漏到下一笔
+  // auto —— 池被冷却清空成 503。`reset()` 只清进程内瞬时状态（冷却/粘性/熔断/账本），
+  // 不清配置（路由/供应商/账号/modelMappings 都在 store 里），所以对本文件既有的
+  // `sm.addProvider`/`sm.addAccount` 播种与用例内的 config 改动都不产生副作用。
+  const { autoRouter } = await loadModule('main/proxy/autoRouter.ts')
+  autoRouter.reset()
 })
 
 after(async () => {

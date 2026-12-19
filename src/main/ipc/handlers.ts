@@ -58,6 +58,8 @@ import type { CatalogBatchSnapshot } from '../../shared/modelCatalogBatch'
 import type { ProbeJobSnapshot, ProbeProgressEvent, ProbeScope } from '../../shared/modelProbe.ts'
 import { PROBE_TOTAL_TIMEOUT_MS } from '../../shared/modelProbe.ts'
 import { schedulerStatus, triggerModelListRefreshNow, configureModelListRefresh } from '../scheduler/modelListRefresh'
+import { buildCreditsOverview } from '../providers/creditsOverview'
+import { triggerChannelAccountHealthNow, configureChannelAccountHealth } from '../scheduler/channelAccountHealth'
 import { proxyServer } from '../proxy/server'
 import { applyDockerUpdate, checkDockerUpdate, getDockerUpdateStatus } from '../gateway/dockerUpdate'
 import {
@@ -386,6 +388,11 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     // 模型清单刷新配置变更：运行时重排调度任务（增删类别 / 改周期 / 整体开关）。
     if (updates.modelListRefresh !== undefined) {
       configureModelListRefresh(newConfig.modelListRefresh)
+    }
+
+    // 渠道账号健康探测配置变更：运行时重排调度任务（开关 / 改周期）。
+    if (updates.channelAccountHealth !== undefined) {
+      configureChannelAccountHealth(newConfig.channelAccountHealth)
     }
 
     return true
@@ -2533,6 +2540,35 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     if (!refresh || !refresh.enabled) return { ok: false, reason: 'disabled' }
     await triggerModelListRefreshNow()
     return { ok: true, tasks: schedulerStatus() }
+  })
+
+  // 渠道账号健康探测：手动探一轮（启用渠道的启用账号逐个串行 account.test，不查额度）。
+  // 开关关着时调度任务没注册，triggerNow 是空操作，这里如实回报 disabled。
+  registerMainHandler(IpcChannels.CHANNEL_HEALTH_TRIGGER_NOW, async () => {
+    const health = storeManager.getConfig().channelAccountHealth
+    if (!health || !health.enabled) return { ok: false, reason: 'disabled' }
+    await triggerChannelAccountHealthNow()
+    return { ok: true }
+  })
+
+  // 全局额度总览（只读、零轮询）：一次手点查一次聚合入口的快照。
+  // 渠道侧复用 creditsAll，聚合侧只读 store 里的上次手点快照。
+  // 无定时、无开页自动查 —— 「一次点击 = 每个 key 一次 GET」的不变量在聚合页保持不变。
+  registerMainHandler(IpcChannels.CREDITS_OVERVIEW, async () => {
+    try {
+      const channelIds = accountChannelManager.list()
+        .then(channelList => channelList.map(channel => channel.id))
+        .catch(() => [] as string[])
+      const ids = await channelIds
+      const channelCredits = await accountChannelManager.creditsAll(ids)
+      return buildCreditsOverview(channelCredits)
+    } catch (error) {
+      console.error('[IPC] credits:overview handler error:', error)
+      return {
+        groups: [],
+        error: error instanceof Error ? error.message : '额度总览查询失败',
+      }
+    }
   })
 
   oauthManager.on('progress', (event) => {

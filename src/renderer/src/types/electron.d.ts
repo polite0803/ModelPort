@@ -834,6 +834,11 @@ interface ModelRefreshAPI {
   }>
 }
 
+/** 渠道账号定时健康探测：只有手动触发（配置走 config.update 的 channelAccountHealth）。 */
+interface ChannelHealthAPI {
+  triggerNow: () => Promise<{ ok: boolean; reason?: string }>
+}
+
 interface ElectronAPI {
   proxy: ProxyAPI
   tls: TlsAPI
@@ -860,6 +865,9 @@ interface ElectronAPI {
   visionRelay: VisionRelayAPI
   tray: TrayAPI
   modelRefresh: ModelRefreshAPI
+  channelHealth: ChannelHealthAPI
+  /** 全局额度总览（只读、零轮询）：一次手点查一次聚合入口的快照。 */
+  creditsOverview: () => Promise<{ groups: any; error?: string }>
 }
 
 declare global {

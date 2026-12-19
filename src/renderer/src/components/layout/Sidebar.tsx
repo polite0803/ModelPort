@@ -16,6 +16,7 @@ import {
   Network,
   Waypoints,
   MonitorSmartphone,
+  BarChart2,
 } from 'lucide-react'
 import type { ShellBridge } from '@shared/shellBridge'
 import { cn } from '@/lib/utils'
@@ -43,6 +44,7 @@ const navItems: NavItem[] = [
   { titleKey: 'nav.aggregate', href: '/aggregate', icon: Boxes },
   { titleKey: 'nav.channels', href: '/channels', icon: KeyRound },
   { titleKey: 'nav.proxy', href: '/proxy', icon: Settings2 },
+  { titleKey: 'nav.credits', href: '/credits', icon: BarChart2 },
   { titleKey: 'nav.models', href: '/models', icon: Cpu },
   { titleKey: 'nav.routes', href: '/routes', icon: Waypoints },
   { titleKey: 'nav.logs', href: '/logs', icon: FileText },

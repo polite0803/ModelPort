@@ -171,11 +171,11 @@ test('the sticky hard-pin switch is rendered, persisted and read by the router',
   const router = readFileSync(join(root, 'src/main/proxy/autoRouter.ts'), 'utf8')
   assert.match(
     router,
-    /route\?\.stickyHardPin === false \|\| stickyGated\s*\? ranked/,
+    /route\?\.stickyHardPin === false \|\| stickyGated\s*\? dispatched/,
     'autoRouter must skip the queue-head promotion only when the route opted out or the latency gate fired',
   )
   assert.equal(
-    (router.match(/promoteSticky\(ranked, sticky\)/g) ?? []).length,
+    (router.match(/promoteSticky\(dispatched, sticky\)/g) ?? []).length,
     1,
     'one promotion call site: a second place deciding the head would split the semantics',
   )

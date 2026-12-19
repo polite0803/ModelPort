@@ -166,6 +166,10 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     // 这一家不跳浏览器：要么加一条匿名槽（免费车道，无需凭据），要么粘贴 API key。
     loginKind: 'api-key',
     credentialAdd: { withKey: 'opencode.addAccount', anonymous: 'opencode.addAnonymous' },
+    // 纯 API key 表单渠道：key 是无形状语义的普通密钥，一行一个可批量粘贴导入
+    // （重复 key 由 `opencode.addAccount` 幂等回 `existed`）。cookie / 设备码语义的
+    // 表单渠道（mimo / doubao）不声明这一位 —— 整段 cookie 不能按行拆。
+    batchKeyImport: true,
     // 匿名额度按出口 IP 计：一条槽一条出口才是扩容手段（同 IP 的多槽共享一份额度）。
     proxyEdit: { set: 'opencode.setProxy', test: 'opencode.testProxy' },
     // Zen 后端既没有签到端点、也没有余额查询端点（实测 15 个候选路径全 404）：

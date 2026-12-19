@@ -32,7 +32,7 @@ export const AGGREGATE_TERMS_WARNINGS: AggregateTermsWarning[] = [
     scope: 'free-tier-models',
     quote: 'Free-tier chat models require OpenCode; use paid models or Go from other clients.',
     docUrl: 'https://opencode.ai/docs/zen',
-    asOf: '2026-10-29',
+    asOf: '2026-12-19',
   },
   {
     entryId: 'qwencloud_coding',

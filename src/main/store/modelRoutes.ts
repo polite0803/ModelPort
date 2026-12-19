@@ -20,6 +20,7 @@ import type {
   LoadBalanceStrategy,
   ModelRoute,
   ModelScope,
+  PoolDispatchStrategy,
   RouteModelRating,
   RouteModelRef,
   RouteModelWeight,
@@ -32,6 +33,7 @@ import {
   isAutoPoolStrategyId,
   MAX_MODEL_WEIGHT_SHARE,
   MODEL_SCOPES,
+  POOL_DISPATCH_STRATEGIES,
   ROUTE_RATING_MAX_STARS,
   WRITE_TOOL_TIERS,
 } from '../../shared/types.ts'
@@ -350,6 +352,12 @@ function normalizeRouteFields(name: string, entry: Record<string, unknown>, opti
     && (MODEL_SCOPES as readonly string[]).includes(entry.modelScope)
     ? entry.modelScope as ModelScope
     : undefined
+  // 池内派发顺序只认 `POOL_DISPATCH_STRATEGIES`；怪值按「没配」处理（读侧落 `order`），
+  // 与 `modelScope` 同形：缺省键不落 Record，盘上不多出这一格。
+  const poolDispatch = typeof entry.poolDispatch === 'string'
+    && (POOL_DISPATCH_STRATEGIES as readonly string[]).includes(entry.poolDispatch)
+    ? entry.poolDispatch as PoolDispatchStrategy
+    : undefined
   // 能力下限：只认三个档位字面量；手写的怪值按「没配」（不设下限）处理，
   // 而不是猜一个档 —— 猜错会把整条路由的候选筛空，那是比不生效严重得多的失败。
   const minTier = isRouteMinTierValue(entry.minTier) ? entry.minTier : undefined
@@ -381,6 +389,7 @@ function normalizeRouteFields(name: string, entry: Record<string, unknown>, opti
     excludeModels: normalizeRouteModelRefs(entry.excludeModels),
     pinModels: normalizeRouteModelRefs(entry.pinModels),
     ...(modelScope === undefined ? {} : { modelScope }),
+    ...(poolDispatch === undefined ? {} : { poolDispatch }),
     ...(minTier === undefined ? {} : { minTier }),
     ...(writeToolTier === undefined ? {} : { writeToolTier }),
     ...(preferredModel === undefined ? {} : { preferredModel }),
@@ -903,6 +912,11 @@ export function validateRoutesForWrite(
       && record.modelScope !== 'family'
       && record.modelScope !== 'pool') {
       errors.push(`routes.${name}: 'modelScope' must be one of single, family, pool`)
+    }
+    if (record.poolDispatch !== undefined
+      && (typeof record.poolDispatch !== 'string'
+        || !(POOL_DISPATCH_STRATEGIES as readonly string[]).includes(record.poolDispatch))) {
+      errors.push(`routes.${name}: 'poolDispatch' must be one of order, least-used, pacing`)
     }
     // 钉是单条引用，不是列表：写成数组等于把「独占一个」与「允许集合」混成一个字段。
     if (record.preferredModel !== undefined && Array.isArray(record.preferredModel)) {

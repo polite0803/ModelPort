@@ -63,6 +63,8 @@ interface PackAccount {
   proxyLabel?: string
   /** Set by the pack when upstream said it will not serve this account. */
   serviceStopped?: { at: number; text: string }
+  /** 用户自由分组标签（仅展示与过滤，不参与选路）。脏数据（非字符串项）在投影时丢弃。 */
+  tags?: unknown
   /** `account.list` 原样带出的模型级限流（`account-pool.ts` 的 `ProviderAccountEntry`）。 */
   modelRateLimits?: Record<string, number>
 }
@@ -248,6 +250,7 @@ class AccountChannelManager {
         vendor: channel.vendor,
         loginKind: channel.loginKind,
         credentialAdd: channel.credentialAdd,
+        ...(channel.batchKeyImport === true ? { batchKeyImport: true } : {}),
         ...(channel.proxyEdit === undefined ? {} : { proxyEdit: channel.proxyEdit }),
         dailyCheckin: channel.dailyCheckin,
         growthTasks: channel.growthTasks,
@@ -267,6 +270,15 @@ class AccountChannelManager {
             expiresAt: typeof account.expiresAt === 'number' ? account.expiresAt : undefined,
             refreshable: account.refreshable === true,
             ...(typeof account.proxyLabel === 'string' ? { proxyLabel: account.proxyLabel } : {}),
+            // 标签原样透传（渠道包已归一化过）；但 `account.list` 的返回也可能来自
+            // 旧 worker 或被外部改过的 state.json，这里按形状再滤一次：只投影
+            // 「全为非空字符串」的数组，其余当作没有标签，绝不让脏数据进视图。
+            ...(() => {
+              const raw = account.tags
+              if (!Array.isArray(raw)) return {}
+              const tags = raw.filter((tag): tag is string => typeof tag === 'string' && tag.length > 0)
+              return tags.length === 0 ? {} : { tags }
+            })(),
             serviceStopped: typeof account.serviceStopped?.text === 'string'
               ? {
                   at: typeof account.serviceStopped.at === 'number' ? account.serviceStopped.at : 0,

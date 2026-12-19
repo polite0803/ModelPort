@@ -15,6 +15,7 @@ import type {
   CapabilityState,
   ModelCapability,
   ModelCapabilityHint,
+  PoolDispatchStrategy,
   ProviderType,
   RouteModelRef,
   RoutePoolStrategyConflict,
@@ -1886,3 +1887,54 @@ export function poolLatencyGateMs(
   return readings[index]
 }
 export function advertisedContextCeilingOf(w: readonly (number|undefined)[]): number|undefined { const e=w.filter((x): x is number=>typeof x==="number"&&x>0); return e.length?Math.max(...e):undefined }
+
+// ── pool 作用域的池内派发顺序 ──────────────────────────────────────────────
+//
+// 这是**顺序**，不是筛选：入参出参数量相同，只是按模型簇重排。同模型的多个账号
+// 是同一份实现，必须保持相邻且保留原打分顺序（换账号不改变客户端上下文）；
+// 簇间按各模型代表读数排序 —— 读数缺失按 0（最冷）处理，绝不拿缺席的数据
+// 惩罚一个模型。`order` 原样返回（同一份数组引用都不动，行为与改前一致）。
+//
+// 代表读数取簇内最大值：一个模型只要有**一把** Key 热/满，就不该把整簇顶到队首 ——
+// 选最冷的 Key 仍然可能撞上热的那个，队首排冷簇才符合「摊匀」的意图。
+
+/** 模型簇的键：provider + 展示名，与 `rankCandidates` 的 sameModel 判据一致。 */
+function dispatchGroupKey(candidate: RankCandidate): string {
+  return `${candidate.providerId}\u0000${candidate.displayName}`
+}
+
+/** 日限额占用率：无日限额/无读数的候选记 0（无信息 ≠ 已满）。 */
+function usageRatioOf(candidate: RankCandidate): number {
+  if (candidate.dailyLimit === undefined || candidate.dailyLimit <= 0) return 0
+  const used = candidate.todayUsed ?? 0
+  return Math.max(0, Math.min(1, used / candidate.dailyLimit))
+}
+
+export function applyPoolDispatch(
+  ranked: RankCandidate[],
+  strategy: PoolDispatchStrategy | undefined,
+): RankCandidate[] {
+  if (strategy === undefined || strategy === 'order' || ranked.length < 2) return ranked
+
+  const groups = new Map<string, { members: RankCandidate[]; score: number }>()
+  for (const candidate of ranked) {
+    const key = dispatchGroupKey(candidate)
+    let group = groups.get(key)
+    if (group === undefined) {
+      group = { members: [], score: 0 }
+      groups.set(key, group)
+    }
+    group.members.push(candidate)
+    const value = strategy === 'least-used'
+      ? candidate.dispatchCount ?? 0
+      : usageRatioOf(candidate)
+    if (value > group.score) group.score = value
+  }
+
+  // 数组 sort 在现代 V8 稳定；同分仍显式按首次出现次序兜底，避免引擎差异。
+  const order = [...groups.values()]
+  return order
+    .map((group, index) => ({ group, index }))
+    .sort((a, b) => a.group.score - b.group.score || a.index - b.index)
+    .flatMap(({ group }) => group.members)
+}

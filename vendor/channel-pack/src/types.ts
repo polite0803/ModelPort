@@ -68,6 +68,15 @@ export interface ProviderAccountEntry {
    * *which* enforcement hit this account, and a paraphrase would lose that.
    */
   serviceStopped?: { at: number; text: string }
+  /**
+   * 用户自由分组标签（仅做展示与过滤）。
+   *
+   * ⚠️ **不参与任何选路逻辑**：自动选号、限流换号、粘性锚点都只看
+   * `enabled` 与凭据状态，绝不读这个字段 —— 它是给人看的分组便利，
+   * 不是给算法看的候选拓扑。写入口径（trim / 去空 / 去重 / 上限）由
+   * `account.update` 的归一化层统一执行，这里只声明形状。
+   */
+  tags?: string[]
 }
 
 /** 账号详细状态（返回给 Client 展示） */
@@ -193,7 +202,12 @@ export interface RpcPollLoginResponse {
 
 export interface RpcUpdateAccountRequest {
   accountId: string
-  patch: Partial<Pick<ProviderAccountEntry, 'nickname' | 'enabled'>>
+  /**
+   * `tags` 放宽进可写集合：由 `account.update` 的归一化层统一校验
+   * （字符串数组 / trim / 去空 / 去重 / 上限 8 个 × 32 字符）；空数组
+   * 表示清除全部标签，非法类型整体拒绝。
+   */
+  patch: Partial<Pick<ProviderAccountEntry, 'nickname' | 'enabled' | 'tags'>>
 }
 
 export interface RpcDeleteAccountRequest {

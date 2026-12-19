@@ -22,6 +22,7 @@ import { isSupportedProvider } from './channel-pack-store.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { AccountPool } from './account-pool.js'
 import { DUPLICATE_NICKNAME_MARK, allAccountsRateLimitedForModel } from './account-pool.js'
+import { normalizeAccountTags } from './account-tags.js'
 import { isGatewayEnabled } from './openai-gateway/config.js'
 import { collectGatewayModelDetails, collectGatewayModels, toGatewayModelIds, type GatewayModelSource } from './openai-gateway/models.js'
 import type { GatewayEffortView } from './openai-gateway/effort-view.js'
@@ -2560,7 +2561,18 @@ function registerChannelPackEndpoints(
 
       case 'account.update': {
         const req = payload as RpcUpdateAccountRequest
-        await pool.updateAccount(req.accountId, req.patch)
+        // patch 带 tags 时先过归一化：字符串数组 / trim / 去空 / 去重 /
+        // 上限 8 个 × 32 字符；非法整体拒绝（回可读错误），空数组 = 清除全部。
+        // 归一化只发生在这一处，落盘经 `pool.updateAccount` 原样写。
+        let patch = req.patch
+        if (patch.tags !== undefined) {
+          const normalized = normalizeAccountTags(patch.tags)
+          if (!normalized.ok) {
+            return { ok: false, error: { code: 'bad-request', message: normalized.message } }
+          }
+          patch = { ...patch, tags: normalized.tags }
+        }
+        await pool.updateAccount(req.accountId, patch)
         return { ok: true, value: undefined }
       }
 

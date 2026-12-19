@@ -22,6 +22,7 @@ import { shutdownCatalogBatchJobs } from '../providers/modelCatalogBatchRunner'
 import { detectHiddenLaunch, reconcileAutoStart } from '../autostartHost'
 import { recordProcessCrash, setCrashLogWriter } from '../logging/crashReporter'
 import { configureModelListRefresh } from '../scheduler/modelListRefresh'
+import { configureChannelAccountHealth } from '../scheduler/channelAccountHealth'
 import { scheduler } from '../scheduler/Scheduler'
 import { bindElectronHost } from '../runtime/electronHost'
 
@@ -210,6 +211,7 @@ async function setupApp(): Promise<void> {
   // 存储不可用时跳过（调度器依赖 store 枚举 provider，没意义也无从落状态）。
   if (!storeManager.hasInitializationError()) {
     configureModelListRefresh(storeManager.getConfig().modelListRefresh)
+    configureChannelAccountHealth(storeManager.getConfig().channelAccountHealth)
     scheduler.start()
   }
 

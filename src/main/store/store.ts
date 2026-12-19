@@ -86,7 +86,7 @@ import {
 } from './keyMigration'
 import { applyServed, buildModelCatalogue, namespaceModelOverrides } from './modelServing'
 import { isRetiredProviderId } from '../providers/providerRetirement'
-import { DEFAULT_AUTO_ROUTING_CONFIG, normalizeModelListRefresh } from '../../shared/types'
+import { DEFAULT_AUTO_ROUTING_CONFIG, normalizeModelListRefresh, normalizeChannelAccountHealth } from '../../shared/types'
 import { normalizeAutoRoutingConfig } from './autoRoutingConfig'
 import {
   allModelRoutes,
@@ -809,6 +809,8 @@ class StoreManager {
       // 都由同一个归一摘掉 —— 面板与管理 API 读到的就是运行态真正会用的那两个策略。
       contextManagement: normalizeContextManagementConfig(rawConfig.contextManagement),
       modelListRefresh: normalizeModelListRefresh(rawConfig.modelListRefresh),
+      // 渠道账号健康探测：缺省（键不存在）= 关、6h；畸形档位回落到 6h。
+      channelAccountHealth: normalizeChannelAccountHealth(rawConfig.channelAccountHealth),
       // 读取侧只丢弃坏条目：缺省（含键不存在）读成「走系统代理」，与升级前的
       // 行为一致（见 `shared/channelProxy.ts` 的模块头）。
       channelSystemProxy: sanitizeChannelSystemProxyMap(rawConfig.channelSystemProxy),

@@ -50,8 +50,12 @@ test('the catalogue carries the entries that can actually be wired', () => {
   // plus 1 entry / 0 models on 2026-12-14: ctyun_token (天翼云星辰 TokenHub online
   // inference gateway; model ids are model names and vary per account, so the
   // baseline stays empty and modelsUrl sync fills it after a key is saved).
+  // opencode_zen 条目已在 baseline 中，2026-12-19 补入官方文档点名的 8 条 free id：
+  // deepseek-v4.1-flash-free、nemotron-3.5-super-vl-free、hy4-flash-free、iceman-free、
+  // muse-ember-1.1-free、tidepool-alpha-free、flint-v1.1-free、subq-savant-1.4-free。
+  // 条目数保持 104，模型总数 642 + 8 = 650。
   assert.equal(AGGREGATE_REGISTRY.length, 104)
-  assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 642)
+  assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 650)
 
   // Browser-login account channels are retired; the responses-only relay is not wired.
   for (const excluded of ['openai', 'github_copilot', 'fleetrelay_t1']) {
