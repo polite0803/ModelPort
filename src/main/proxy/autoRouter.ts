@@ -76,6 +76,7 @@ import {
   poolLatencyGateMs,
   profileRequest,
   providerMeetsContract,
+  applyPoolDispatch,
   rankCandidates,
   type AutoRoutingStrategy,
   type MissingRequirement,
@@ -1740,10 +1741,15 @@ class AutoRouter {
       && stickyLatencyExceeded(ranked, sticky, latencyGateMs)
     // 配额按模型欠债决定队首；会话粘性如果还硬提升，同一会话会一直把刚派过的模型
     // 拉回第一位，比例就永远收敛不了。显式硬钉（pinRef）仍在下一节优先，不受影响。
-    // `dispatched`：基础排序结果，不做 sticky 提前到队首。三元表达式只在
-    // 显式关硬钉或延迟门触发时才取它（即「跳过 sticky 提升」）；否则调用
-    // sticky 提升把上一轮成功的模型拉到队首。
-    const dispatched = ranked
+    // `dispatched`：基础排序结果（未做 sticky 提前到队首）。池作用域按路由的
+    // `poolDispatch` 策略重排模型簇 —— `least-used` 把派发最少的簇领前、`pacing` 把
+    // 日限额占用最松的簇领前；缺省与 `order` 原样返回同一引用，行为与改前逐字一致。
+    // 只重排、不筛选、不删候选：钉 / 熔断 / 粘性 / 分区都在其后照常生效，策略只决定
+    // 「哪个模型簇领头」，不改变谁能上台。非池作用域（single / family / 缺省路由）
+    // 保持纯基础排序，策略不越作用域。
+    const dispatched = modelScope === 'pool'
+      ? applyPoolDispatch(ranked, route?.poolDispatch)
+      : ranked
     const stickyOrdered = route?.stickyHardPin === false || stickyGated
       ? dispatched
       : promoteSticky(dispatched, sticky)
