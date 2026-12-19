@@ -18,15 +18,10 @@ import {
   channelOverviewRows,
   overviewWindowsOf,
   type CreditOverviewGroup,
+  type CreditOverviewResult,
   type CreditOverviewRow,
 } from '../../shared/creditsOverview.ts'
 import type { ChannelCredits } from '../../shared/channels.ts'
-
-export interface CreditsOverviewResult {
-  groups: CreditOverviewGroup[]
-  /** 渠道 worker 整体不可用时的降级说明；单个渠道失败在各行 error 里。 */
-  error?: string
-}
 
 /** 聚合条目里已配置（provider 记录存在）的条目才有资格出现在总览里。 */
 function configuredAggregateRows(): CreditOverviewRow[] {
@@ -52,7 +47,7 @@ function configuredAggregateRows(): CreditOverviewRow[] {
 export function buildCreditsOverview(
   channelCredits: Record<string, ChannelCredits>,
   channelError?: string,
-): CreditsOverviewResult {
+): CreditOverviewResult {
   const channelRows: CreditOverviewRow[] = []
   for (const id of Object.keys(channelCredits).sort()) {
     const definition = getChannelDefinition(id)

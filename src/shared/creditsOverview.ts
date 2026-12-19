@@ -52,6 +52,15 @@ export interface CreditOverviewGroup {
 }
 
 /**
+ * `credits:overview` 的返回形状：两组成行，加一行渠道 worker 整体不可用时的
+ * 降级说明（单个渠道失败在各行 `error` 里，不占用这个顶层字段）。
+ */
+export interface CreditOverviewResult {
+  groups: CreditOverviewGroup[]
+  error?: string
+}
+
+/**
  * 把一条渠道的 credits 结果折成一行（每个账号一行，而不是把不同单位相加）。
  * 渠道名由调用方给（catalogue 是主进程的），这里只做数据折叠。
  */

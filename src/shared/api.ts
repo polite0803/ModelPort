@@ -112,6 +112,7 @@ import type {
 } from './channels'
 import type { DayTokenBucket, DayTokenSummary } from './tokenAccounting'
 import type { DockerUpdateCheck, DockerUpdateStatus } from './dockerUpdate'
+import type { CreditOverviewResult } from './creditsOverview'
 
 /** 只含登录状态与官方二维码图片，绝不携带 Cookie。 */
 export interface DoubaoLoginProgress {
@@ -1116,17 +1117,6 @@ const aggregateAPI = {
   // 账号级实时额度：点一次问一次。没有轮询通道，也没有开页自动发。
   queryCredits: (id: string): Promise<AggregateCreditQueryResult> =>
     wire.invoke(IpcChannels.AGGREGATE_QUERY_CREDITS, id),
-
-  // 全局额度总览（只读、零轮询）：一次手点查一次聚合入口的快照。
-  // 渠道侧复用 creditsAll，聚合侧只读 store 里的上次手点快照。
-  // 无定时、无开页自动查 —— 「一次点击 = 每个 key 一次 GET」的不变量在聚合页保持不变。
-  creditsOverview: async () => {
-    const result: { ok: boolean; groups?: any; error?: string } = await wire.invoke(
-      IpcChannels.CREDITS_OVERVIEW,
-    )
-    if (!result.ok || result.error) throw new Error(result.error ?? 'credits:overview failed')
-    return { groups: result.groups }
-  },
 }
 
 const channelsAPI = {
@@ -1287,6 +1277,13 @@ const electronAPI = {
   tray: trayAPI,
   modelRefresh: modelRefreshAPI,
   channelHealth: channelHealthAPI,
+
+  // 全局额度总览（只读、零轮询）：渠道侧复用 creditsAll，聚合侧只读 store 里的上次
+  // 手点快照。页面不轮询 —— 「一次点击 = 每个 key 一次 GET」的不变量在总览页保持不变。
+  // handler 在渠道 worker 整体不可用/抛错时返回 `{ groups: [], error }`，不 reject，
+  // 让页面把降级说明画成一行而不是整页崩掉。
+  creditsOverview: (): Promise<CreditOverviewResult> =>
+    wire.invoke(IpcChannels.CREDITS_OVERVIEW),
 
   // 这里刻意**没有**通用的 `invoke` / `send` / `on`。曾经有，等于把整个 `ipcRenderer`
   // 原样交给渲染进程：任何在渲染层执行的 JS 都能调用全部通道，包括

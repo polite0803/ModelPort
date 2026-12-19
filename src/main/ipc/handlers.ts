@@ -59,6 +59,7 @@ import type { ProbeJobSnapshot, ProbeProgressEvent, ProbeScope } from '../../sha
 import { PROBE_TOTAL_TIMEOUT_MS } from '../../shared/modelProbe.ts'
 import { schedulerStatus, triggerModelListRefreshNow, configureModelListRefresh } from '../scheduler/modelListRefresh'
 import { buildCreditsOverview } from '../providers/creditsOverview'
+import type { ChannelCredits } from '../../shared/channels'
 import { triggerChannelAccountHealthNow, configureChannelAccountHealth } from '../scheduler/channelAccountHealth'
 import { proxyServer } from '../proxy/server'
 import { applyDockerUpdate, checkDockerUpdate, getDockerUpdateStatus } from '../gateway/dockerUpdate'
@@ -2555,13 +2556,18 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
   // 渠道侧复用 creditsAll，聚合侧只读 store 里的上次手点快照。
   // 无定时、无开页自动查 —— 「一次点击 = 每个 key 一次 GET」的不变量在聚合页保持不变。
   registerMainHandler(IpcChannels.CREDITS_OVERVIEW, async () => {
+    // 渠道侧读取单独兜一层：整个 worker 读不到时记成 channelError（页面降级成一行
+    // 说明），单家失败仍在各行 error 里 —— 不把一家的异常升级成整组失败。
+    let channelCredits: Record<string, ChannelCredits> = {}
+    let channelError: string | undefined
     try {
-      const channelIds = accountChannelManager.list()
-        .then(channelList => channelList.map(channel => channel.id))
-        .catch(() => [] as string[])
-      const ids = await channelIds
-      const channelCredits = await accountChannelManager.creditsAll(ids)
-      return buildCreditsOverview(channelCredits)
+      const views = await accountChannelManager.list()
+      channelCredits = await accountChannelManager.creditsAll(views.map(view => view.id))
+    } catch (error) {
+      channelError = error instanceof Error ? error.message : '渠道读取失败'
+    }
+    try {
+      return buildCreditsOverview(channelCredits, channelError)
     } catch (error) {
       console.error('[IPC] credits:overview handler error:', error)
       return {

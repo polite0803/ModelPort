@@ -58,6 +58,7 @@ import type {
   AggregateSaveInput,
 } from '../../../shared/aggregate'
 import type { AggregateCreditQueryResult } from '../../../shared/aggregateCredit'
+import type { CreditOverviewResult } from '../../../shared/creditsOverview'
 import type { DeclaredQuotaLimit } from '../../../shared/declaredQuota'
 import type { DockerUpdateCheck, DockerUpdateStatus } from '../../../shared/dockerUpdate'
 import type { DoubaoLoginProgress, MimoLoginProgress } from '../../../shared/api'
@@ -866,8 +867,8 @@ interface ElectronAPI {
   tray: TrayAPI
   modelRefresh: ModelRefreshAPI
   channelHealth: ChannelHealthAPI
-  /** 全局额度总览（只读、零轮询）：一次手点查一次聚合入口的快照。 */
-  creditsOverview: () => Promise<{ groups: any; error?: string }>
+  /** 全局额度总览（只读、零轮询）：渠道侧复用 creditsAll，聚合侧只读上次手点快照。 */
+  creditsOverview: () => Promise<CreditOverviewResult>
 }
 
 declare global {

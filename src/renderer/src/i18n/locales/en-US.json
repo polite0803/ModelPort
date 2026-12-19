@@ -2315,6 +2315,33 @@
       "inputRequired": "Enter a proxy address first (use “Clear proxy” to go direct)."
     }
   },
+  "credits": {
+    "title": "Credits Overview",
+    "description": "Read-only global view of account and aggregate quota. Refreshes on demand only; the page never polls.",
+    "refresh": "Refresh",
+    "unavailable": "The credits overview API is not available in this build.",
+    "loadFailed": "Failed to load the credits overview.",
+    "empty": "Nothing to show here yet.",
+    "footnote": "Figures are the last-reported snapshots of each provider; the page never queries on its own. Amounts keep their native units and are never converted between one another.",
+    "accounts": "{{count}} account",
+    "disabled": "disabled",
+    "notQueried": "never queried",
+    "asOf": "as of {{at}}",
+    "group_channel": "Account channels",
+    "group_aggregate": "Aggregate providers",
+    "window_fiveHour": "5-hour window",
+    "window_day": "Daily",
+    "window_week": "Weekly",
+    "window_month": "Monthly",
+    "unit_credit": "credits",
+    "unit_token": "tokens",
+    "unit_percent": "%",
+    "unit_cny": "CNY",
+    "status_limited": "limited",
+    "status_available": "available",
+    "status_no-record": "no record",
+    "status_no-endpoint": "no endpoint"
+  },
   "connect": {
     "title": "Connect to ModelPort gateway",
     "subtitle": "This page is the management UI; the gateway itself runs as a headless service.",
