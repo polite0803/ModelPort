@@ -2340,7 +2340,9 @@
     "status_limited": "受限",
     "status_available": "可用",
     "status_no-record": "无记录",
-    "status_no-endpoint": "无查询端点"
+    "status_no-endpoint": "无查询端点",
+    "freeQuota": "免费额度",
+    "freeModelAvailable": "免费模型可用"
   },
   "connect": {
     "title": "连接到 ModelPort 网关",

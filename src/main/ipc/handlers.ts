@@ -30,6 +30,7 @@ import { ProviderChecker, checkAllProviderStatuses } from '../providers/checker'
 import { CustomProviderManager } from '../providers/custom'
 import { aggregateProviderManager } from '../providers/aggregate'
 import { accountChannelManager } from '../providers/accountChannels/manager'
+import { bareChannelModelId } from '../providers/accountChannels/modelCatalog'
 import type { AggregateNetworkErrorKind, AggregateSaveInput } from '../../shared/aggregate'
 import { getBuiltinProviders, getBuiltinProvider } from '../providers/builtin'
 import { oauthManager } from '../oauth/manager'
@@ -59,6 +60,7 @@ import type { ProbeJobSnapshot, ProbeProgressEvent, ProbeScope } from '../../sha
 import { PROBE_TOTAL_TIMEOUT_MS } from '../../shared/modelProbe.ts'
 import { schedulerStatus, triggerModelListRefreshNow, configureModelListRefresh } from '../scheduler/modelListRefresh'
 import { buildCreditsOverview } from '../providers/creditsOverview'
+import { channelAccountFreeQuota } from '../../shared/creditsOverview'
 import type { ChannelCredits } from '../../shared/channels'
 import { triggerChannelAccountHealthNow, configureChannelAccountHealth } from '../scheduler/channelAccountHealth'
 import { proxyServer } from '../proxy/server'
@@ -2560,14 +2562,38 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     // 说明），单家失败仍在各行 error 里 —— 不把一家的异常升级成整组失败。
     let channelCredits: Record<string, ChannelCredits> = {}
     let channelError: string | undefined
+    let channelFreeQuota: Record<string, Record<string, boolean>> = {}
     try {
       const views = await accountChannelManager.list()
       channelCredits = await accountChannelManager.creditsAll(views.map(view => view.id))
+      // 渠道免费模型（只读模型目录缓存，零上游请求）× 每账号的活跃限流表
+      // → 该账号「有免费模型且未被全封」的判定；缓存冷时 freeModelIds 为空，
+      // 按「无已知免费模型」处理，不附徽章、不猜。
+      for (const view of views) {
+        const freeModels = accountChannelManager.freeModelIds(view.id)
+        if (freeModels.length === 0) continue
+        const byAccount: Record<string, boolean> = {}
+        for (const account of view.accounts.list) {
+          // 限流键归一成裸模型名（包上报可能带 `<channel>/` 前缀），与目录的
+          // 裸 `freeModelIds` 同命名空间，否则查不到、徽章会误报「可用」。
+          const rateLimits = account.rateLimits === undefined
+            ? undefined
+            : Object.fromEntries(
+                Object.entries(account.rateLimits).map(([modelId, at]) => [
+                  bareChannelModelId(view.id, modelId),
+                  at,
+                ]),
+              )
+          const freeQuota = channelAccountFreeQuota(freeModels, rateLimits)
+          if (freeQuota !== undefined) byAccount[account.id] = freeQuota
+        }
+        if (Object.keys(byAccount).length > 0) channelFreeQuota[view.id] = byAccount
+      }
     } catch (error) {
       channelError = error instanceof Error ? error.message : '渠道读取失败'
     }
     try {
-      return buildCreditsOverview(channelCredits, channelError)
+      return buildCreditsOverview(channelCredits, channelError, channelFreeQuota)
     } catch (error) {
       console.error('[IPC] credits:overview handler error:', error)
       return {

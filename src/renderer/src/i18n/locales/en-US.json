@@ -2340,7 +2340,9 @@
     "status_limited": "limited",
     "status_available": "available",
     "status_no-record": "no record",
-    "status_no-endpoint": "no endpoint"
+    "status_no-endpoint": "no endpoint",
+    "freeQuota": "Free quota",
+    "freeModelAvailable": "Free model available"
   },
   "connect": {
     "title": "Connect to ModelPort gateway",

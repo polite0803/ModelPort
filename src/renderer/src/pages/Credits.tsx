@@ -21,11 +21,22 @@ function Row({ row }: { row: CreditOverviewRow }) {
       : t(`credits.status_${row.status}`, { defaultValue: row.status })
     : `${row.remaining}${row.limit === undefined ? '' : ` / ${row.limit}`} ${t(`credits.unit_${row.unit ?? 'credit'}`)}`
 
+  const showProvider = row.provider !== undefined && row.provider !== row.name
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 py-2 last:border-0">
       <div className="min-w-0">
-        <div className="truncate text-sm font-medium">{row.name}</div>
+        <div className="flex items-center gap-2">
+          <div className="truncate text-sm font-medium">{row.name}</div>
+          {row.freeQuota === true && (
+            <span className="shrink-0 rounded-full border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+              {row.kind === 'channel'
+                ? t('credits.freeModelAvailable')
+                : t('credits.freeQuota')}
+            </span>
+          )}
+        </div>
         <div className="text-xs text-muted-foreground">
+          {showProvider ? <span>{row.provider} · </span> : ''}
           {t('credits.accounts', { count: row.accounts })}
           {row.enabled ? '' : ` · ${t('credits.disabled')}`}
           {row.asOf === undefined

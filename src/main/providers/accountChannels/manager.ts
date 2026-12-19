@@ -987,6 +987,19 @@ class AccountChannelManager {
   }
 
   /**
+   * 渠道的**免费**模型 id（裸名，不含 `<channel>/` 前缀），只读模型目录缓存。
+   *
+   * 与 {@link modelsFor} 的区别：不触发任何上游请求 —— 缓存冷（30s TTL 未暖过）
+   * 就返回空数组，调用方按「没有已知的免费模型」处理，绝不猜测。过滤掉
+   * `disabled` / `dead`：用户已停用或上游已下架的模型不再算「可用的免费额度」。
+   */
+  freeModelIds(id: string): string[] {
+    return this.cachedModels(id)
+      .filter(model => model.free && !model.disabled && !model.dead)
+      .map(model => model.id)
+  }
+
+  /**
    * Re-reads one channel's model list online and writes it back into the
    * provider record and the global model mappings.
    *

@@ -26,9 +26,25 @@ export interface CreditOverviewRow {
   /** 渠道 id 或聚合条目 id。 */
   id: string
   name: string
+  /**
+   * 该主体所属的渠道 / 供应商。仅渠道行携带（账号昵称会盖住它属于哪个渠道）；
+   * 聚合行的 `name` 本身就是条目名，不再重复。渲染层据此显示副标。
+   */
+  provider?: string
   /** 一个主体下的账号数（渠道账号 / 聚合 key 把数）。 */
   accounts: number
   enabled: boolean
+  /**
+   * 其下是否有免费额度可用。三种携带方、三个口径（零网络）：
+   * - 聚合行：目录静态判据（`free-tier` 类别 / 免密 / 有 `freeModelsHint`，
+   *   `isFreePool` 的口径）；
+   * - 渠道账号行：该渠道有**免费模型**（模型目录 `free` 且未停用/未失效，缓存
+   *   侧读数）且该账号的活跃限流没有封住其中全部（`channelAccountFreeQuota`）；
+   * - 渠道的无账号行不携带（没有账号就没有可限流的主体）。
+   *
+   * 只在 `true` 时渲染徽章；`false` = 已知没有（全限流），`undefined` = 无读数。
+   */
+  freeQuota?: boolean
   /** 剩余额度；单位见 `unit`。无读数时不写这个键。 */
   remaining?: number
   unit?: CreditUnit
@@ -61,19 +77,46 @@ export interface CreditOverviewResult {
 }
 
 /**
+ * 渠道账号的「免费模型可用」判定（纯函数，供调用方逐账号计算后传进
+ * {@link channelOverviewRows} 的 `freeQuotaByAccount`）：渠道有免费模型
+ * （`freeModelIds` 的缓存侧读数）且该账号的活跃限流没有封住其中**全部**。
+ *
+ * - `freeModelIds` 为空（渠道无免费模型或目录缓存冷）→ `undefined`，不附徽章；
+ * - 有免费模型但被该账号的 `rateLimits` 全封住 → `false`（徽章不渲染，但
+ *   语义是「已知没有」，区别于 `undefined` 的「无读数」）。
+ *
+ * 两参都是**裸模型名**：`freeModelIds` 来自目录（本就裸名），`rateLimits` 的键
+ * 由调用方用 `bareChannelModelId` 归一后传入（包上报的键可能带 `<channel>/` 前缀，
+ * 不归一就查不到、徽章会误报可用）。
+ */
+export function channelAccountFreeQuota(
+  freeModelIds: readonly string[],
+  rateLimits: Record<string, number> | undefined,
+): boolean | undefined {
+  if (freeModelIds.length === 0) return undefined
+  const limited = new Set(Object.keys(rateLimits ?? {}))
+  return freeModelIds.some(modelId => !limited.has(modelId))
+}
+
+/**
  * 把一条渠道的 credits 结果折成一行（每个账号一行，而不是把不同单位相加）。
  * 渠道名由调用方给（catalogue 是主进程的），这里只做数据折叠。
+ *
+ * `freeQuotaByAccount`（可选）：`accountId → 免费额度可用判定`，逐账号挂到对应
+ * 行上；不在表里的账号不挂（`undefined` = 无读数，渲染层不显示徽章）。
  */
 export function channelOverviewRows(
   id: string,
   name: string,
   credits: ChannelCredits,
+  freeQuotaByAccount?: Record<string, boolean>,
 ): CreditOverviewRow[] {
   if (credits.accounts.length === 0) {
     return [{
       kind: 'channel',
       id,
       name,
+      provider: name,
       accounts: 0,
       enabled: false,
       ...(credits.remaining === undefined ? {} : {
@@ -89,6 +132,7 @@ export function channelOverviewRows(
     kind: 'channel' as const,
     id: `${id}:${account.accountId}`,
     name: account.nickname || name,
+    provider: name,
     accounts: 1,
     enabled: account.enabled !== false,
     ...(account.remaining === undefined ? {} : {
@@ -97,6 +141,9 @@ export function channelOverviewRows(
     }),
     ...(account.status === undefined ? {} : { status: account.status }),
     ...(account.error === undefined ? {} : { error: account.error }),
+    ...(freeQuotaByAccount?.[account.accountId] === undefined
+      ? {}
+      : { freeQuota: freeQuotaByAccount[account.accountId] }),
   }))
 }
 
@@ -108,6 +155,7 @@ export function aggregateOverviewRow(
   accountCount: number,
   snapshot: AggregateCreditSnapshot | undefined,
   windows?: OverviewWindow[],
+  freeQuota?: boolean,
 ): CreditOverviewRow {
   const base: CreditOverviewRow = {
     kind: 'aggregate',
@@ -115,6 +163,7 @@ export function aggregateOverviewRow(
     name,
     accounts: accountCount,
     enabled,
+    ...(freeQuota === undefined ? {} : { freeQuota }),
   }
   if (snapshot === undefined) {
     return { ...base, status: 'no-record', ...(windows === undefined ? {} : { windows }) }

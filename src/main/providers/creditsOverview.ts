@@ -21,6 +21,7 @@ import {
   type CreditOverviewResult,
   type CreditOverviewRow,
 } from '../../shared/creditsOverview.ts'
+import { isFreePool } from '../../shared/aggregateQuotaView.ts'
 import type { ChannelCredits } from '../../shared/channels.ts'
 
 /** 聚合条目里已配置（provider 记录存在）的条目才有资格出现在总览里。 */
@@ -39,6 +40,7 @@ function configuredAggregateRows(): CreditOverviewRow[] {
       accounts.length,
       snapshot,
       overviewWindowsOf(declared),
+      isFreePool(entry),
     ))
   }
   return rows.sort((a, b) => a.name.localeCompare(b.name))
@@ -47,12 +49,13 @@ function configuredAggregateRows(): CreditOverviewRow[] {
 export function buildCreditsOverview(
   channelCredits: Record<string, ChannelCredits>,
   channelError?: string,
+  channelFreeQuota?: Record<string, Record<string, boolean>>,
 ): CreditOverviewResult {
   const channelRows: CreditOverviewRow[] = []
   for (const id of Object.keys(channelCredits).sort()) {
     const definition = getChannelDefinition(id)
     if (definition === undefined) continue
-    channelRows.push(...channelOverviewRows(id, definition.name, channelCredits[id]!))
+    channelRows.push(...channelOverviewRows(id, definition.name, channelCredits[id]!, channelFreeQuota?.[id]))
   }
 
   const groups: CreditOverviewGroup[] = [
