@@ -498,13 +498,13 @@ export interface BuddyRemoteModel {
   /**
    * 是否被**某个 agent 引用**（即服务端声明「该模型可在对话里选择」）。
    *
-   * ⚠️ 用途：`reconcileWithFallback` 是**白名单式重建**，不在产品兜底表里的
-   * id 会被丢弃。而两个端点下发的 id 集合不同 —— 实测 `hy4-preview-f`
-   * （新用户限时免费变体）**只由 `/v3/config` 下发**且**被 craft/ask/plan 引用**，
-   * 却不在兜底表里，于是被丢弃，用户看不到那个免费变体。
+   * 历史用途：`reconcileWithFallback` 曾是**白名单式重建**，不在产品兜底表里的
+   * id 会被丢弃；`hy4-preview-f`（新用户限时免费变体）**只由 `/v3/config` 下发**
+   * 且被 craft/ask/plan 引用、却不在兜底表里，于是被丢弃。曾用本标志把「服务端说
+   * 可选」的模型保留下来。
    *
-   * 故用本标志把「服务端说可选」的模型保留下来；未声明的内部别名
-   * （如 `default`）不会被误留。
+   * 现行：渠道目录直接采用**远端全量**（在线目录为权威，不与静态兜底表合并/回填），
+   * 本标志不再参与保留/丢弃判定，仅作元数据上抛（宿主可读「服务端是否声明该模型可选」）。
    */
   agentReferenced?: boolean
 }
@@ -933,10 +933,9 @@ export function parseModelsFromConfig(body: unknown): BuddyRemoteModel[] {
   const promotionWindows = parsePromotionWindows(record)
 
   // 收集**全部** agent 引用的 id（含 craft/ask/plan/cli）。
-  // 用于给模型打 `agentReferenced` 标记 —— 适配器的 `reconcileWithFallback`
-  // 是白名单式重建，不在产品兜底表里的 id 会被丢弃，而两个端点下发的 id
-  // 集合不同（实测 `hy4-preview-f` 只在 /v3/config 里且被 agent 引用），
-  // 该标记让「服务端说可选」的模型得以保留。
+  // 给模型打 `agentReferenced` 标记（「服务端声明对话里可选」的信号）。
+  // ⚠️ 渠道目录直接采用**远端全量**（在线目录为权威，不与静态兜底表合并/回填），
+  // 本标记不再参与保留/丢弃判定，仅作元数据上抛，故保留采集逻辑不动。
   const agentReferencedIds = new Set<string>()
   if (Array.isArray(record.agents)) {
     for (const agent of record.agents as unknown[]) {

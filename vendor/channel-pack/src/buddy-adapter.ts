@@ -954,7 +954,10 @@ export class BuddyAdapter extends LlmAdapter {
   private remoteContextWindows: ReadonlyMap<string, number> = new Map()
   /**
    * 产品级兜底模型索引（`product.fallbackModels` 的 id → 条目）。
-   * 远端缺失时补位；构造时一次性建立，只读。
+   * 仅在**远端目录不可用**（`listAllModels`/`listModels` 回退 `staticFallbackModels`）
+   * 与**逐模型能力字段查表**（`inputModalitiesFor`/`effortsFor`/`defaultEffortFor`/
+   * `resolveModel`，远端未下发该字段时补位）时使用；**不**改写在线拉到的远端全量
+   * 列表。构造时一次性建立，只读。
    */
   private readonly productFallbackIndex: ReadonlyMap<string, BuddyFallbackModel>
   /** 产品级兜底上下文窗口（构造时从 fallbackModels 提取）。 */
@@ -1011,8 +1014,8 @@ export class BuddyAdapter extends LlmAdapter {
   async isFreeModel(modelId: string | undefined): Promise<boolean> {
     if (typeof modelId !== 'string' || modelId.length === 0) return false
     await this.ensureRemoteModels()
-    // ⚠️ 兜底表（`BuddyFallbackModel`）**没有**倍率字段 —— 它是编译期快照，
-    // 价格会变，故刻意不写死（见 `reconcileWithFallback` 的说明）。
+    // ⚠️ 静态兜底表（`BuddyFallbackModel`）**没有**倍率字段 —— 它是编译期快照，
+    // 价格会变，且在线目录是权威（远端全量原样落库，不与兜底表合并/补位）。
     // 因此这里只信远端 `remoteMeta`；查不到即视为「无法确认免费」。
     const meta = this.remoteMeta.get(modelId)
     if (meta === undefined) return false
@@ -1075,95 +1078,23 @@ export class BuddyAdapter extends LlmAdapter {
     await this.catalogGate.run(async () => {
       const models = await fetchRemote()
       if (models.length === 0) return false
-      // /v3/config data.models[] 是权威来源（对齐 Rust TUI buddy_context_limits
-      // 注入逻辑）：远端下发的上下文窗口优先于静态 fallback 表；
-      // 能力字段（supportsImages / reasoning.supportedEfforts）同理。
-      const reconciled = this.reconcileWithFallback(models)
-      this.remoteModels = reconciled
-      this.remoteMeta = new Map(reconciled.map((model) => [model.id, model]))
+      // 在线目录就是权威：远端全量原样落库，**不与静态兜底表合并/补位**。
+      // /v3/config data.models[]（对齐 Rust TUI buddy_context_limits 注入逻辑）是
+      // 权威来源：远端下发的上下文窗口/能力字段即渠道所见，服务端新上线的模型
+      // （如 `Step-5` / `Space-Bunny` / `MiniMax-M4` / Hy4 限时免费变体）即刻出现，
+      // 无需等编译期表追平。静态兜底表（`product.fallbackModels`）只在远端不可用
+      // （`listAllModels`/`listModels` 的 `remoteModels ?? staticFallbackModels()`）
+      // 与逐模型能力字段查表（`inputModalitiesFor`/`effortsFor`/`defaultEffortFor`/
+      // `resolveModel`）时兜底，**不得**改写在来的线上列表。
+      this.remoteModels = models
+      this.remoteMeta = new Map(models.map((model) => [model.id, model]))
       this.remoteContextWindows = new Map(
-        reconciled
+        models
           .filter((model) => model.contextWindow !== undefined)
           .map((model) => [model.id, model.contextWindow as number]),
       )
       return true
     })
-  }
-
-  /**
-   * 用产品兜底表校正远端结果。
-   *
-   * 为什么需要校正：服务端按**认证上下文**决定返回哪些模型，插件的 CLI
-   * token 拿到的集合可能是残缺甚至错的 —— 实测 WorkBuddy 国际版的 CLI token
-   * 只拿到 13 个内部别名（含实际不可用的 `o4-mini`），而 IDE 用的是 20 个
-   * （含全部 GPT 系列）。此时若直接采信远端，模型选择器会缺掉用户真正要用的模型。
-   *
-   * 有产品兜底表时以它为准：
-   * - 只保留兜底表里声明的 id（远端多出来的别名/内部模型被丢弃）；
-   * - 兜底表声明但远端缺失的模型补进来（用兜底表的元数据）；
-   * - ⚠️ **例外：被 agent 引用的模型即使不在兜底表也保留**（见下）。
-   *
-   * ⚠️ **为什么需要那个例外**：两个端点下发的 id 集合**不同**，而兜底表是
-   * 编译期快照、只覆盖其中一套。实测（2026-09-21）`hy4-preview-f`
-   * —— 新用户限时免费变体 —— **只由 `/v3/config` 下发**，且被
-   * `craft`/`ask`/`plan` 三个 agent 引用（即服务端声明「对话里可选」），
-   * 但**不在兜底表**里。白名单重建会把它丢掉，于是用户看不到那个免费变体，
-   * 而 IDE 里能看到（用户报障「hy4 preview 现在 ide 是免费我们还是 0.29」）。
-   *
-   * 判据用 `agentReferenced`（服务端自己的「可选」信号）而非猜测 id 后缀 ——
-   * 后缀规则不统一（`-f` / `-x` / `-sg` / `-ioa` 含义各异），猜错会放进
-   * 不可用的模型。未标记的内部别名（如 `default`）不会被误留。
-   */
-  private reconcileWithFallback(models: readonly BuddyRemoteModel[]): BuddyRemoteModel[] {
-    const fallback = this.product.fallbackModels
-    if (fallback === undefined || fallback.length === 0) return [...models]
-    const remoteById = new Map(models.map((model) => [model.id, model]))
-    const reconciled = fallback.map((entry) => {
-      const remote = remoteById.get(entry.id)
-      // 远端元数据优先（更权威），缺失的字段用兜底表补齐
-      return {
-        id: entry.id,
-        name: remote?.name ?? entry.name,
-        ...entry.contextWindow !== undefined || remote?.contextWindow !== undefined
-          ? { contextWindow: remote?.contextWindow ?? entry.contextWindow }
-          : {},
-        // 输出上限同样「远端优先、兜底补位」：远端不下发时兜底表给保守值，
-        // 两边都没有则留 undefined（不编造，见 resolveModel 的说明）。
-        ...entry.maxOutputTokens !== undefined || remote?.maxOutputTokens !== undefined
-          ? { maxOutputTokens: remote?.maxOutputTokens ?? entry.maxOutputTokens }
-          : {},
-        ...entry.supportsImages !== undefined || remote?.supportsImages !== undefined
-          ? { supportsImages: remote?.supportsImages ?? entry.supportsImages }
-          : {},
-        ...entry.reasoningEfforts !== undefined || remote?.reasoningEfforts !== undefined
-          ? { reasoningEfforts: [...(remote?.reasoningEfforts ?? entry.reasoningEfforts ?? [])] }
-          : {},
-        ...entry.defaultReasoningEffort !== undefined || remote?.defaultReasoningEffort !== undefined
-          ? { defaultReasoningEffort: remote?.defaultReasoningEffort ?? entry.defaultReasoningEffort }
-          : {},
-        // 计费倍率只可能来自远端（兜底表是编译期快照，价格会变，不写死）。
-        // 注意本函数是**白名单式重建**：不在这里显式搬运的字段会被静默丢弃，
-        // 新增远端字段时必须同步加一行，否则 listModels 看不到它。
-        ...remote?.creditsRate !== undefined ? { creditsRate: remote.creditsRate } : {},
-        ...remote?.discountedCreditsRate !== undefined
-          ? { discountedCreditsRate: remote.discountedCreditsRate }
-          : {},
-        // 促销时段同理只有远端有；漏搬的结果是宿主永远看不到窗口，只能把采集
-        // 那一刻的价当全天价（这正是「夜间折扣白天仍然生效」的来路）。
-        ...remote?.discount !== undefined ? { discount: remote.discount } : {},
-      }
-    })
-    // ⚠️ 追加「被 agent 引用但不在兜底表」的模型（见本方法注释的例外说明）。
-    //
-    // 放在**末尾**：兜底表里的模型保持原有顺序与权威性，补充的变体排在后面，
-    // 不打乱用户已熟悉的列表顺序。
-    const known = new Set(reconciled.map((model) => model.id))
-    for (const model of models) {
-      if (model.agentReferenced !== true || known.has(model.id)) continue
-      known.add(model.id)
-      reconciled.push({ ...model })
-    }
-    return reconciled
   }
 
   /**
