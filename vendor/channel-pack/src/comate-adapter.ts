@@ -406,11 +406,16 @@ export class ComateAdapter extends LlmAdapter {
   }
 
   /** Channel Pack 的「显示列表」要求同步返回。 */
-  listAllModels(): readonly { id: string; name: string; supportsImage: boolean }[] {
+  listAllModels(): readonly { id: string; name: string; isFree?: boolean; supportsImage: boolean }[] {
     const source = this.remoteModels ?? [COMATE_FREE_MODEL]
     return source.map(model => ({
       id: model.id,
       name: model.name,
+      // Auto-Free 是本渠道唯一的免费额度模型（见 comate.ts 的
+      // COMATE_FREE_MODEL / 配额说明）。上抛 isFree，宿主总览页才能给未限流的
+      // 账号标「免费模型可用」——过去这里没报，宿主目录读到的全是「未知」，
+      // 徽章一个都不出（用户报障 2026-12-19）。
+      ...model.id === COMATE_FREE_MODEL.id ? { isFree: true } : {},
       supportsImage: false,
     }))
   }

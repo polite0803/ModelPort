@@ -86,6 +86,26 @@ test('model.list payloads are normalised, malformed entries dropped', () => {
   assert.deepEqual(readModelList({ models: 'nope' }), [])
 })
 
+test('渠道包上抛的 isFree（无「· 免费」后缀）也能折成免费模型', () => {
+  // CodeArts benefit（glm-5.3-flash / deepseek-v4.1-flash）与文心快码
+  // Auto-Free 的 model.list 条目只有 `isFree: true`，展示名不带「· 免费」。
+  // 宿主读的是 isFree → weight 0 → free；总览页的「免费模型可用」徽章靠这个。
+  const models = readModelList({
+    models: [
+      { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', isFree: true },
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', isFree: true },
+      { id: 'auto-free', name: 'Auto-Free', isFree: true },
+      { id: 'paid', name: 'GLM-5.3' },
+    ],
+  })
+  assert.deepEqual(models.filter(model => model.free).map(model => model.id), [
+    'glm-5.3-flash',
+    'deepseek-v4.1-flash',
+    'auto-free',
+  ])
+  assert.equal(models.find(model => model.id === 'paid')?.free, false)
+})
+
 test('image support is carried through only when the channel declares it', () => {
   const models = readModelList({
     models: [

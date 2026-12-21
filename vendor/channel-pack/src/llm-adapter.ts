@@ -1109,7 +1109,7 @@ export class CodeArtsAdapter extends LlmAdapter {
    * （用户报障：「关闭的就没有显示倍率」）。CodeArts 目录虽无倍率，但同样
    * 需要正确的 `name`（否则关闭项显示 `deepseek-v4-flash` 这类裸 id）。
    */
-  listAllModels(): readonly { id: string; name: string; supportsImage?: boolean }[] {
+  listAllModels(): readonly { id: string; name: string; isFree?: boolean; supportsImage?: boolean }[] {
     const source = this.remoteModels ?? DEFAULT_MODELS.map((id) => ({ id, name: id }))
     // 与 listModels 保持同一套「可见性」过滤（VL 多模态不参与），
     // 唯一区别是不套用户黑名单。
@@ -1118,6 +1118,11 @@ export class CodeArtsAdapter extends LlmAdapter {
       .map((m) => ({
         id: m.id,
         name: m.name,
+        // benefit（免费额度）模型的唯一权威判据：gateway/config 清单 ∪ 静态兜底
+        // （见 isCodeArtsBenefitModel）。上抛 isFree，宿主的总览页才能给挂了
+        // benefit 包的账号标「免费模型可用」——过去这里没报，宿主目录读到的
+        // 全是「未知」，徽章一个都不出（用户报障 2026-12-19）。
+        ...isCodeArtsBenefitModel(m.id) ? { isFree: true } : {},
         // 只报实测过的模型；没测过的不写（宿主记为未知，而不是编造 false）。
         ...VISION_MODELS.has(m.id) ? { supportsImage: true } : {},
       }))
