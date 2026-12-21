@@ -128,6 +128,28 @@ export class BuddyAuth extends Service {
   private lastRefreshError: string | undefined
   /** 登录会话是否仍处于活跃状态；logout()/stop() 置 false，防止在途刷新回写已登出凭据。 */
   private active = true
+  /**
+   * 在途刷新去重（键 = 凭据 ref 名）：同一 ref 的并发刷新只发一次 POST，
+   * 其余调用共享同一个 Promise。
+   *
+   * ⚠️ 不去重的后果（「账号被连续拉下线」的代码侧触发器）：刷新端点是
+   * **轮换**制——每次成功刷新签发新 refresh_token、旧的立即作废。N 个请求并发
+   * 401 时，各自走 `createPoolRefresh` → `refreshAccountCredential`，读到的都是
+   * 同一把 refresh_token，随后发 N 次 POST：第二次起就是「已轮换旧 token 的重放」，
+   * 平台按重放吊销**整个会话**（access + refresh 一起作废），账号即被拉下线。
+   * 调度批扫（`refreshAll`）与请求路径的按需刷新之间存在同一竞态。
+   */
+  private readonly refreshInFlight = new Map<string, Promise<unknown>>()
+  /**
+   * 刷新失败负缓存（键 = 凭据 ref 名，值 = 抑制截止毫秒时间戳）：
+   * refresh_token 被判失效（`RefreshTokenExpiredError`）后，重登之前不会复活；
+   * 窗口内不再打刷新端点、直接抛错，防止「此后每一次 401 都拿死 token 重捶」
+   * 刷新端点（持续 POST 死凭据的形态本身就是风控指纹）。
+   * 重新登录成功（`login` / `saveCredential`）时清对应条目。
+   */
+  private readonly refreshFailedUntil = new Map<string, number>()
+  /** 刷新失败抑制窗口：死 token 只能靠重登，短窗口足以挡住连环捶打。 */
+  private static readonly REFRESH_FAIL_SUPPRESS_MS = 10 * 60 * 1000
 
   constructor(
     ctx: Context,
@@ -151,6 +173,59 @@ export class BuddyAuth extends Service {
     this.lastRefreshError = 'refresh_token 已失效，请重新登录'
   }
 
+  /**
+   * 在「在途去重 + 失败负缓存」下执行一次刷新（按凭据 ref 名共享）。
+   *
+   * - 在途去重：同 ref 已有刷新在跑时直接等待其结果（失败同样共享），**绝不**
+   *   发第二个 POST —— 第二个 POST 用的是已被第一个轮换掉的 refresh_token，
+   *   即重放，平台会借此吊销整个会话；
+   * - 失败负缓存：`RefreshTokenExpiredError` 后窗口内直接抛错、不打网络。
+   *
+   * `run` 只在**本次调用是执行方**时运行（等待方拿到执行方的返回值）；
+   * `run` 内部要写回存储前请自行用 {@link isStaleRefresh} 防陈旧回写。
+   */
+  private async runRefreshSingleFlight<T>(refName: string, run: () => Promise<T>): Promise<T> {
+    const inFlight = this.refreshInFlight.get(refName)
+    if (inFlight !== undefined) {
+      return (await inFlight) as T
+    }
+    const task = (async () => {
+      const suppressedUntil = this.refreshFailedUntil.get(refName)
+      if (suppressedUntil !== undefined && Date.now() < suppressedUntil) {
+        throw new RefreshTokenExpiredError('refresh_token 近期已判失效（抑制窗口内不再请求刷新端点），请重新登录')
+      }
+      try {
+        const result = await run()
+        this.refreshFailedUntil.delete(refName)
+        return result
+      } catch (error) {
+        if (error instanceof RefreshTokenExpiredError) {
+          this.refreshFailedUntil.set(refName, Date.now() + BuddyAuth.REFRESH_FAIL_SUPPRESS_MS)
+        }
+        throw error
+      }
+    })()
+    this.refreshInFlight.set(refName, task)
+    try {
+      return await task
+    } finally {
+      this.refreshInFlight.delete(refName)
+    }
+  }
+
+  /**
+   * 防陈旧回写：判断存储里的 refresh_token 是否已**不是**本次刷新所用的那一把
+   * （另一条路径刚轮换过凭据：重新登录 / 在途刷新）。是则本次刷新结果过期，
+   * 不得写回 —— 否则会把旧会话的「新对」盖掉新会话的凭据，再次自锁。
+   */
+  private async isStaleRefresh(ref: CredentialRef, used: BuddyCredential): Promise<boolean> {
+    const resolved = await this.ctx.credentials.resolve(ref)
+    if (resolved === undefined) return false
+    const current = parseCredential(resolved.value)
+    if (current === undefined) return false
+    return current.refresh_token !== used.refresh_token
+  }
+
   /** 运行登录流程并持久化凭据。 */
   async login(flowOptions: { refName?: string; accountId?: string; pool?: AccountPool } & BuddyLoginFlowOptions = {}): Promise<BuddyLoginResult> {
     this.active = true
@@ -165,6 +240,8 @@ export class BuddyAuth extends Service {
     await this.ctx.credentials.set(ref, flow.access)
     this.refreshTokenInvalid = false
     this.lastRefreshError = undefined
+    // 重新登录成功 ⇒ 新会话凭据：清掉该 ref 的刷新失败抑制，恢复自动续期资格。
+    this.refreshFailedUntil.delete(flowOptions.refName ?? this.credentialRefName)
     this.scheduleRefresh()
     const credential = parseCredential(flow.access)
     // 多账号：accountId 提供时自动注册到 pool
@@ -199,6 +276,8 @@ export class BuddyAuth extends Service {
     await this.ctx.credentials.set(ref, credentialJson)
     this.refreshTokenInvalid = false
     this.lastRefreshError = undefined
+    // 重新登录成功 ⇒ 新会话凭据：清掉该 ref 的刷新失败抑制，恢复自动续期资格。
+    this.refreshFailedUntil.delete(refName)
     this.scheduleRefresh()
     const credential = parseCredential(credentialJson)
     if (accountId && pool) {
@@ -237,30 +316,34 @@ export class BuddyAuth extends Service {
   /** 静默续期：refresh_token 换取；无 refresh_token 时明确报错（由命令提示重新登录）。 */
   async refresh(): Promise<void> {
     const ref = credentialRef(this.credentialRefName)
-    const resolved = await this.ctx.credentials.resolve(ref)
-    if (!resolved) throw new Error('未配置凭据，请先登录')
-    const credential = parseCredential(resolved.value)
-    if (!credential) throw new Error('凭据解析失败')
-    if (!isRefreshable(credential)) {
-      throw new RefreshTokenExpiredError('无 refresh_token，请重新登录')
-    }
-    try {
-      // 第 4 个参数是本实例的产品：WorkBuddy 续期时必须带自己的 UA，
-      // 否则会以 CodeBuddy 的身份标识请求刷新接口。
-      const refreshed = await this.refreshCredential(credential)
-      // 登出竞态保护：在途刷新期间已 logout()/stop() 时，跳过凭据回写与调度武装，
-      // 避免已登出的凭据被在途刷新复活。
-      if (!this.active) return
-      await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
-      this.refreshTokenInvalid = false
-      this.lastRefreshError = undefined
-      this.scheduleRefresh()
-    } catch (error) {
-      // 手动 refresh()（或 llm-adapter 触发）遇 refresh_token 失效同样更新状态，
-      // 供 /buddy-status 展示 refreshable: false 与重新登录提示。
-      if (error instanceof RefreshTokenExpiredError) this.markRefreshTokenInvalid()
-      throw error
-    }
+    await this.runRefreshSingleFlight(this.credentialRefName, async () => {
+      const resolved = await this.ctx.credentials.resolve(ref)
+      if (!resolved) throw new Error('未配置凭据，请先登录')
+      const credential = parseCredential(resolved.value)
+      if (!credential) throw new Error('凭据解析失败')
+      if (!isRefreshable(credential)) {
+        throw new RefreshTokenExpiredError('无 refresh_token，请重新登录')
+      }
+      try {
+        // 第 4 个参数是本实例的产品：WorkBuddy 续期时必须带自己的 UA，
+        // 否则会以 CodeBuddy 的身份标识请求刷新接口。
+        const refreshed = await this.refreshCredential(credential)
+        // 防陈旧回写：重新登录/在途刷新刚轮换过凭据时，本次结果已过期，跳过写回。
+        if (await this.isStaleRefresh(ref, credential)) return
+        // 登出竞态保护：在途刷新期间已 logout()/stop() 时，跳过凭据回写与调度武装，
+        // 避免已登出的凭据被在途刷新复活。
+        if (!this.active) return
+        await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
+        this.refreshTokenInvalid = false
+        this.lastRefreshError = undefined
+        this.scheduleRefresh()
+      } catch (error) {
+        // 手动 refresh()（或 llm-adapter 触发）遇 refresh_token 失效同样更新状态，
+        // 供 /buddy-status 展示 refreshable: false 与重新登录提示。
+        if (error instanceof RefreshTokenExpiredError) this.markRefreshTokenInvalid()
+        throw error
+      }
+    })
   }
 
   /**
@@ -303,23 +386,29 @@ export class BuddyAuth extends Service {
     accountId?: string,
   ): Promise<void> {
     const ref = credentialRef(refName)
-    const resolved = await this.ctx.credentials.resolve(ref)
-    if (!resolved) throw new Error('凭据未配置')
-    const credential = parseCredential(resolved.value)
-    if (!credential) throw new Error('凭据解析失败')
-    if (!isRefreshable(credential)) {
-      throw new RefreshTokenExpiredError('无 refresh_token，请重新登录')
-    }
-    const refreshed = await this.refreshCredential(credential)
-    await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
-    await syncAccountExpiry({
-      pool,
-      provider: this.product.id,
-      credential: refreshed,
-      accessors: BUDDY_EXPIRY_ACCESSORS,
-      accountId,
-      tag: `[${this.product.id}]`,
-      warn: (message) => this.ctx.logger?.warn?.(message),
+    // 在途去重 + 失败负缓存：并发 401 各自走进来时只有第一个真发 POST，
+    // 其余共享结果；死 token 的窗口内直接抛错（见 runRefreshSingleFlight）。
+    await this.runRefreshSingleFlight(refName, async () => {
+      const resolved = await this.ctx.credentials.resolve(ref)
+      if (!resolved) throw new Error('凭据未配置')
+      const credential = parseCredential(resolved.value)
+      if (!credential) throw new Error('凭据解析失败')
+      if (!isRefreshable(credential)) {
+        throw new RefreshTokenExpiredError('无 refresh_token，请重新登录')
+      }
+      const refreshed = await this.refreshCredential(credential)
+      // 防陈旧回写：重新登录刚换了凭据时，本次结果属于旧会话，不得覆盖。
+      if (await this.isStaleRefresh(ref, credential)) return
+      await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
+      await syncAccountExpiry({
+        pool,
+        provider: this.product.id,
+        credential: refreshed,
+        accessors: BUDDY_EXPIRY_ACCESSORS,
+        accountId,
+        tag: `[${this.product.id}]`,
+        warn: (message) => this.ctx.logger?.warn?.(message),
+      })
     })
   }
 
@@ -383,7 +472,22 @@ export class BuddyAuth extends Service {
           credential,
           accessors: BUDDY_EXPIRY_ACCESSORS,
           current: entry,
-          refresh: (c) => this.refreshCredential(c),
+          refresh: async (stored) => {
+            // 与请求路径的按需刷新共用同一把在途锁：执行方先重读存储
+            // （`stored` 快照可能刚被在途刷新轮换，用旧 token 再刷就是重放），
+            // 等待方拿到执行方刚刷出的凭据。
+            const produced = await this.runRefreshSingleFlight(entry.credentialRef, async () => {
+              const reResolved = await this.ctx.credentials.resolve(ref)
+              const fresh = reResolved !== undefined ? parseCredential(reResolved.value) : undefined
+              return this.refreshCredential(fresh ?? stored)
+            })
+            if (produced !== undefined) return produced
+            // 请求路径是执行方（其写回发生在任务内）：重读存储取最新凭据。
+            const reResolved = await this.ctx.credentials.resolve(ref)
+            const fresh = reResolved !== undefined ? parseCredential(reResolved.value) : undefined
+            if (fresh === undefined) throw new Error('凭据未配置')
+            return fresh
+          },
           save: (c) => this.ctx.credentials.set(ref, JSON.stringify(c)),
           warn: (message) => this.ctx.logger?.warn?.(message),
         })

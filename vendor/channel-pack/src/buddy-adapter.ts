@@ -1504,7 +1504,7 @@ export class BuddyAdapter extends LlmAdapter {
     }
     const body = JSON.stringify(bodyObj)
 
-    // 4. 发送请求（401/403 时刷新当前账号一次，仍失败则换号重试）
+    // 4. 发送请求（401 时刷新当前账号一次，仍失败则换号重试；403/11140 不刷新直接换号）
     let response = await this.send(credential, body, options)
     // 11140 在部分站点回 400（不是 403）。先读一次正文，别让状态码把
     // 「账号被安全策略拦截」降级成「请求写错、不换号」。
@@ -1547,19 +1547,34 @@ export class BuddyAdapter extends LlmAdapter {
       // ③ **下一轮必然复现** —— 刷新抛错前没有写回任何凭据，池首账号不变，
       //    于是「中断后继续 goal」永远撞同一条死路（自锁）。
       //
-      // 现在的次序：刷新当前账号 → 重试 → 仍认证失败则按池顺序换号，
-      // 全部换完才报 AUTH。
+      // 现在的次序（2026-12-21 修订）：401 ⇒ 刷新当前账号 → 重试 → 仍认证失败
+      // 按池顺序换号，全部换完才报 AUTH；403/11140 属业务级拒绝，**不刷新**
+      // （白转 refresh_token 有触发整会话吊销的风险，见下方注释），直接换号。
       const authStatus = response.status
       // 已尝试过的账号：换号时必须排除，否则会拿回刚失败的那个原地打转。
       const triedAuth = new Set<string>()
       if (currentAccountId !== '') triedAuth.add(currentAccountId)
       let refreshedCredential: BuddyCredential | undefined
-      try {
-        await this.options.refresh()
-        refreshedCredential = await this.options.resolveCredential(options.model)
-      } catch (error) {
-        // 刷新失败**不致命**：换号仍有机会，单个账号故障不该让整轮陪葬。
-        console.warn(`[${this.product.id}] 刷新当前账号凭据失败，改用换号重试：${String(error)}`)
+      // ⚠️ **只有 401 才值得刷新**；403/11140 是业务级拒绝（额度 / 模型权限 /
+      // 安全策略拦截），会话活着、凭据没坏。此时刷新只会白转一圈 refresh_token
+      // （轮换制下旧 token 立即作废）—— 会让同一会话的**另一个持有方**
+      // （例如桌面端客户端）手里的 refresh_token 变旧，它下次刷新就是重放，
+      // 平台会据此吊销整个会话：这正是「账号被连续拉下线」的代码侧触发器。
+      // 401 是刷新唯一可能产出可用新凭据的情形；会话已被吊销时刷新会失败，
+      // 失败进负缓存（`BuddyAuth.runRefreshSingleFlight`），后续请求不再重捶刷新端点。
+      if (authStatus === 401) {
+        try {
+          await this.options.refresh()
+          refreshedCredential = await this.options.resolveCredential(options.model)
+        } catch (error) {
+          // 刷新失败**不致命**：换号仍有机会，单个账号故障不该让整轮陪葬。
+          console.warn(`[${this.product.id}] 刷新当前账号凭据失败，改用换号重试：${String(error)}`)
+        }
+      } else {
+        console.warn(
+          `[${this.product.id}] HTTP ${authStatus}${contentRejected ? '（11140 安全策略拦截）' : ''} 属业务级拒绝而非凭据问题：`
+          + '跳过凭据刷新（白转 refresh_token 有触发整会话吊销的风险），直接换号重试',
+        )
       }
       if (refreshedCredential !== undefined && refreshedCredential.access_token.length > 0) {
         credential = refreshedCredential
@@ -1638,7 +1653,9 @@ export class BuddyAdapter extends LlmAdapter {
         )
       }
       // 刷新既没产出凭据、也没换到别的账号：保留原有的可诊断报错。
-      if (refreshedCredential === undefined && !rotated) {
+      // 仅限 401（真正尝试过刷新的情形）；403/11140 的「没刷新」是**有意跳过**，
+      // 落到下方 401/403 收口按实际拦截形态报错。
+      if (authStatus === 401 && refreshedCredential === undefined && !rotated) {
         // ⚠️ **必须先排除安全策略拦截**（补修，2026-09-28）：这条早退只看
         // 「续期失败 + 没换到号」，而**单账号池**恰恰必然满足它 —— 于是真实原因是
         // 11140（该账号被服务端策略拦下）时，报出来的却是
