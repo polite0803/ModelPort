@@ -115,8 +115,15 @@ import type { AggregateEntry } from '../../../shared/aggregate'
  * `https://ai.ctaigw.cn/v1/models` 与用户核对的 `api-maas.teleai.com.cn/v1/models`
  * 不可混用凭据；本条目默认后者。
  *
- * The array now carries 104 entries / 642 models (2026-11-12 header said 94 / 641:
- * that line predates the 2026-11-10..12 batches; 2026-12-02 refreshed opencode_go).
+ * `scnet` was added on 2026-12-20: 超算互联网（SCNet）MaaS 在线推理网关，
+ * 官方 quickstart 文档逐字给出 OpenAI 兼容 baseUrl https://api.scnet.cn/api/llm/v1、
+ * POST /chat/completions、Authorization: Bearer <API Key>；另有 Anthropic 兼容
+ * 端点 https://api.scnet.cn/api/llm/anthropic/v1/messages，本条目走 OpenAI 兼容线。
+ * 基线留空，保存 Key 后由 modelsUrl 同步。
+ *
+ * The array now carries 105 entries / 650 models (2026-11-12 header said 94 / 641:
+ * that line predates the 2026-11-10..12 batches; 2026-12-02 refreshed opencode_go;
+ * 2026-12-20 added scnet).
  */
 export const AGGREGATE_REGISTRY: AggregateEntry[] = [
   {
@@ -3861,6 +3868,20 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "headers": { "Accept": "application/json" },
     "notes": "天翼云星辰 TokenHub 在线推理网关。按用户核对的官方地址，baseUrl 与模型清单端点均为 https://api-maas.teleai.com.cn/v1[/models]（旧文档示例里的 https://ai.ctaigw.cn/v1 已不作为本条目默认值）；官方另一份模型列表 API 文档示例仍写 ai.ctaigw.cn/v1/models、鉴权为 Authorization: Bearer AppKey。两者都要求控制台左侧「API Key 管理」创建服务组并开启模型服务后，在服务组上复制 API Key（AppKey），不是编程 Token Plan 的 cp_ 专属 Key。401 api_key_not_found / ApiKey不正确通常是 Key 类型用错、服务组/模型服务未生效，或地址与凭据不属于同一套端点——请改用在线推理服务组的 API Key，不要填 cp_ 专属 Key。OpenAI 兼容 Chat Completions 支持 stream、tool_calls；免费量包需在控制台「在线推理」对支持模型手动领取（0 元支付），同一主账号每模型限领一次、有效期 14 天，仅抵扣在线实时推理；编程 Token Plan 走 /coding/v1 与 cp_ 专属 Key，与本条目隔离。模型 id 从模型详情页取得且动态变化，基线留空，保存 Key 后由 modelsUrl 同步。",
     "website": "https://www.ctyun.cn/products/maas"
+  },
+  {
+    "id": "scnet",
+    "name": "超算互联网",
+    "category": "apikey",
+    "authKind": "apiKey",
+    "baseUrl": "https://api.scnet.cn/api/llm/v1",
+    "wire": "openai-chat",
+    "models": [],
+    "authUrl": "https://www.scnet.cn/ui/console/index.html#/llm/models",
+    "envVar": "SCNET_API_KEY",
+    "modelsUrl": "https://api.scnet.cn/api/llm/v1/models",
+    "notes": "超算互联网（SCNet）MaaS 在线推理网关。官方 quickstart 文档逐字给出 OpenAI 兼容 baseUrl https://api.scnet.cn/api/llm/v1、POST /chat/completions、Authorization: Bearer <API Key>；另有 Anthropic 兼容端点 https://api.scnet.cn/api/llm/anthropic/v1/messages（anthropic-version: 2023-06-01），本条目走 OpenAI 兼容线。API Key 在控制台「API Key 管理」创建，需先开通模型服务并设置允许模型范围。模型清单 GET /v1/models 返回 { object: 'list', data: [{ id, object: 'model', owned_by }] }，基线留空、保存 Key 后由 modelsUrl 同步。文档示例模型 DeepSeek-R1-Distill-Qwen-7B、MiniMax-M2.5。",
+    "website": "https://www.scnet.cn"
   },
 ]
 

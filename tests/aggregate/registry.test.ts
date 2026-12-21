@@ -53,8 +53,8 @@ test('the catalogue carries the entries that can actually be wired', () => {
   // opencode_zen 条目已在 baseline 中，2026-12-19 补入官方文档点名的 8 条 free id：
   // deepseek-v4.1-flash-free、nemotron-3.5-super-vl-free、hy4-flash-free、iceman-free、
   // muse-ember-1.1-free、tidepool-alpha-free、flint-v1.1-free、subq-savant-1.4-free。
-  // 条目数保持 104，模型总数 642 + 8 = 650。
-  assert.equal(AGGREGATE_REGISTRY.length, 104)
+  // 2026-12-20 新增超算互联网（scnet），基线留空、modelsUrl 同步，条目数 105、模型总数不变。
+  assert.equal(AGGREGATE_REGISTRY.length, 105)
   assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 650)
 
   // Browser-login account channels are retired; the responses-only relay is not wired.
