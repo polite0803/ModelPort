@@ -171,6 +171,13 @@ export interface AggregateEntry {
    */
   quotaProbe?: AggregateQuotaProbe
   headers?: Record<string, string>
+  /**
+   * 覆盖这条目携带凭据的头部位置。缺省按 wire 定（anthropic-messages 用
+   * x-api-key，其余用 Authorization: Bearer）。只有上游官方客户端明确发另一组
+   * 头时才声明，例如 PhanthyCode 在 anthropic-messages 线上删掉 x-api-key、
+   * 改发 Authorization: Bearer（CLI 源码 nM4 与官方 /v1/messages 均如此）。
+   */
+  authHeader?: { header: string; prefix: string }
   notes?: string
   website?: string
   /** Ids the upstream project marks as free on a shared pool */

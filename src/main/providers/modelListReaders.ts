@@ -74,10 +74,21 @@ function readOpenAiChatList(payload: Payload): FetchedModel[] | null {
   return models.length > 0 ? models : null
 }
 
+/**
+ * PhanthyCode 官方 `GET /api/phanthy_code/models` 的形状：
+ * `{ schema_version: 1, models: [{ id, name?, label?, ... }], default_model }`。
+ * 顶层没有 `data`，与 OpenAI 清单不同，所以单列一个 reader。
+ */
+function readPhanthyModels(payload: Payload): FetchedModel[] | null {
+  const models = toModels(asEntries(payload.models), ['name', 'label'])
+  return models.length > 0 ? models : null
+}
+
 const READERS: Record<Exclude<ModelsFetchReader, 'auto'>, (payload: Payload) => FetchedModel[] | null> = {
   'openai-list': readOpenAiList,
   'openai-free-list': readOpenAiFreeList,
   'openai-chat-list': readOpenAiChatList,
+  'phanthy-models': readPhanthyModels,
 }
 
 /**

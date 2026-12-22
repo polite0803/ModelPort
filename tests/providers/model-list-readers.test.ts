@@ -63,11 +63,32 @@ test('auto reads z.ai list, including a name that equals no code', () => {
 })
 
 test('an unrecognised payload is reported instead of an empty success', () => {
-  for (const payload of [null, [], 'nope', 42, { models: [{ id: 'x' }] }]) {
+  // `{ models: [...] }` 不再是未知形状：PhanthyCode 的清单就是它，见下面的专项用例。
+  for (const payload of [null, [], 'nope', 42, { results: [{ id: 'x' }] }]) {
     const result = readModelList(payload)
     assert.equal(result.ok, false)
     assert.equal(result.reason, 'unrecognized_shape')
   }
+})
+
+test('phanthy-models reads the top-level models[] catalogue with name or label', () => {
+  const result = readModelList({
+    schema_version: 1,
+    models: [
+      { id: 'Phai-A1', label: 'Phai A1' },
+      { id: 'glm-5.4', name: 'GLM-5.4' },
+      { id: 'no-name' },
+      {},
+    ],
+    default_model: 'Phai-A1',
+  }, 'phanthy-models')
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.models, [
+    { displayName: 'Phai A1', actualModelId: 'Phai-A1' },
+    { displayName: 'GLM-5.4', actualModelId: 'glm-5.4' },
+    { displayName: 'no-name', actualModelId: 'no-name' },
+  ])
 })
 
 test('a named payload shape that carries no usable entry is empty, not unrecognized', () => {

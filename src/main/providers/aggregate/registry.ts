@@ -121,9 +121,30 @@ import type { AggregateEntry } from '../../../shared/aggregate'
  * 端点 https://api.scnet.cn/api/llm/anthropic/v1/messages，本条目走 OpenAI 兼容线。
  * 基线留空，保存 Key 后由 modelsUrl 同步。
  *
- * The array now carries 105 entries / 650 models (2026-11-12 header said 94 / 641:
+ * `amd_tokenfactory` was added on 2026-12-21: AMD Radeon Cloud 的 Token Factory
+ * （developer.amd.com.cn/radeon/tokenfactory）。官方 quickstart 逐字给出
+ * OpenAI 兼容 baseUrl https://developer.amd.com.cn/radeon/api/v1、
+ * POST /chat/completions、Authorization: Bearer <API_KEY>；另有 Anthropic 兼容
+ * 端点 /radeon/api/v1/messages（x-api-key + anthropic-version: 2023-06-01），
+ * 本条目走 OpenAI 兼容线。每把 API Key 自带每日免费基础额度（「Every API key
+ * gets a free daily base allowance」，模型 API 调用在该额度内免费，故 12 个
+ * chat 模型全部进 freeModelsHint）；页面标注的 pts 单价是可选的点数抵扣档
+ * （开启后当日首次调用用 1 pt、用量翻倍，免费基础额度保留）。API Key 在
+ * /radeon/profile 登录后生成；/v1/models 匿名探测 401「Login required」，
+ * 清单需 Key，基线转录官方目录页的 12 个 chat 模型（页面 16 个清单还混有
+ * 1 个 embedding 与 3 个 /systemone 决策模型，不收录；Qwen3.8-Flash-Next
+ * 文档标注 262K 上下文）。
+ *
+ * `phanthy` was added on 2026-12-22: PhanthyCode Token Plan 的 Anthropic Messages
+ * 线网关（https://code.phanthy.com/v1/messages）。凭据是官方 CLI 浏览器 OAuth
+ * 登录令牌（Authorization: Bearer，而非 x-api-key），故条目声明 authHeader 覆盖；
+ * 模型清单 GET /api/phanthy_code/models 是顶层 models[] 形状，单列 phanthy-models
+ * reader；基线 16 个模型转录自官方 token-plan 页「支持模型阵容」。
+ *
+ * The array now carries 107 entries / 678 models (2026-11-12 header said 94 / 641:
  * that line predates the 2026-11-10..12 batches; 2026-12-02 refreshed opencode_go;
- * 2026-12-20 added scnet).
+ * 2026-12-20 added scnet; 2026-12-21 added amd_tokenfactory;
+ * 2026-12-22 added phanthy).
  */
 export const AGGREGATE_REGISTRY: AggregateEntry[] = [
   {
@@ -3883,6 +3904,86 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "notes": "超算互联网（SCNet）MaaS 在线推理网关。官方 quickstart 文档逐字给出 OpenAI 兼容 baseUrl https://api.scnet.cn/api/llm/v1、POST /chat/completions、Authorization: Bearer <API Key>；另有 Anthropic 兼容端点 https://api.scnet.cn/api/llm/anthropic/v1/messages（anthropic-version: 2023-06-01），本条目走 OpenAI 兼容线。API Key 在控制台「API Key 管理」创建，需先开通模型服务并设置允许模型范围。模型清单 GET /v1/models 返回 { object: 'list', data: [{ id, object: 'model', owned_by }] }，基线留空、保存 Key 后由 modelsUrl 同步。文档示例模型 DeepSeek-R1-Distill-Qwen-7B、MiniMax-M2.5。",
     "website": "https://www.scnet.cn"
   },
+  {
+    "id": "amd_tokenfactory",
+    "name": "AMD Radeon Token Factory",
+    "category": "apikey",
+    "authKind": "apiKey",
+    "baseUrl": "https://developer.amd.com.cn/radeon/api/v1",
+    "wire": "openai-chat",
+    "models": [
+      { "id": "Hy4-flash", "name": "Hy4-flash" },
+      { "id": "Qwen4-35B-A3B", "name": "Qwen4-35B-A3B" },
+      { "id": "MiMo-V2.6-Flash", "name": "MiMo-V2.6-Flash" },
+      { "id": "DeepSeek-V4.1-Flash", "name": "DeepSeek-V4.1-Flash" },
+      { "id": "DeepSeek-V4-Flash", "name": "DeepSeek-V4-Flash" },
+      { "id": "GLM-5.3-Flash", "name": "GLM-5.3-Flash" },
+      { "id": "Qwen3.8-Flash-Next", "name": "Qwen3.8-Flash-Next" },
+      { "id": "Qwen3.8-27B", "name": "Qwen3.8-27B" },
+      { "id": "Gemma-4-31B-IT", "name": "Gemma-4-31B-IT" },
+      { "id": "MiniCPM-V-4.7-35B-A3B", "name": "MiniCPM-V-4.7-35B-A3B" },
+      { "id": "MiniCPM-V-4.7-1B", "name": "MiniCPM-V-4.7-1B" },
+      { "id": "MiniCPM5-2B", "name": "MiniCPM5-2B" },
+    ],
+    "authUrl": "https://developer.amd.com.cn/radeon/profile",
+    "envVar": "AMD_TOKENFACTORY_API_KEY",
+    "modelsUrl": "https://developer.amd.com.cn/radeon/api/v1/models",
+    "modelsReader": "openai-chat-list",
+    "freeModelsHint": [
+      "Hy4-flash",
+      "Qwen4-35B-A3B",
+      "MiMo-V2.6-Flash",
+      "DeepSeek-V4.1-Flash",
+      "DeepSeek-V4-Flash",
+      "GLM-5.3-Flash",
+      "Qwen3.8-Flash-Next",
+      "Qwen3.8-27B",
+      "Gemma-4-31B-IT",
+      "MiniCPM-V-4.7-35B-A3B",
+      "MiniCPM-V-4.7-1B",
+      "MiniCPM5-2B",
+    ],
+    "notes": "AMD Radeon Cloud 的 Token Factory 免费额度网关（developer.amd.com.cn）。官方 quickstart 逐字给出 OpenAI 兼容 baseUrl https://developer.amd.com.cn/radeon/api/v1、POST /chat/completions、Authorization: Bearer <API_KEY>；同一 host 另有 Anthropic 兼容端点 /radeon/api/v1/messages（x-api-key + anthropic-version: 2023-06-01），本条目走 OpenAI 兼容线。每把 API Key 自带每日免费基础额度（「Every API key gets a free daily base allowance」，模型 API 调用在免费额度内），目录页 12 个 chat 模型的徽章 tone 均为 free，故全部进 freeModelsHint；页面标注的 pts 单价（如 0.14/0.28 pts / 1M tokens）是可选的点数抵扣档——开启后当日首次调用用 1 pt、日用量翻倍，免费基础额度保留。API Key 在 https://developer.amd.com.cn/radeon/profile 登录后生成。/v1/models 匿名探测返回 401「Login required」（2026-12-21 实测），清单需 Key，保存 Key 后由 modelsUrl 同步；官方目录页 16 个模型还混有 Qwen3-Embedding-8B（embedding，/v1/embeddings）与 d3、d3-flash、Clef（/systemone 决策模型），均不收录，且清单混有辅助类型，modelsReader 声明 openai-chat-list 只留 chat 条目。Qwen3.8-Flash-Next 文档标注 262K 上下文、thinking 默认开启。",
+    "website": "https://developer.amd.com.cn/radeon/tokenfactory"
+  },
+  {
+    "id": "phanthy",
+    "name": "PhanthyCode Token Plan",
+    "category": "apikey",
+    "authKind": "apiKey",
+    "baseUrl": "https://code.phanthy.com/v1",
+    "wire": "anthropic-messages",
+    "models": [
+      { "id": "Phai-A1", "name": "Phai-A1" },
+      { "id": "glm-5.4", "name": "GLM-5.4" },
+      { "id": "glm-5.3-flash", "name": "GLM-5.3 Flash" },
+      { "id": "glm-5.3", "name": "GLM-5.3" },
+      { "id": "deepseek-v4.1-flash-1017", "name": "DeepSeek V4.1 Flash (1017)" },
+      { "id": "kimi-k3.1-pro", "name": "Kimi K3.1 Pro" },
+      { "id": "kimi-k3", "name": "Kimi K3" },
+      { "id": "kimi-k2.7-code", "name": "Kimi K2.7 Code" },
+      { "id": "Phana-5.2f", "name": "Phana 5.2f" },
+      { "id": "Phana-5.5o", "name": "Phana 5.5o" },
+      { "id": "Phana-5.5s", "name": "Phana 5.5s" },
+      { "id": "Phano-6a", "name": "Phano 6a" },
+      { "id": "Phano-6.1s", "name": "Phano 6.1s" },
+      { "id": "Phano-6.2s", "name": "Phano 6.2s" },
+      { "id": "Phano-6.2a", "name": "Phano 6.2a" },
+      { "id": "Phano-6.3a", "name": "Phano 6.3a" },
+    ],
+    "authUrl": "https://code.phanthy.com/cli",
+    "envVar": "PHANTHY_ACCESS_TOKEN",
+    "modelsUrl": "https://code.phanthy.com/api/phanthy_code/models",
+    "modelsReader": "phanthy-models",
+    "headers": {
+      "X-Phanthy-Product": "phanthy_code",
+      "X-Phanthy-Client-Source": "cli"
+    },
+    "authHeader": { "header": "Authorization", "prefix": "Bearer " },
+    "freeModelsHint": ["Phai-A1"],
+    "notes": "PhanthyCode Token Plan（https://code.phanthy.com/token-plan）。凭据不是传统可复制的 API Key，而是官方 CLI 的浏览器 OAuth 登录令牌：运行 `phanthy-codeo auth login` 登录后从 ~/.phanthy-code/.credentials.json 取 accessToken（CLI 源码 ~/.credentials.json、OAuth authorize/token 端点），填入本条目的 Key 框即为 Bearer 令牌。鉴权形状按 CLI 源码 nM4 逐字复刻：删掉 x-api-key、注入 `Authorization: Bearer <token>`、带 `X-Phanthy-Product: phanthy_code` 与 `X-Phanthy-Client-Source: cli`，故条目声明 authHeader: Authorization/Bearer（覆盖 anthropic-messages 默认的 x-api-key）。推理端点 https://code.phanthy.com/v1/messages 走 Anthropic Messages 线（实测 401 expired_access_token 证明端点存在、需 Bearer）；CLI 的静态模型目录同样把 baseURL 定为 https://code.phanthy.com/v1，并依模型名把 Phana-*/Phano-* 映射到 anthropic/openai SDK，本条目统一走 messages 线。模型清单 GET https://code.phanthy.com/api/phanthy_code/models 需 Bearer 登录令牌，载荷形状 { schema_version: 1, models: [{ id, name?, label?, ... }], default_model }（CLI 解码器逐字），基线 16 个模型转录自官方 token-plan 页「支持模型阵容」；页面标注 Phai-A1 限时免费，其余为积分倍率计费（体验版每月 3,000 积分、每日登录 300 积分），因此仅 Phai-A1 进 freeModelsHint。",
+    "website": "https://code.phanthy.com/token-plan"
+  },
 ]
 
 const AGGREGATE_BY_ID = new Map(AGGREGATE_REGISTRY.map(entry => [entry.id, entry]))
@@ -3898,6 +3999,7 @@ export function aggregateModelName(entryId: string, modelId: string): string {
 
 /** The header/prefix that carries this endpoint's key. */
 export function aggregateAuthHeader(entry: AggregateEntry): { header: string; prefix: string } {
+  if (entry.authHeader) return entry.authHeader
   if (entry.id === 'azure_openai') return { header: 'api-key', prefix: '' }
   if (entry.wire === 'anthropic-messages') return { header: 'x-api-key', prefix: '' }
   return { header: 'Authorization', prefix: 'Bearer ' }
