@@ -28,14 +28,20 @@ const bridge: ShellBridge = {
   browserLogin: {
     start: (channel, origin): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> =>
       ipcRenderer.invoke('shell:browser-login-start', channel, origin),
+    startPhanthy: (loginUrl, accountId, origin): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> =>
+      ipcRenderer.invoke('shell:browser-login-start-phanthy', loginUrl, accountId, origin),
     reveal: (jobId, origin): Promise<ChannelRpcResult> =>
       ipcRenderer.invoke('shell:browser-login-reveal', jobId, origin),
     cancel: (jobId, origin): Promise<ChannelRpcResult> =>
       ipcRenderer.invoke('shell:browser-login-cancel', jobId, origin),
     finish: (jobId, origin, nickname): Promise<ChannelRpcResult> =>
       ipcRenderer.invoke('shell:browser-login-finish', jobId, origin, nickname),
+    finishPhanthy: (jobId, origin, reauthorizeAccountId): Promise<ChannelRpcResult> =>
+      ipcRenderer.invoke('shell:browser-login-finish-phanthy', jobId, origin, reauthorizeAccountId),
     reauthorize: (jobId, accountId, origin): Promise<ChannelRpcResult> =>
       ipcRenderer.invoke('shell:browser-login-reauthorize', jobId, accountId, origin),
+    reauthorizePhanthy: (jobId, accountId, origin): Promise<ChannelRpcResult> =>
+      ipcRenderer.invoke('shell:browser-login-reauthorize-phanthy', jobId, accountId, origin),
     onProgress: (callback) => {
       const handler = (_event: unknown, payload: any): void => callback(payload)
       ipcRenderer.on('shell:browser-login-progress', handler)

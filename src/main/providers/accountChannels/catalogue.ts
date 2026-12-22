@@ -1,5 +1,5 @@
 /**
- * The fifteen account channels shipped by the vendored pack.
+ * The twenty account channels shipped by the vendored pack.
  *
  * This is metadata only: login flows, account pools, credit claims and model
  * catalogues all come from `vendor/channel-pack` at runtime. The ids here must
@@ -261,6 +261,21 @@ export const ACCOUNT_CHANNELS: readonly ChannelDefinition[] = [
     description: '浏览器授权 Comate 账号，使用 Auto-Free 免费额度（主动查上游 autoModelCheck 与官方 daily_cost，读官方 TUI 同款人民币额度：已用/本月上限/剩余，单位元不折算成积分）；agent 的工具调用会翻译成 Codex/Claude Code/Cline 类客户端的工具，在客户端工作区执行；网关不执行 shell/文件操作。',
     // 工具由客户端执行：网关只做工具名/参数映射与结果回传。
     capabilities: { tools: true },
+  },
+  {
+    id: 'phanthy',
+    upstreamIdentity: {
+      declared: 'Authorization: Bearer <OAuth access_token> · X-Phanthy-Product: phanthy_code · X-Phanthy-Client-Source: cli · 不发送 x-api-key · 官方 CLI phanthy-code-cli 的 PKCE S256 授权码流',
+      risk: 'medium',
+    },
+    name: 'PhanthyCode Token Plan',
+    vendor: 'Phanthy',
+    loginKind: 'browser',
+    // 每日开工 300 积分由已认证桌面端自动检查，没有面向 API 的手动签到端点；
+    // 套餐剩余积分可读 `GET /api/oauth/usage` 的 `current_plan.remaining_credits`。
+    dailyCheckin: false,
+    growthTasks: false,
+    description: '浏览器 PKCE 登录后用 OAuth access_token 调用官方 Messages / Chat Completions 线，refresh_token 静默续期；Phai-A1 限时免费，其余模型按积分倍率计费。套餐为积分制（体验版每月 3,000 积分），剩余积分由官方用量接口给出；每日开工 300 积分仅由已认证桌面端自动领取，没有手动签到接口。',
   },
 ]
 

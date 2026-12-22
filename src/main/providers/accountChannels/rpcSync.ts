@@ -18,6 +18,8 @@ const RESYNC_AFTER_METHODS: ReadonlySet<string> = new Set([
   'doubao.addAccount',
   // MiMo 网页登录落盘后同样没有广播，必须在这里补一次宿主重镜像。
   'mimo.addAccount',
+  // PhanthyCode 粘码提交在原账号上原地写凭据、不改条目集合，渠道包不会广播。
+  'login.submitCode',
 ])
 
 export function resyncsAfterChannelRpc(method: string): boolean {

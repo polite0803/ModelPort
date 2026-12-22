@@ -1194,7 +1194,12 @@ class AccountChannelManager {
    */
   async rpc(method: string, payload: unknown): Promise<ChannelRpcResult> {
     const bridge = await this.bridgeOrThrow()
-    const result = await bridge.rpc(method, payload)
+    // `login.submitCode` 要打一次上游 token 端点换取凭据，给足 60s 不复用常规超时。
+    const result = await bridge.rpc(
+      method,
+      payload,
+      method === 'login.submitCode' ? 60_000 : undefined,
+    )
     // 渠道包没有为所有改动账号池的方法广播 `changed`（opencode 的两个加账号方法就不发），
     // 这里补一次镜像：否则账号进了池子、provider 记录却没出现，卡永远停在「未配置」。
     if (result.ok && resyncsAfterChannelRpc(method)) this.notifyChanged()

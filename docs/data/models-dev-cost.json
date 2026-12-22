@@ -745,7 +745,11 @@
       "modelsDevProviderId": "tokenrouter",
       "baseUrl": "https://api.tokenrouter.com/v1",
       "models": {
-        "z-ai/glm-5.3-free": {
+        "deepseek/deepseek-v4.1-flash-1214-free": {
+          "input": 0,
+          "output": 0
+        },
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
           "input": 0,
           "output": 0
         }

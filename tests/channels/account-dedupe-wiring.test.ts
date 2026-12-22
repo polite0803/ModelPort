@@ -34,7 +34,10 @@ const POOL = readFileSync(join(SRC, 'account-pool.ts'), 'utf8')
  *
  * 这两家不能靠虚构身份判重；否则重名用户会被错误合并。
  */
-const EXEMPT_PROVIDERS = new Set(['MINIMAX.id', 'MIMO.id', 'QWENWORK.id'])
+// PhanthyCode 的 account.create 只建占位条目和 PKCE 挑战，凭据要等
+// login.submitCode + login.poll 换到令牌后才落盘，故去重接在 login.poll
+// 分支（下方有独立断言），不在这段 account.create 切块里。
+const EXEMPT_PROVIDERS = new Set(['MINIMAX.id', 'MIMO.id', 'QWENWORK.id', 'PHANTHY.id'])
 
 test('account.create 的每个登录分支都接了 absorbDuplicateLogin', () => {
   const start = RPC.indexOf("case 'account.create':")
@@ -85,4 +88,12 @@ test('存量重复账号只停用、不删除', () => {
   assert.ok(body !== undefined, '应能找到 disableDuplicateAccounts')
   assert.doesNotMatch(body, /removeAccount/, '存量去重不得删除账号（凭据删除不可恢复）')
   assert.match(body, /enabled: false/, '存量重复账号必须退出选号')
+})
+test('PhanthyCode 在 login.poll 换到令牌后接了 absorbDuplicateLogin', () => {
+  const start = RPC.indexOf("if (entry.provider === PHANTHY.id)")
+  const end = RPC.indexOf('// 检查凭据是否已实际写入', start)
+  assert.ok(start > 0 && end > start, '应能找到 login.poll 的 phanthy 分支')
+  const block = RPC.slice(start, end)
+  assert.match(block, /absorbDuplicateLogin\(/)
+  assert.match(block, /LOGIN_IDENTITY_FIELDS|account_id/)
 })

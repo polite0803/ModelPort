@@ -567,8 +567,8 @@ export const AGGREGATE_QUOTA: Record<string, AggregateEntryQuota> = {
   },
   'tokenrouter': {
     source: 'undocumented',
-    asOf: '2026-10-29',
-    officialNote: "No official rate-limit or quota numbers found. URLs tried but body not readable: https://www.tokenrouter.com/ (fetch failed), https://www.tokenrouter.com/pricing (timeout), https://docs.tokenrouter.ai/ (fetch failed), https://docs.tokenrouter.com/ (fetch failed). https://www.tokenrouter.com/terms loaded but contains no resale / competing-service clause and no quota numbers. The catalogue marks moonshotai/kimi-k3-free and z-ai/glm-5.3-free as free slugs, but the site publishes no RPM/RPD/TPM/TPD/monthly/context numbers, so nothing was recorded. Do NOT substitute OpenRouter's or ZenMux's numbers - unverified upstream.",
+    asOf: '2026-12-22',
+    officialNote: "No official rate-limit or quota numbers found on the site (same unreadable/empty pages as before). The public model pricing endpoint https://api.tokenrouter.com/api/pricing was checked on 2026-12-22: two OpenAI-chat text rows are listed at quota_type 0 with model_ratio 0 and model_price 0 (deepseek/deepseek-v4.1-flash-1214-free, nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free); those are the only zero-priced text entries. The former moonshotai/kimi-k3-free and z-ai/glm-5.3-free slugs are no longer in the live pricing catalogue. No RPM/RPD/TPM/TPD/monthly-token/context numbers are published there, so nothing was recorded. Do NOT substitute OpenRouter numbers - unverified upstream.",
   },
   'venice': {
     source: 'documented',

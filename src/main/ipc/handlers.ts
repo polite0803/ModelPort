@@ -13,6 +13,12 @@ import {
   revealMimoBrowserLogin,
   startMimoBrowserLogin,
 } from '../runtime/mimoLogin'
+import {
+  cancelPhanthyBrowserLogin,
+  finishPhanthyBrowserLogin,
+  revealPhanthyBrowserLogin,
+  startPhanthyBrowserLogin,
+} from '../runtime/phanthyLogin'
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import axios from 'axios'
@@ -2018,6 +2024,78 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     }
     // 重新授权保留原账号：只改该账号引用的凭据，不新建、不删除。
     return accountChannelManager.rpc('mimo.reauthorize', payload)
+  })
+
+  // PhanthyCode「浏览器登录」：PKCE 授权码由隔离登录窗口从官方成功页取回，
+  // start 只开窗口并等取码，finish 把 code#state 直接交给渠道包 `login.submitCode`。
+  // 授权码与 token 只留在主进程，绝不进进度事件。
+  registerMainHandler(IpcChannels.PHANTHY_BROWSER_LOGIN_START, async (_, loginUrl: string, accountId: string) => {
+    if (typeof loginUrl !== 'string' || loginUrl.length === 0 || typeof accountId !== 'string' || accountId.length === 0) {
+      return { ok: false, error: { code: 'bad-request', message: 'loginUrl 与 accountId 必填' } }
+    }
+    try {
+      return { ok: true, jobId: startPhanthyBrowserLogin({ loginUrl, accountId }) }
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: error instanceof Error && error.name === 'DesktopOnlyError' ? 'desktop-only' : 'login_failed',
+          message: error instanceof Error ? error.message : '当前宿主不支持 PhanthyCode 网页登录',
+        },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.PHANTHY_BROWSER_LOGIN_REVEAL, async (_, jobId: string) => {
+    try {
+      revealPhanthyBrowserLogin(jobId)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        error: { code: 'login_failed', message: error instanceof Error ? error.message : '无法打开登录窗口' },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.PHANTHY_BROWSER_LOGIN_CANCEL, async (_, jobId: string) => {
+    try {
+      cancelPhanthyBrowserLogin(jobId)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        error: { code: 'login_failed', message: error instanceof Error ? error.message : '取消登录失败' },
+      }
+    }
+  })
+
+  registerMainHandler(IpcChannels.PHANTHY_BROWSER_LOGIN_FINISH, async (_, jobId: string, reauthorizeAccountId?: string) => {
+    let login
+    try {
+      login = await finishPhanthyBrowserLogin(jobId)
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: error instanceof Error && error.message.includes('取消') ? 'cancelled' : 'login_failed',
+          message: error instanceof Error ? error.message : 'PhanthyCode 登录失败',
+        },
+      }
+    }
+    const payload = {
+      accountId: login.accountId,
+      code: login.oauthCode,
+      ...(typeof reauthorizeAccountId === 'string' && reauthorizeAccountId.trim() !== ''
+        ? { reauthorizeAccountId: reauthorizeAccountId.trim() }
+        : {}),
+    }
+    const desktop = isHostBound() ? getHost().desktop : undefined
+    if (desktop?.saveBrowserLoginCredential !== undefined) {
+      return await desktop.saveBrowserLoginCredential('phanthy', payload)
+    }
+    // 无桌面能力（无头 daemon）：授权码本就不该出现在这里，由 start 的 desktop-only 挡住。
+    return accountChannelManager.rpc('login.submitCode', payload)
   })
 
   registerMainHandler(IpcChannels.CHANNELS_CREDITS, async (_, id: string) => {

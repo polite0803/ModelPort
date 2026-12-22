@@ -15,6 +15,10 @@ import { ComateAuth, COMATE_CREDENTIAL_REF } from './comate-auth.js'
 import type { ComateCredential } from './comate.js'
 import { registerRaccoonLlm } from './raccoon-adapter.js'
 import { registerNuwaxLlm } from './nuwax-adapter.js'
+import { PhanthyAuth } from './phanthy-auth.js'
+import { registerPhanthyLlm } from './phanthy-adapter.js'
+import { PHANTHY } from './phanthy-product.js'
+import { parsePhanthyCredential } from './phanthy.js'
 import { LobsteraiAuth } from './lobsterai-auth.js'
 import { QoderAuth } from './qoder-auth.js'
 import { TraeAuth } from './trae-auth.js'
@@ -2086,6 +2090,39 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     ctx.logger.warn(`[channel-pack] 修正 Gemini 账号显示名失败：${String(error)}`)
   })
 
+  // ===== PhanthyCode Token Plan（浏览器 PKCE OAuth 账号渠道）=====
+  //
+  // 全站没有可复制的 API Key：官方 CLI 用 PKCE 授权码 + refresh_token 轮换续期，
+  // 请求头为 Bearer + X-Phanthy-Product / X-Phanthy-Client-Source，不走聚合目录。
+  const phanthyAuth = new PhanthyAuth(ctx, { fetcher: fetchFor(PHANTHY.id) })
+  const phanthyAdapter = registerPhanthyLlm(ctx, {
+    fetchImpl: fetchFor(PHANTHY.id),
+    credentialRef: credentialRef(PHANTHY.defaultCredentialRef),
+    auth: phanthyAuth,
+    resolveCredential: async (modelId?: string) => {
+      const available = await pool.getAvailableAccount(PHANTHY.id, modelId ?? '')
+      if (available !== undefined) {
+        reportLedgerAccount(PHANTHY.id, available.entry.id)
+        return available.credential as unknown as import('./phanthy.js').PhanthyCredential
+      }
+      throwIfPoolExhausted(PHANTHY, modelId)
+      const resolved = await ctx.credentials.resolve(credentialRef(PHANTHY.defaultCredentialRef))
+      return parsePhanthyCredential(resolved?.value)
+    },
+    refresh: async (accountId?: string) => {
+      const entry = accountId === undefined ? undefined : pool.findAccount(accountId)
+      if (accountId !== undefined && entry === undefined) throw new Error('phanthy: account no longer exists')
+      return phanthyAuth.refreshAccountCredential(
+        entry?.credentialRef ?? PHANTHY.defaultCredentialRef,
+        pool,
+        entry?.id,
+      )
+    },
+    listModelsOf: async (modelId?: string) => phanthyAuth.loadModels(pool, modelId),
+    catalogFailure: () => phanthyAuth.catalogFailure(),
+    accountPool: pool,
+  })
+
   // ===== 多账号静默续期调度 =====
   // 替代原有的单账号 scheduleRefresh()，使用 refreshAll() 遍历所有账号续期
   const REFRESH_INTERVAL_MS = 30 * 60 * 1000  // 每 30 分钟检查一次
@@ -2415,6 +2452,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     // 目录为空时面板只显示 0/0、原因无处可见。挂上后失效模型剔除与
     // 「凭据未自举 / 上游自举报错」原因同路透出。
     nuwax: pruned(NUWAX.id, nuwaxAdapter),
+    phanthy: pruned(PHANTHY.id, phanthyAdapter),
     ...(opencodeAdapter === undefined ? {} : { opencode: pruned(OPENCODE.id, opencodeAdapter) }),
   }
 
@@ -2423,7 +2461,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
   // 丢的却是「下一轮工具调用能不能带上签名」。
   ctx.effect(() => () => { void geminiSigStore.flush().catch(() => {}) })
 
-  registerChannelPackRpc(ctx, pool, lobsterai, qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, workbuddy, buddy, codeartsService, comateService, nuwax, mimo, doubao, modelAdapters, {
+  registerChannelPackRpc(ctx, pool, lobsterai, qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, workbuddy, buddy, codeartsService, comateService, nuwax, mimo, doubao, phanthyAuth, modelAdapters, {
     ...config,
     // 余额/配额查询与续期共用同一条渠道出口（见 `ChannelPackRpcConfig.fetchImpl`）；
     // `fetchFor` 让「按渠道走系统代理」这一格对 RPC 路径同样生效。

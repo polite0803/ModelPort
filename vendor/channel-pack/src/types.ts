@@ -200,6 +200,18 @@ export interface RpcPollLoginResponse {
   existingAccountId?: string
 }
 
+/**
+ * PhanthyCode 粘码提交的响应：授权码换取成功时同步落盘并返回；
+ * 若该身份已在池中，如实回报 `duplicate` 与保留的既有账号 id。
+ */
+export interface RpcSubmitLoginCodeResponse {
+  accepted: boolean
+  done: boolean
+  success: boolean
+  duplicate?: boolean
+  existingAccountId?: string
+}
+
 export interface RpcUpdateAccountRequest {
   accountId: string
   /**

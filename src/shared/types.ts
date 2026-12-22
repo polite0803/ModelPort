@@ -2438,8 +2438,8 @@ export type ModelsFetchReader =
   | 'openai-free-list'
   /** OpenAI-shaped `data[]` where entries whose `type` is present and not `'chat'` are dropped */
   | 'openai-chat-list'
-  /** PhanthyCode 的 `{ schema_version, models: [{ id, name?, label? }], default_model }` */
-  | 'phanthy-models'
+  /** TokenRouter public pricing rows (`{ success, data: [{ model_name, … }] }`), chat-compatible openai rows only */
+  | 'tokenrouter-pricing'
   | 'auto'
 
 /** Where one credential field goes when calling a provider's model list */

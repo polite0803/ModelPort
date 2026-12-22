@@ -127,6 +127,9 @@ export interface DoubaoLoginProgress {
 /** 只含登录状态与官方二维码图片，绝不携带 passToken/cUserId/userId。 */
 export type MimoLoginProgress = DoubaoLoginProgress
 
+/** 只含登录阶段，绝不携带授权码或 token。 */
+export type PhanthyLoginProgress = DoubaoLoginProgress
+
 /** How this object reaches the main process: IPC in the shell, HTTP against a daemon. */
 export interface ApiWire {
   /**
@@ -161,13 +164,24 @@ export interface ApiWire {
    * renderer 会如实提示「自动登录不可用」，而不是发一个注定 403 的 RPC。
    */
   shellLogin?: {
-    start(channel: 'doubao' | 'mimo'): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
+    start(
+      channel: 'doubao' | 'mimo',
+    ): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
+    /** PhanthyCode 走 PKCE：loginUrl 必须是渠道包刚生成的随机 challenge 地址，绝不复用旧地址。 */
+    startPhanthy(
+      loginUrl: string,
+      accountId: string,
+    ): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
     reveal(jobId: string): Promise<ChannelRpcResult>
     cancel(jobId: string): Promise<ChannelRpcResult>
     finish(jobId: string, nickname?: string): Promise<ChannelRpcResult>
     onProgress(callback: (payload: DoubaoLoginProgress) => void): () => void
     /** 老壳没有这项能力时用可选方法探测：只回传 jobId 与目标账号，不碰凭据。 */
     reauthorize?(jobId: string, accountId: string): Promise<ChannelRpcResult>
+    /** PhanthyCode 完成登录：只回传 jobId，授权码不经过页面。 */
+    finishPhanthy(jobId: string, reauthorizeAccountId?: string): Promise<ChannelRpcResult>
+    /** PhanthyCode 原账号重新授权：用新账号授权码覆盖本行凭据，不新建、不删除。 */
+    reauthorizePhanthy?(jobId: string, accountId: string): Promise<ChannelRpcResult>
   }
 }
 
@@ -1209,6 +1223,61 @@ const channelsAPI = {
     const handler = (_event: unknown, payload: MimoLoginProgress) => callback(payload)
     wire.on(IpcChannels.MIMO_LOGIN_PROGRESS, handler)
     return () => wire.off(IpcChannels.MIMO_LOGIN_PROGRESS, handler)
+  },
+
+  // PhanthyCode PKCE 登录：start 传渠道包刚生成的随机 loginUrl，隔离窗口从官方
+  // 成功页取 code#state，finish 才把授权码交给 `login.submitCode` 换 token。
+  // 授权码绝不进进度事件。
+  phanthyBrowserLoginStart: (
+    loginUrl: string,
+    accountId: string,
+  ): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.startPhanthy(loginUrl, accountId)
+    return wire.invoke(IpcChannels.PHANTHY_BROWSER_LOGIN_START, loginUrl, accountId)
+  },
+  phanthyBrowserLoginReveal: (jobId: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.reveal(jobId)
+    return wire.invoke(IpcChannels.PHANTHY_BROWSER_LOGIN_REVEAL, jobId)
+  },
+  phanthyBrowserLoginCancel: (jobId: string): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.cancel(jobId)
+    return wire.invoke(IpcChannels.PHANTHY_BROWSER_LOGIN_CANCEL, jobId)
+  },
+  phanthyBrowserLoginFinish: (
+    jobId: string,
+    reauthorizeAccountId?: string,
+  ): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.finishPhanthy(jobId, reauthorizeAccountId)
+    return wire.invoke(IpcChannels.PHANTHY_BROWSER_LOGIN_FINISH, jobId, reauthorizeAccountId)
+  },
+  phanthyBrowserLoginReauthorize: (
+    jobId: string,
+    accountId: string,
+  ): Promise<ChannelRpcResult> => {
+    const login = wire.shellLogin
+    if (login !== undefined) {
+      if (login.reauthorizePhanthy === undefined) {
+        return Promise.resolve({
+          ok: false,
+          error: { code: 'shell-unavailable', message: '当前控制台版本不支持原账号重新授权，请升级控制台' },
+        })
+      }
+      return login.reauthorizePhanthy(jobId, accountId)
+    }
+    return wire.invoke(IpcChannels.PHANTHY_BROWSER_LOGIN_FINISH, jobId, accountId)
+  },
+  onPhanthyLoginProgress: (
+    callback: (payload: PhanthyLoginProgress) => void,
+  ): (() => void) => {
+    const login = wire.shellLogin
+    if (login !== undefined) return login.onProgress(callback)
+    const handler = (_event: unknown, payload: PhanthyLoginProgress) => callback(payload)
+    wire.on(IpcChannels.PHANTHY_LOGIN_PROGRESS, handler)
+    return () => wire.off(IpcChannels.PHANTHY_LOGIN_PROGRESS, handler)
   },
 
   credits: (id: string): Promise<ChannelCredits> =>

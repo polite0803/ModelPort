@@ -61,7 +61,7 @@ import type { AggregateCreditQueryResult } from '../../../shared/aggregateCredit
 import type { CreditOverviewResult } from '../../../shared/creditsOverview'
 import type { DeclaredQuotaLimit } from '../../../shared/declaredQuota'
 import type { DockerUpdateCheck, DockerUpdateStatus } from '../../../shared/dockerUpdate'
-import type { DoubaoLoginProgress, MimoLoginProgress } from '../../../shared/api'
+import type { DoubaoLoginProgress, MimoLoginProgress, PhanthyLoginProgress } from '../../../shared/api'
 import type {
   BackupApplyResult,
   BackupExportOptions,
@@ -796,6 +796,14 @@ interface ChannelsAPI {
   /** 在原账号上补 studio 会话：只回写该账号凭据，不新建、不删除。 */
   mimoBrowserLoginReauthorize: (jobId: string, accountId: string) => Promise<ChannelRpcResult>
   onMimoLoginProgress: (callback: (payload: MimoLoginProgress) => void) => () => void
+  /** PhanthyCode PKCE 登录：隔离窗口从官方成功页取 code#state，进度只含阶段。 */
+  phanthyBrowserLoginStart: (loginUrl: string, accountId: string) => Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
+  phanthyBrowserLoginReveal: (jobId: string) => Promise<ChannelRpcResult>
+  phanthyBrowserLoginCancel: (jobId: string) => Promise<ChannelRpcResult>
+  phanthyBrowserLoginFinish: (jobId: string, reauthorizeAccountId?: string) => Promise<ChannelRpcResult>
+  /** 原账号重新授权：用新账号授权码覆盖本行凭据，不新建、不删除。 */
+  phanthyBrowserLoginReauthorize: (jobId: string, accountId: string) => Promise<ChannelRpcResult>
+  onPhanthyLoginProgress: (callback: (payload: PhanthyLoginProgress) => void) => () => void
   credits: (id: string) => Promise<ChannelCredits>
   /** 一次问完多家渠道的积分：远程 UI 上是 1 笔管理面请求，不是每家 1 笔。 */
   creditsAll: (ids: string[]) => Promise<Record<string, ChannelCredits>>

@@ -16,19 +16,20 @@ import type {
   BrowserCookie as SharedBrowserCookie,
   BrowserLoginOptions as SharedBrowserLoginOptions,
   BrowserLoginProgress as SharedBrowserLoginProgress,
+  BrowserLoginResult as SharedBrowserLoginResult,
   BrowserLoginSession as SharedBrowserLoginSession,
 } from '../../shared/browserLogin'
 
 /** Electron Cookie 的最小形状（浏览器登录只需要这几项，避免 gateway closure 为了一个类型 import electron）。 */
 export interface BrowserCookie extends SharedBrowserCookie {}
-/** 浏览器登录进度。绝不包含 Cookie 或其它凭据：事件会跨 IPC/SSE 送到渲染层，只有完成后的 Cookie 头留在主进程里直接交给渠道包。 */
+/** 浏览器登录进度。绝不包含 Cookie、授权码或其它凭据：事件会跨 IPC/SSE 送到渲染层，只有完成后的 Cookie / 授权码留在主进程里直接交给渠道包。 */
 export interface BrowserLoginProgress extends SharedBrowserLoginProgress {
   phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'
   /** 官方页面自己生成的二维码 data URL，仅 `phase === 'qr'` 时出现。 */
   qrDataUrl?: string
   message?: string
 }
-/** 浏览器登录窗口选项。Cookie 读取范围与登录态判据按渠道注入。 */
+/** 浏览器登录窗口选项。等待目标（Cookie 或授权码）与读取范围按渠道注入。 */
 export interface BrowserLoginOptions extends SharedBrowserLoginOptions {
   url: string
   partition: string
@@ -38,6 +39,8 @@ export interface BrowserLoginOptions extends SharedBrowserLoginOptions {
   sessionCookieNames: readonly string[]
   onProgress?(event: BrowserLoginProgress): void
 }
+/** 登录会话完成时交回调用方的数据；`oauthCode` 只在主进程内出现，绝不进进度事件。 */
+export type BrowserLoginResult = SharedBrowserLoginResult
 /** 一次性的浏览器登录会话：桌面端用隔离的 BrowserWindow 实现。 */
 export interface BrowserLoginSession extends SharedBrowserLoginSession {}
 
@@ -97,7 +100,7 @@ export interface DesktopCapabilities extends SystemCapabilities {
    * Hand the finished credentials to the channel pack. The shell owns this step: the
    * gateway's management RPC must never receive a raw cookie or token from the page.
    */
-  saveBrowserLoginCredential(channel: 'doubao' | 'mimo', payload: unknown): Promise<unknown>
+  saveBrowserLoginCredential(channel: 'doubao' | 'mimo' | 'phanthy', payload: unknown): Promise<unknown>
 }
 
 export type WindowAction =

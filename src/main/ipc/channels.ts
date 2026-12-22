@@ -183,6 +183,13 @@ export const IpcChannels = {
   MIMO_BROWSER_LOGIN_FINISH: 'mimo:browserLoginFinish',
   MIMO_BROWSER_LOGIN_REAUTHORIZE: 'mimo:browserLoginReauthorize',
   MIMO_LOGIN_PROGRESS: 'mimo:loginProgress',
+  // PhanthyCode：PKCE 浏览器登录。隔离窗口从官方成功页取 code#state，
+  // finish 把授权码直接交给渠道包换 token；授权码绝不进进度事件。
+  PHANTHY_BROWSER_LOGIN_START: 'phanthy:browserLoginStart',
+  PHANTHY_BROWSER_LOGIN_REVEAL: 'phanthy:browserLoginReveal',
+  PHANTHY_BROWSER_LOGIN_CANCEL: 'phanthy:browserLoginCancel',
+  PHANTHY_BROWSER_LOGIN_FINISH: 'phanthy:browserLoginFinish',
+  PHANTHY_LOGIN_PROGRESS: 'phanthy:loginProgress',
 
   ACCOUNTS_GET_ALL: 'accounts:getAll',
   ACCOUNTS_GET_BY_ID: 'accounts:getById',

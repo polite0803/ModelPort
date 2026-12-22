@@ -135,16 +135,10 @@ import type { AggregateEntry } from '../../../shared/aggregate'
  * 1 个 embedding 与 3 个 /systemone 决策模型，不收录；Qwen3.8-Flash-Next
  * 文档标注 262K 上下文）。
  *
- * `phanthy` was added on 2026-12-22: PhanthyCode Token Plan 的 Anthropic Messages
- * 线网关（https://code.phanthy.com/v1/messages）。凭据是官方 CLI 浏览器 OAuth
- * 登录令牌（Authorization: Bearer，而非 x-api-key），故条目声明 authHeader 覆盖；
- * 模型清单 GET /api/phanthy_code/models 是顶层 models[] 形状，单列 phanthy-models
- * reader；基线 16 个模型转录自官方 token-plan 页「支持模型阵容」。
- *
- * The array now carries 107 entries / 678 models (2026-11-12 header said 94 / 641:
+ * The array now carries 106 entries / 751 models (2026-11-12 header said 94 / 641:
  * that line predates the 2026-11-10..12 batches; 2026-12-02 refreshed opencode_go;
  * 2026-12-20 added scnet; 2026-12-21 added amd_tokenfactory;
- * 2026-12-22 added phanthy).
+ * 2026-12-22 refreshed tokenrouter to its public /api/pricing list (22 -> 111 models).)
  */
 export const AGGREGATE_REGISTRY: AggregateEntry[] = [
   {
@@ -1776,103 +1770,128 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "baseUrl": "https://api.tokenrouter.com/v1",
     "wire": "openai-chat",
     "models": [
-      {
-        "id": "anthropic/claude-haiku-4.5",
-        "name": "Claude Haiku 4.5"
-      },
-      {
-        "id": "anthropic/claude-sonnet-4.6",
-        "name": "Claude Sonnet 4.6"
-      },
-      {
-        "id": "anthropic/claude-opus-4.8",
-        "name": "Claude Opus 4.8"
-      },
-      {
-        "id": "anthropic/claude-opus-4.8-fast",
-        "name": "Claude Opus 4.8 Fast"
-      },
-      {
-        "id": "openai/gpt-5.4",
-        "name": "Gpt 5.4"
-      },
-      {
-        "id": "openai/gpt-5.4-mini",
-        "name": "Gpt 5.4 Mini"
-      },
-      {
-        "id": "openai/gpt-5.4-pro",
-        "name": "Gpt 5.4 Pro"
-      },
-      {
-        "id": "openai/gpt-5.5",
-        "name": "Gpt 5.5"
-      },
-      {
-        "id": "openai/gpt-5.6-sol",
-        "name": "Gpt 5.6 Sol"
-      },
-      {
-        "id": "google/gemini-3.5-flash",
-        "name": "Gemini 3.5 Flash"
-      },
-      {
-        "id": "google/gemini-3.6-flash",
-        "name": "Gemini 3.6 Flash"
-      },
-      {
-        "id": "deepseek/deepseek-v4-flash",
-        "name": "Deepseek V4 Flash"
-      },
-      {
-        "id": "deepseek/deepseek-v4-pro",
-        "name": "Deepseek V4 Pro"
-      },
-      {
-        "id": "qwen/qwen3-coder-next",
-        "name": "Qwen3 Coder Next"
-      },
-      {
-        "id": "qwen/qwen3.7-max",
-        "name": "Qwen3.7 Max"
-      },
-      {
-        "id": "qwen/qwen3.8-max",
-        "name": "Qwen3.8 Max"
-      },
-      {
-        "id": "moonshotai/kimi-k2.7-code",
-        "name": "Kimi K2.7 Code"
-      },
-      {
-        "id": "moonshotai/kimi-k3-free",
-        "name": "Kimi K3 Free"
-      },
-      {
-        "id": "z-ai/glm-5.3-free",
-        "name": "Glm 5.3 Free"
-      },
-      {
-        "id": "z-ai/glm-5.2",
-        "name": "Glm 5.2"
-      },
-      {
-        "id": "z-ai/glm-5-turbo",
-        "name": "Glm 5 Turbo"
-      },
-      {
-        "id": "x-ai/grok-4.5",
-        "name": "Grok 4.5"
-      }
+      { "id": "deepseek/deepseek-v4.1-flash-1214-free", "name": "deepseek/deepseek-v4.1-flash-1214-free" },
+      { "id": "moonshotai/kimi-k3.1-pro", "name": "moonshotai/kimi-k3.1-pro" },
+      { "id": "z-ai/glm-5.3", "name": "z-ai/glm-5.3" },
+      { "id": "z-ai/glm-5.3-flash", "name": "z-ai/glm-5.3-flash" },
+      { "id": "moonshotai/kimi-k3", "name": "moonshotai/kimi-k3" },
+      { "id": "upstage/solar-pro4", "name": "upstage/solar-pro4" },
+      { "id": "upstage/solar-mini-4-5", "name": "upstage/solar-mini-4-5" },
+      { "id": "thinkingmachines/inkling-2-small", "name": "thinkingmachines/inkling-2-small" },
+      { "id": "thinkingmachines/inkling-2-mini", "name": "thinkingmachines/inkling-2-mini" },
+      { "id": "nvidia/nemotron-3.5-super-vl", "name": "nvidia/nemotron-3.5-super-vl" },
+      { "id": "mistralai/mistral-5-nano", "name": "mistralai/mistral-5-nano" },
+      { "id": "mistralai/mistral-5-flash", "name": "mistralai/mistral-5-flash" },
+      { "id": "qwen/qwen4-35b-a3b", "name": "qwen/qwen4-35b-a3b" },
+      { "id": "meta/muse-ember-1.1", "name": "meta/muse-ember-1.1" },
+      { "id": "deepseek/deepseek-v4.1-flash-1214", "name": "deepseek/deepseek-v4.1-flash-1214" },
+      { "id": "google/gemini-nano-banana-3", "name": "google/gemini-nano-banana-3" },
+      { "id": "qwen/qwen3.8-max", "name": "qwen/qwen3.8-max" },
+      { "id": "minimax/minimax-m4", "name": "minimax/minimax-m4" },
+      { "id": "z-ai/glm-5.4", "name": "z-ai/glm-5.4" },
+      { "id": "meta/muse-spark-open", "name": "meta/muse-spark-open" },
+      { "id": "mistralai/mistral-large-4-0", "name": "mistralai/mistral-large-4-0" },
+      { "id": "meta/muse-wonder", "name": "meta/muse-wonder" },
+      { "id": "meta/muse-ember", "name": "meta/muse-ember" },
+      { "id": "openai/gpt-6.1-terra", "name": "openai/gpt-6.1-terra" },
+      { "id": "google/gemini-4-hydrogen", "name": "google/gemini-4-hydrogen" },
+      { "id": "google/gemini-4-carbon", "name": "google/gemini-4-carbon" },
+      { "id": "amazon/ergo-1.0", "name": "amazon/ergo-1.0" },
+      { "id": "deepseek/deepseek-v4.1-flash", "name": "deepseek/deepseek-v4.1-flash" },
+      { "id": "deepseek/deepseek-v4-flash-0731", "name": "deepseek/deepseek-v4-flash-0731" },
+      { "id": "deepseek/deepseek-v4.1-flash-1017", "name": "deepseek/deepseek-v4.1-flash-1017" },
+      { "id": "tencent/hy4-flash", "name": "tencent/hy4-flash" },
+      { "id": "tencent/hy4", "name": "tencent/hy4" },
+      { "id": "qwen/qwen-4-max", "name": "qwen/qwen-4-max" },
+      { "id": "minimax/minimax-m3.1-flash", "name": "minimax/minimax-m3.1-flash" },
+      { "id": "openai/gpt-6.1-sol", "name": "openai/gpt-6.1-sol" },
+      { "id": "openai/gpt-6-luna", "name": "openai/gpt-6-luna" },
+      { "id": "openai/gpt-6-sol", "name": "openai/gpt-6-sol" },
+      { "id": "x-ai/grok-4.7", "name": "x-ai/grok-4.7" },
+      { "id": "xiaomi/mimo-v2.6-pro-ultraspeed", "name": "xiaomi/mimo-v2.6-pro-ultraspeed" },
+      { "id": "xiaomi/mimo-v2.6-pro", "name": "xiaomi/mimo-v2.6-pro" },
+      { "id": "xiaomi/mimo-v2.6-flash", "name": "xiaomi/mimo-v2.6-flash" },
+      { "id": "z-ai/glm-5.3-flashx", "name": "z-ai/glm-5.3-flashx" },
+      { "id": "qwen/qwen3.8-flash", "name": "qwen/qwen3.8-flash" },
+      { "id": "deepseek/deepseek-v4-flash-vision-exp", "name": "deepseek/deepseek-v4-flash-vision-exp" },
+      { "id": "deepseek/deepseek-v4-pro-0813", "name": "deepseek/deepseek-v4-pro-0813" },
+      { "id": "nvidia/nemotron-3.5-lightning", "name": "nvidia/nemotron-3.5-lightning" },
+      { "id": "x-ai/grok-4.6", "name": "x-ai/grok-4.6" },
+      { "id": "z-ai/glm-5.2", "name": "z-ai/glm-5.2" },
+      { "id": "x-ai/grok-4.5", "name": "x-ai/grok-4.5" },
+      { "id": "google/gemini-3.1-flash-lite-image", "name": "google/gemini-3.1-flash-lite-image" },
+      { "id": "sakana/fugu-ultra", "name": "sakana/fugu-ultra" },
+      { "id": "moonshotai/kimi-k2.7-code", "name": "moonshotai/kimi-k2.7-code" },
+      { "id": "x-ai/grok-build-0.1", "name": "x-ai/grok-build-0.1" },
+      { "id": "mistralai/mistral-small-2603", "name": "mistralai/mistral-small-2603" },
+      { "id": "mistralai/mistral-medium-3-5", "name": "mistralai/mistral-medium-3-5" },
+      { "id": "stepfun/step-3.7-flash", "name": "stepfun/step-3.7-flash" },
+      { "id": "mistralai/voxtral-small-24b-2507", "name": "mistralai/voxtral-small-24b-2507" },
+      { "id": "qwen/qwen3.7-plus", "name": "qwen/qwen3.7-plus" },
+      { "id": "MiniMax-M3", "name": "MiniMax-M3" },
+      { "id": "seed-2-0-pro-260328", "name": "seed-2-0-pro-260328" },
+      { "id": "seed-2-0-mini-260428", "name": "seed-2-0-mini-260428" },
+      { "id": "seed-2-0-code-preview-260328", "name": "seed-2-0-code-preview-260328" },
+      { "id": "seed-2-0-lite-260428", "name": "seed-2-0-lite-260428" },
+      { "id": "openai/gpt-5.4-mini", "name": "openai/gpt-5.4-mini" },
+      { "id": "qwen3.5-omni-plus", "name": "qwen3.5-omni-plus" },
+      { "id": "openai/gpt-5.4-nano", "name": "openai/gpt-5.4-nano" },
+      { "id": "qwen/qwen3.7-max", "name": "qwen/qwen3.7-max" },
+      { "id": "openai/gpt-oss-120b", "name": "openai/gpt-oss-120b" },
+      { "id": "qwen3.6-flash", "name": "qwen3.6-flash" },
+      { "id": "tencent/hy3-preview", "name": "tencent/hy3-preview" },
+      { "id": "x-ai/grok-4.3", "name": "x-ai/grok-4.3" },
+      { "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free" },
+      { "id": "xiaomi/mimo-v2.5-pro", "name": "xiaomi/mimo-v2.5-pro" },
+      { "id": "z-ai/glm-5.1", "name": "z-ai/glm-5.1" },
+      { "id": "xiaomi/mimo-v2.5", "name": "xiaomi/mimo-v2.5" },
+      { "id": "deepseek/deepseek-v4-pro", "name": "deepseek/deepseek-v4-pro" },
+      { "id": "moonshotai/kimi-k2.6", "name": "moonshotai/kimi-k2.6" },
+      { "id": "openai/gpt-5.2", "name": "openai/gpt-5.2" },
+      { "id": "qwen/qwen3.5-flash", "name": "qwen/qwen3.5-flash" },
+      { "id": "qwen/qwen3.6-plus", "name": "qwen/qwen3.6-plus" },
+      { "id": "z-ai/glm-4.6", "name": "z-ai/glm-4.6" },
+      { "id": "z-ai/glm-4.7", "name": "z-ai/glm-4.7" },
+      { "id": "minimax/minimax-m2-her", "name": "minimax/minimax-m2-her" },
+      { "id": "minimax/minimax-m2.7", "name": "minimax/minimax-m2.7" },
+      { "id": "stepfun/step-3.5-flash", "name": "stepfun/step-3.5-flash" },
+      { "id": "xiaomi/mimo-v2-pro", "name": "xiaomi/mimo-v2-pro" },
+      { "id": "xiaomi/mimo-v2-omni", "name": "xiaomi/mimo-v2-omni" },
+      { "id": "xiaomi/mimo-v2-flash", "name": "xiaomi/mimo-v2-flash" },
+      { "id": "qwen/qwen3.5-9b", "name": "qwen/qwen3.5-9b" },
+      { "id": "x-ai/grok-4.20-beta", "name": "x-ai/grok-4.20-beta" },
+      { "id": "z-ai/glm-5", "name": "z-ai/glm-5" },
+      { "id": "z-ai/glm-4.5-air", "name": "z-ai/glm-4.5-air" },
+      { "id": "x-ai/grok-4.1-fast", "name": "x-ai/grok-4.1-fast" },
+      { "id": "qwen/qwen3.5-plus-02-15", "name": "qwen/qwen3.5-plus-02-15" },
+      { "id": "qwen/qwen3.5-397b-a17b", "name": "qwen/qwen3.5-397b-a17b" },
+      { "id": "qwen/qwen3.5-35b-a3b", "name": "qwen/qwen3.5-35b-a3b" },
+      { "id": "qwen/qwen3.5-122b-a10b", "name": "qwen/qwen3.5-122b-a10b" },
+      { "id": "qwen/qwen3-coder-next", "name": "qwen/qwen3-coder-next" },
+      { "id": "z-ai/glm-4.6v", "name": "z-ai/glm-4.6v" },
+      { "id": "openai/gpt-4o-mini", "name": "openai/gpt-4o-mini" },
+      { "id": "moonshotai/kimi-k2.5", "name": "moonshotai/kimi-k2.5" },
+      { "id": "minimax/minimax-m2.7-highspeed", "name": "minimax/minimax-m2.7-highspeed" },
+      { "id": "mistralai/devstral-2512", "name": "mistralai/devstral-2512" },
+      { "id": "minimax/minimax-m2.1-highspeed", "name": "minimax/minimax-m2.1-highspeed" },
+      { "id": "minimax/minimax-m2.5", "name": "minimax/minimax-m2.5" },
+      { "id": "minimax/minimax-m2.1", "name": "minimax/minimax-m2.1" },
+      { "id": "deepseek/deepseek-v3.2", "name": "deepseek/deepseek-v3.2" },
+      { "id": "nvidia/nemotron-3-super-120b-a12b", "name": "nvidia/nemotron-3-super-120b-a12b" },
+      { "id": "anthropic/claude-opus-5-6-os", "name": "anthropic/claude-opus-5-6-os" },
+      { "id": "anthropic/claude-sonnet-5-5-max", "name": "anthropic/claude-sonnet-5-5-max" },
+      { "id": "anthropic/claude-sonnet-5-6-os", "name": "anthropic/claude-sonnet-5-6-os" }
     ],
     "authUrl": "https://www.tokenrouter.com/",
     "envVar": "TOKENROUTER_API_KEY",
-    "modelsUrl": "https://api.tokenrouter.com/v1/models",
-    "notes": "Multi-vendor gateway with free slugs.",
+    "modelsUrl": "https://api.tokenrouter.com/api/pricing",
+    "modelsReader": "tokenrouter-pricing",
+    "keyProbeUrl": "https://api.tokenrouter.com/v1/models",
+    "notes": "Multi-vendor gateway. Model sync reads the public /api/pricing catalogue (openai-compatible Text rows); key validation still uses the authenticated /v1/models endpoint.",
     "website": "https://www.tokenrouter.com/",
     "freeModelsHint": [
-      "moonshotai/kimi-k3-free",
-      "z-ai/glm-5.3-free"
+      "deepseek/deepseek-v4.1-flash-1214-free",
+      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
     ]
   },
   {
@@ -3946,44 +3965,6 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "notes": "AMD Radeon Cloud 的 Token Factory 免费额度网关（developer.amd.com.cn）。官方 quickstart 逐字给出 OpenAI 兼容 baseUrl https://developer.amd.com.cn/radeon/api/v1、POST /chat/completions、Authorization: Bearer <API_KEY>；同一 host 另有 Anthropic 兼容端点 /radeon/api/v1/messages（x-api-key + anthropic-version: 2023-06-01），本条目走 OpenAI 兼容线。每把 API Key 自带每日免费基础额度（「Every API key gets a free daily base allowance」，模型 API 调用在免费额度内），目录页 12 个 chat 模型的徽章 tone 均为 free，故全部进 freeModelsHint；页面标注的 pts 单价（如 0.14/0.28 pts / 1M tokens）是可选的点数抵扣档——开启后当日首次调用用 1 pt、日用量翻倍，免费基础额度保留。API Key 在 https://developer.amd.com.cn/radeon/profile 登录后生成。/v1/models 匿名探测返回 401「Login required」（2026-12-21 实测），清单需 Key，保存 Key 后由 modelsUrl 同步；官方目录页 16 个模型还混有 Qwen3-Embedding-8B（embedding，/v1/embeddings）与 d3、d3-flash、Clef（/systemone 决策模型），均不收录，且清单混有辅助类型，modelsReader 声明 openai-chat-list 只留 chat 条目。Qwen3.8-Flash-Next 文档标注 262K 上下文、thinking 默认开启。",
     "website": "https://developer.amd.com.cn/radeon/tokenfactory"
   },
-  {
-    "id": "phanthy",
-    "name": "PhanthyCode Token Plan",
-    "category": "apikey",
-    "authKind": "apiKey",
-    "baseUrl": "https://code.phanthy.com/v1",
-    "wire": "anthropic-messages",
-    "models": [
-      { "id": "Phai-A1", "name": "Phai-A1" },
-      { "id": "glm-5.4", "name": "GLM-5.4" },
-      { "id": "glm-5.3-flash", "name": "GLM-5.3 Flash" },
-      { "id": "glm-5.3", "name": "GLM-5.3" },
-      { "id": "deepseek-v4.1-flash-1017", "name": "DeepSeek V4.1 Flash (1017)" },
-      { "id": "kimi-k3.1-pro", "name": "Kimi K3.1 Pro" },
-      { "id": "kimi-k3", "name": "Kimi K3" },
-      { "id": "kimi-k2.7-code", "name": "Kimi K2.7 Code" },
-      { "id": "Phana-5.2f", "name": "Phana 5.2f" },
-      { "id": "Phana-5.5o", "name": "Phana 5.5o" },
-      { "id": "Phana-5.5s", "name": "Phana 5.5s" },
-      { "id": "Phano-6a", "name": "Phano 6a" },
-      { "id": "Phano-6.1s", "name": "Phano 6.1s" },
-      { "id": "Phano-6.2s", "name": "Phano 6.2s" },
-      { "id": "Phano-6.2a", "name": "Phano 6.2a" },
-      { "id": "Phano-6.3a", "name": "Phano 6.3a" },
-    ],
-    "authUrl": "https://code.phanthy.com/cli",
-    "envVar": "PHANTHY_ACCESS_TOKEN",
-    "modelsUrl": "https://code.phanthy.com/api/phanthy_code/models",
-    "modelsReader": "phanthy-models",
-    "headers": {
-      "X-Phanthy-Product": "phanthy_code",
-      "X-Phanthy-Client-Source": "cli"
-    },
-    "authHeader": { "header": "Authorization", "prefix": "Bearer " },
-    "freeModelsHint": ["Phai-A1"],
-    "notes": "PhanthyCode Token Plan（https://code.phanthy.com/token-plan）。凭据不是传统可复制的 API Key，而是官方 CLI 的浏览器 OAuth 登录令牌：运行 `phanthy-codeo auth login` 登录后从 ~/.phanthy-code/.credentials.json 取 accessToken（CLI 源码 ~/.credentials.json、OAuth authorize/token 端点），填入本条目的 Key 框即为 Bearer 令牌。鉴权形状按 CLI 源码 nM4 逐字复刻：删掉 x-api-key、注入 `Authorization: Bearer <token>`、带 `X-Phanthy-Product: phanthy_code` 与 `X-Phanthy-Client-Source: cli`，故条目声明 authHeader: Authorization/Bearer（覆盖 anthropic-messages 默认的 x-api-key）。推理端点 https://code.phanthy.com/v1/messages 走 Anthropic Messages 线（实测 401 expired_access_token 证明端点存在、需 Bearer）；CLI 的静态模型目录同样把 baseURL 定为 https://code.phanthy.com/v1，并依模型名把 Phana-*/Phano-* 映射到 anthropic/openai SDK，本条目统一走 messages 线。模型清单 GET https://code.phanthy.com/api/phanthy_code/models 需 Bearer 登录令牌，载荷形状 { schema_version: 1, models: [{ id, name?, label?, ... }], default_model }（CLI 解码器逐字），基线 16 个模型转录自官方 token-plan 页「支持模型阵容」；页面标注 Phai-A1 限时免费，其余为积分倍率计费（体验版每月 3,000 积分、每日登录 300 积分），因此仅 Phai-A1 进 freeModelsHint。",
-    "website": "https://code.phanthy.com/token-plan"
-  },
 ]
 
 const AGGREGATE_BY_ID = new Map(AGGREGATE_REGISTRY.map(entry => [entry.id, entry]))
@@ -3999,7 +3980,6 @@ export function aggregateModelName(entryId: string, modelId: string): string {
 
 /** The header/prefix that carries this endpoint's key. */
 export function aggregateAuthHeader(entry: AggregateEntry): { header: string; prefix: string } {
-  if (entry.authHeader) return entry.authHeader
   if (entry.id === 'azure_openai') return { header: 'api-key', prefix: '' }
   if (entry.wire === 'anthropic-messages') return { header: 'x-api-key', prefix: '' }
   return { header: 'Authorization', prefix: 'Bearer ' }

@@ -10,8 +10,8 @@
  * 不写 —— 社区目录里的 false 更可能是「没填」，把它当「不支持」会误筛。
  *
  * 快照：models.dev https://models.dev/api.json，复核日期 2026-11-19；
- * 31 家 / 132 条模型：tools 129、reasoning 121、
- * 输入模态 132、上下文窗口 132。
+ * 30 家 / 131 条模型：tools 128、reasoning 120、
+ * 输入模态 131、上下文窗口 131。
  */
 
 import type { ModelCapabilityHint } from './types.ts'
@@ -258,12 +258,6 @@ export const AGGREGATE_CAPABILITIES: Record<string, AggregateCapabilityRow> = {
     modelsDevProviderId: 'tencent-coding-plan',
     models: {
       'tc-code-latest': { tools: 'yes', modalities: ['text'], contextTokens: 131072 },
-    },
-  },
-  'tokenrouter': {
-    modelsDevProviderId: 'tokenrouter',
-    models: {
-      'z-ai/glm-5.3-free': { tools: 'yes', reasoning: 'yes', modalities: ['text'], contextTokens: 1000000 },
     },
   },
   'wafer': {

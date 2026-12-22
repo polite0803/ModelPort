@@ -56,14 +56,13 @@ test('the catalogue carries the entries that can actually be wired', () => {
   // 2026-12-20 新增超算互联网（scnet），基线留空、modelsUrl 同步，条目数 105、模型总数不变。
   // 2026-12-21 新增 AMD Radeon Token Factory（amd_tokenfactory）：官方目录页 16 个模型
   // 里混有 1 个 embedding 与 3 个 /systemone 决策模型，基线只转录 12 个 chat 模型并
-  // 全部进 freeModelsHint（每日免费基础额度），条目数 106、模型总数 662。
-  // 2026-12-22 新增 PhanthyCode Token Plan（phanthy）：官方 token-plan 页 16 个模型，
-  // 仅 Phai-A1 标限时免费；条目数 107、模型总数 678。
-  assert.equal(AGGREGATE_REGISTRY.length, 107)
-  assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 678)
+  // 全部进 freeModelsHint（每日免费基础额度），条目数 106。
+  // 2026-12-22 tokenrouter 基线按公开 /api/pricing 刷新（22 -> 111 个 openai-chat 文本模型），模型总数 751。
+  assert.equal(AGGREGATE_REGISTRY.length, 106)
+  assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 751)
 
   // Browser-login account channels are retired; the responses-only relay is not wired.
-  for (const excluded of ['openai', 'github_copilot', 'fleetrelay_t1']) {
+  for (const excluded of ['openai', 'github_copilot', 'phanthy', 'fleetrelay_t1']) {
     assert.equal(getAggregateEntry(excluded), undefined, `${excluded} must not be listed`)
   }
   // ... but OpenAI's key endpoint stays, over the chat wire.
@@ -100,7 +99,7 @@ test('only the anthropic endpoints use the messages wire', () => {
     .filter(entry => entry.wire === 'anthropic-messages')
     .map(entry => entry.id)
     .sort()
-  assert.deepEqual(anthropic, ['anthropic', 'glm', 'minimax-cn', 'phanthy'])
+  assert.deepEqual(anthropic, ['anthropic', 'glm', 'minimax-cn'])
 
   for (const entry of AGGREGATE_REGISTRY) {
     assert.ok(entry.wire === 'openai-chat' || entry.wire === 'anthropic-messages')
@@ -299,21 +298,16 @@ test('Nous Portal stays key-only with an empty baseline', () => {
   assert.notEqual(nous.autoProvision, true, 'key-only entries are never auto-provisioned')
 })
 
-/**
- * 2026-12-22 新增的 PhanthyCode Token Plan：官方 CLI 在 Anthropic Messages 线上
- * 删掉 x-api-key、改发 Authorization: Bearer，条目必须声明 authHeader 覆盖并
- * 用自己的 models reader 读顶层 models[] 清单；Phai-A1 是官方页面唯一标限时免费的。
- */
-test('phanthy sends its OAuth bearer on the messages wire and reads its own catalogue', () => {
-  const phanthy = getAggregateEntry('phanthy')!
-  assert.equal(phanthy.wire, 'anthropic-messages')
-  assert.equal(phanthy.baseUrl, 'https://code.phanthy.com/v1')
-  assert.equal(phanthy.modelsUrl, 'https://code.phanthy.com/api/phanthy_code/models')
-  assert.equal(phanthy.modelsReader, 'phanthy-models')
-  assert.deepEqual(aggregateAuthHeader(phanthy), { header: 'Authorization', prefix: 'Bearer ' })
-  assert.deepEqual(phanthy.freeModelsHint, ['Phai-A1'])
-  assert.equal(phanthy.models.length, 16)
-  assert.ok(phanthy.models.some(model => model.id === 'Phai-A1'))
-  assert.ok(phanthy.models.some(model => model.id === 'Phano-6.3a'))
-  assert.equal(phanthy.headers?.['X-Phanthy-Product'], 'phanthy_code')
+test('tokenrouter syncs its public pricing catalogue but validates keys against /v1/models', () => {
+  const entry = getAggregateEntry('tokenrouter')!
+  assert.equal(entry.modelsUrl, 'https://api.tokenrouter.com/api/pricing')
+  assert.equal(entry.modelsReader, 'tokenrouter-pricing')
+  assert.equal(entry.keyProbeUrl, 'https://api.tokenrouter.com/v1/models')
+  assert.ok(entry.models.some(model => model.id === 'deepseek/deepseek-v4.1-flash-1214-free'))
+  assert.ok(entry.models.some(model => model.id === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'))
+  assert.deepEqual(entry.freeModelsHint, [
+    'deepseek/deepseek-v4.1-flash-1214-free',
+    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  ])
 })
+

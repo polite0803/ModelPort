@@ -75,12 +75,28 @@ function readOpenAiChatList(payload: Payload): FetchedModel[] | null {
 }
 
 /**
- * PhanthyCode 官方 `GET /api/phanthy_code/models` 的形状：
- * `{ schema_version: 1, models: [{ id, name?, label?, ... }], default_model }`。
- * 顶层没有 `data`，与 OpenAI 清单不同，所以单列一个 reader。
+ * TokenRouter publishes its per-model catalogue at `/api/pricing` as
+ * `{ success: true, data: [{ model_name, tags, supported_endpoint_types, … }] }`.
+ * Only entries that can serve the OpenAI chat wire belong in this gateway's model
+ * list: `supported_endpoint_types` must include `openai`, and when `tags` is present
+ * it must name `Text` (comma-separated tags are trimmed and matched case-insensitively).
+ * Missing `tags` is treated as text-capable rather than silently dropping the row.
  */
-function readPhanthyModels(payload: Payload): FetchedModel[] | null {
-  const models = toModels(asEntries(payload.models), ['name', 'label'])
+function readTokenRouterPricing(payload: Payload): FetchedModel[] | null {
+  // Pricing envelopes are not OpenAI lists: require the success flag and keep `auto`
+  // from mistaking a malformed payload in this shape for a valid list.
+  if (payload.success !== true) return null
+  const entries = asEntries(payload.data).filter(entry => {
+    const endpoints = entry.supported_endpoint_types
+    if (Array.isArray(endpoints) && !endpoints.includes('openai')) return false
+    const tags = entry.tags
+    if (typeof tags === 'string') {
+      const parts = tags.split(',').map(part => part.trim().toLowerCase())
+      if (!parts.includes('text')) return false
+    }
+    return true
+  })
+  const models = toModels(entries, ['display_name', 'name'], ['model_name'])
   return models.length > 0 ? models : null
 }
 
@@ -88,7 +104,7 @@ const READERS: Record<Exclude<ModelsFetchReader, 'auto'>, (payload: Payload) => 
   'openai-list': readOpenAiList,
   'openai-free-list': readOpenAiFreeList,
   'openai-chat-list': readOpenAiChatList,
-  'phanthy-models': readPhanthyModels,
+  'tokenrouter-pricing': readTokenRouterPricing,
 }
 
 /**

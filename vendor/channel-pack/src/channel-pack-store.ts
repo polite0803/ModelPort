@@ -377,6 +377,7 @@ const REF_PREFIX_TO_PROVIDER: ReadonlyArray<readonly [string, string]> = [
   ['QWENWORK', 'qwenwork'],
   // ⚠️ 豆包工作（doubao）—— 漏加会让 `DOUBAO_ACCOUNT_*` 的账号在恢复备份时消失。
   ['DOUBAO', 'doubao'],
+  ['PHANTHY', 'phanthy'],
 ]
 
 /** 已实现渠道的统一判定，拒绝未知渠道且不依赖旧产品黑名单。 */

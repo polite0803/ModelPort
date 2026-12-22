@@ -232,11 +232,17 @@ export interface ShellBridge {
    */
   browserLogin?: {
     start(channel: 'doubao' | 'mimo', origin: string): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
+    /** PhanthyCode PKCE：loginUrl 必须是渠道包刚生成的随机 challenge 地址，绝不复用旧地址。 */
+    startPhanthy(loginUrl: string, accountId: string, origin: string): Promise<{ ok: boolean; jobId?: string; error?: { code: string; message: string } }>
     reveal(jobId: string, origin: string): Promise<ChannelRpcResult>
     cancel(jobId: string, origin: string): Promise<ChannelRpcResult>
     finish(jobId: string, origin: string, nickname?: string): Promise<ChannelRpcResult>
     /** 在原账号上补 MiMo studio 会话；老壳没有这项能力，页面会如实提示。 */
     reauthorize?(jobId: string, accountId: string, origin: string): Promise<ChannelRpcResult>
+    /** PhanthyCode 完成登录：只回传 jobId，授权码不经过页面。 */
+    finishPhanthy(jobId: string, origin: string, reauthorizeAccountId?: string): Promise<ChannelRpcResult>
+    /** PhanthyCode 原账号重新授权：用新账号授权码覆盖本行凭据，不新建、不删除。 */
+    reauthorizePhanthy?(jobId: string, accountId: string, origin: string): Promise<ChannelRpcResult>
     onProgress(callback: (payload: { jobId: string; phase: 'starting' | 'qr' | 'browser' | 'success' | 'cancelled' | 'timeout' | 'failed'; qrDataUrl?: string; message?: string }) => void): () => void
   }
 

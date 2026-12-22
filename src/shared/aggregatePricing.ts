@@ -14,8 +14,8 @@
  * 这个区分必须由 `aggregateCostOf()` 做，不要在界面里自己判价格。
  *
  * 快照：models.dev https://models.dev/api.json
- * 复核日期 2026-11-19；30 家有标价 / 128 条模型，
- * 其中 58 条零价。官方免费清单：16 家 / 54 条
+ * 复核日期 2026-11-19；30 家有标价 / 129 条模型，
+ * 其中 59 条零价。官方免费清单：16 家 / 54 条
  * （回执里另有 0 条不在本目录模型清单内，已丢弃，不给发不出去的模型打标）。
  */
 
@@ -281,7 +281,8 @@ export const AGGREGATE_PRICE: Record<string, AggregateEntryPrice> = {
   'tokenrouter': {
     modelsDevProviderId: 'tokenrouter',
     models: {
-      'z-ai/glm-5.3-free': { input: 0, output: 0 },
+      'deepseek/deepseek-v4.1-flash-1214-free': { input: 0, output: 0 },
+      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free': { input: 0, output: 0 },
     },
   },
   'wafer': {
@@ -392,9 +393,9 @@ export const AGGREGATE_OFFICIAL_FREE: Record<string, AggregateOfficialFree> = {
     asOf: '2026-10-29',
   },
   'tokenrouter': {
-    models: ['moonshotai/kimi-k3-free', 'z-ai/glm-5.3-free'],
+    models: ['deepseek/deepseek-v4.1-flash-1214-free', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'],
     docUrl: '',
-    asOf: '2026-10-29',
+    asOf: '2026-12-22',
   },
   'xkiro': {
     models: ['qwen/qwen3.7-flash:free'],

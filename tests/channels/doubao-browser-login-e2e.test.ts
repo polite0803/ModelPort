@@ -172,6 +172,7 @@ function createHarness() {
     stubService(), // nuwax
     stubService(), // mimo
     stubService(), // doubao
+    stubService(), // phanthy
   )
 
   const route = routes.get(bundle.CHANNEL_PACK_API_PATH)

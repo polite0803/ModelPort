@@ -39,15 +39,30 @@ export interface BrowserLoginOptions {
   hidden?: boolean
   cookieDomains: readonly string[]
   sessionCookieNames: readonly string[]
+  /**
+   * 等登录完成的目标。
+   *
+   * - `cookies`（默认）：等官方站点种下的登录 Cookie（豆包 / 小米）；
+   * - `oauth-code`：等 PhanthyCode 官方成功页展示的授权码（`code#state`）。
+   *   该模式不读 Cookie，授权码只在主进程内交给渠道包，绝不进进度事件。
+   */
+  mode?: 'cookies' | 'oauth-code'
   onProgress?(event: BrowserLoginProgress): void
+}
+
+/** 浏览器登录会话完成后交回调用方的数据。Cookie 与授权码都只留在主进程。 */
+export interface BrowserLoginResult {
+  cookies: BrowserCookie[]
+  /** 仅 `mode: 'oauth-code'`：从官方成功页捕获的 `code#state` 原文。绝不进进度事件。 */
+  oauthCode?: string
 }
 
 /**
  * 一次性的浏览器登录会话：桌面端用隔离的 BrowserWindow 实现。
  */
 export interface BrowserLoginSession {
-  /** 等用户在官方页面完成扫码/手机登录，返回该站的 Cookie；关窗、取消、超时以 Error 拒绝。 */
-  waitForSession(): Promise<{ cookies: BrowserCookie[] }>
+  /** 等用户在官方页面完成登录，返回结果；关窗、取消、超时以 Error 拒绝。 */
+  waitForSession(): Promise<BrowserLoginResult>
   /** 把隐藏窗口显示出来，用于短信/滑块等必须交互的官方登录分支。 */
   reveal(): void
   /** 主动取消：结束等待、关闭窗口并清空内存 partition。 */
@@ -71,6 +86,6 @@ export interface BrowserLoginHost {
   push(channel: string, payload?: unknown): void
   desktop?: {
     openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession
-    saveBrowserLoginCredential(channel: 'doubao' | 'mimo', payload: unknown): Promise<unknown>
+    saveBrowserLoginCredential(channel: 'doubao' | 'mimo' | 'phanthy', payload: unknown): Promise<unknown>
   }
 }

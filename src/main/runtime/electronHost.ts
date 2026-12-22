@@ -19,8 +19,10 @@ import type {
   BrowserCookie,
   BrowserLoginOptions,
   BrowserLoginProgress,
+  BrowserLoginResult,
   BrowserLoginSession,
 } from '../../shared/browserLogin'
+import { PHANTHY_SUCCESS_CODE_SCRIPT } from '../../shared/phanthyLoginScript'
 import { setIpcTransport } from '../ipc/registry'
 import { installTrustedSenderGuard } from '../ipc/trustedSender'
 import { syncAutoStart } from '../autostartHost'
@@ -60,22 +62,20 @@ function openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
     options.onProgress?.(event)
   }
 
-  const settle = (result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error }): void => {
+  const settle = (result: { ok: true; value: BrowserLoginResult } | { ok: false; error: Error }): void => {
     if (result.ok) pendingResolve?.(result.value)
     else pendingReject?.(result.error)
   }
 
   const finish = (
-    result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+    result: { ok: true; value: BrowserLoginResult } | { ok: false; error: Error },
     phase: 'success' | 'cancelled' | 'timeout' | 'failed',
   ): void => {
     emit({ phase, ...(!result.ok ? { message: result.error.message } : {}) })
     settle(result)
   }
 
-  let pendingResolve:
-    | ((cookies: BrowserCookie[]) => void)
-    | undefined
+  let pendingResolve: ((result: BrowserLoginResult) => void) | undefined
   let pendingReject: ((error: Error) => void) | undefined
   let timer: NodeJS.Timeout | undefined
   let poller: NodeJS.Timeout | undefined
@@ -134,17 +134,19 @@ function openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
         return { action: 'deny' }
       })
       current.webContents.on('dom-ready', () => {
-        // 官方页面自己生成二维码；我们只从 DOM 里读 src，不重实现它的签名与轮询。
-        void current.webContents.executeJavaScript(QR_OBSERVER_SCRIPT).catch(() => undefined)
+        // cookies 模式：官方页面自己生成二维码，我们只从 DOM 里读 src，不重实现签名与轮询。
+        // oauth-code 模式：注入取码脚本，从官方成功页 <pre>code#state</pre> 或回调 URL 里读授权码。
+        const script = options.mode === 'oauth-code' ? PHANTHY_SUCCESS_CODE_SCRIPT : QR_OBSERVER_SCRIPT
+        void current.webContents.executeJavaScript(script).catch(() => undefined)
       })
       try {
         await current.loadURL(options.url)
-        const cookies = await new Promise<BrowserCookie[]>((resolve, reject) => {
+        const result = await new Promise<BrowserLoginResult>((resolve, reject) => {
           let settled = false
           pendingResolve = resolve
           pendingReject = reject
           const done = (
-            result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+            result: { ok: true; value: BrowserLoginResult } | { ok: false; error: Error },
             phase: 'success' | 'cancelled' | 'timeout' | 'failed',
           ): void => {
             if (settled) return
@@ -221,18 +223,28 @@ function openBrowserLogin(options: BrowserLoginOptions): BrowserLoginSession {
           poller = setInterval(() => {
             void (async () => {
               if (current.isDestroyed()) return
+              if (options.mode === 'oauth-code') {
+                // 授权码模式：从官方成功页取码脚本里读 code#state，只交授权码，
+                // 不取 Cookie、不进进度事件；空串表示还没拿到，等下一轮。
+                const src = await current.webContents.executeJavaScript(
+                  'window.__MODEL_PORT_PHANTHY_CODE__ || ""',
+                ).catch(() => '')
+                if (typeof src !== 'string' || src === '') return
+                done({ ok: true, value: { cookies: [], oauthCode: src } }, 'success')
+                return
+              }
               const found = await sessionCookies(options.partition, options.cookieDomains)
               if (!hasLoginCookie(found, options.sessionCookieNames)) return
               // 等辅助 Cookie 落定，避免刚抓到主 Cookie 时其它字段还没写进来。
               await new Promise(resolveDone => setTimeout(resolveDone, 600))
-              done({ ok: true, value: await sessionCookies(options.partition, options.cookieDomains) }, 'success')
+              done({ ok: true, value: { cookies: await sessionCookies(options.partition, options.cookieDomains) } }, 'success')
             })().catch(() => {
               // 单次读取失败（进程关闭等）不算登录失败；下一轮再来。
             })
           }, 1_000)
           poller.unref?.()
         })
-        return { cookies }
+        return result
       } finally {
         clearWaiters()
         await dispose()
@@ -597,6 +609,8 @@ export function bindElectronHost(): void {
       saveBrowserLoginCredential: async (channel, payload) => {
         const { accountChannelManager } = await import('../providers/accountChannels/manager')
         const target = payload as { reauthorizeAccountId?: unknown }
+        // phanthy 走 PKCE：授权码由隔离登录窗口从官方成功页取回，直接交给渠道包换取 token。
+        if (channel === 'phanthy') return await accountChannelManager.rpc('login.submitCode', payload)
         return await accountChannelManager.rpc(
           channel === 'doubao'
             ? 'doubao.addAccount'

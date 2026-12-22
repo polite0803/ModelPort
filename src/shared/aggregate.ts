@@ -146,6 +146,12 @@ export interface AggregateEntry {
   /** Endpoint that lists models; absent means discovery is unavailable */
   modelsUrl?: string
   /**
+   * Endpoint used to validate an API key. Defaults to `modelsUrl ?? '/models'`;
+   * declare it when `modelsUrl` is a public catalogue that answers 200 anonymously,
+   * otherwise any bogus key would look valid.
+   */
+  keyProbeUrl?: string
+  /**
    * /models 载荷的读取器。'auto'（缺省）逐个尝试已知读取器；上游把 chat 与
    * embedding/decision 等辅助类型混在一张清单里时，声明 'openai-chat-list' 只留
    * chat 条目（无 type 字段的条目保留），否则非 chat id 会以「每个请求都失败」
@@ -171,13 +177,6 @@ export interface AggregateEntry {
    */
   quotaProbe?: AggregateQuotaProbe
   headers?: Record<string, string>
-  /**
-   * 覆盖这条目携带凭据的头部位置。缺省按 wire 定（anthropic-messages 用
-   * x-api-key，其余用 Authorization: Bearer）。只有上游官方客户端明确发另一组
-   * 头时才声明，例如 PhanthyCode 在 anthropic-messages 线上删掉 x-api-key、
-   * 改发 Authorization: Bearer（CLI 源码 nM4 与官方 /v1/messages 均如此）。
-   */
-  authHeader?: { header: string; prefix: string }
   notes?: string
   website?: string
   /** Ids the upstream project marks as free on a shared pool */

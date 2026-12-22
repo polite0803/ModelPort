@@ -27,8 +27,8 @@ function packProviderIds(): string[] {
   return [...table.matchAll(/^\s*\['[A-Z]+', '([a-z]+)'\],/gm)].map(match => match[1])
 }
 
-test('the catalogue ships exactly sixteen channels with unique ids', () => {
-  assert.equal(ACCOUNT_CHANNELS.length, 19)
+test('the catalogue ships exactly twenty channels with unique ids', () => {
+  assert.equal(ACCOUNT_CHANNELS.length, 20)
   const ids = new Set<string>()
   for (const channel of ACCOUNT_CHANNELS) {
     assert.equal(ids.has(channel.id), false, `duplicate channel id: ${channel.id}`)

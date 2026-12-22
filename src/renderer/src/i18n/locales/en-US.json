@@ -2236,7 +2236,16 @@
         "sms": "Complete the SMS verification in the page that opened. This page updates automatically.",
         "oauth": "The authorisation page was opened in your system browser. Approve it and this page updates. If nothing appeared, use the link below.",
         "api-key": "This channel opens no browser: add an anonymous slot to use the free lane without a credential, or paste your own API key to unlock paid models."
-      }
+      },
+      "pasteCallback": "After approving in the browser, paste the login code shown on the success page (like abc123#deadbeef), or the redirect URL, here:",
+      "submitCode": "Submit login code",
+      "reloginHint": "If the browser is still signed in to the old account, open https://code.phanthy.com/logout first, then use the authorisation link above to sign in with the new account. Only this account row will be updated.",
+      "isolatedHint": "An isolated sign-in window is open, separate from your system browser. Sign in with the account you want to add in that window; the login code is submitted automatically.",
+      "isolatedWaiting": "Waiting for you to finish signing in in the isolated window…",
+      "fallbackHint": "No isolated sign-in window is available here. Open https://code.phanthy.com/logout to sign out of the old account first, or use an incognito window / another browser for the link below, so you do not get the first account’s login code.",
+      "logoutBefore": "Sign out of the old account first (https://code.phanthy.com/logout)",
+      "incognitoHint": "Alternatively, open the authorisation link in an incognito window or another browser, then paste the login code from the success page.",
+      "cancelled": "Sign-in cancelled; the existing account was not changed"
     },
     "credential": {
       "title": "Add an account to {{name}}",
@@ -2293,7 +2302,8 @@
       "mimoReauthorize": "Reauthorize studio session",
       "mimoReauthorizeTitle": "Reauthorize MiMo studio session",
       "mimoReauthorizeHint": "Open Xiaomi’s official sign-in page and finish SMS verification. The new session replaces the credential on this account only; nothing else is deleted or changed.",
-      "mimoReauthorized": "MiMo studio session updated"
+      "mimoReauthorized": "MiMo studio session updated",
+      "phanthyRelogin": "Switch account / sign in again"
     },
     "proxy": {
       "button": "Egress proxy",

@@ -2236,7 +2236,16 @@
         "sms": "请在打开的页面里完成短信验证；完成后本页会自动更新。",
         "oauth": "已尝试在系统浏览器打开授权页；同意授权后本页会自动更新。若没有弹出，请点下方链接手动打开。",
         "api-key": "这一家不跳浏览器：加一条匿名槽即可使用免费车道（无需凭据），或粘贴你自己的 API key 解锁收费模型。"
-      }
+      },
+      "pasteCallback": "完成浏览器授权后，把成功页面显示的「登录代码」（形如 abc123#deadbeef，或回调地址）粘贴到这里：",
+      "submitCode": "提交登录代码",
+      "reloginHint": "如浏览器仍停留在旧账号会话，请先打开 https://code.phanthy.com/logout 退出登录，再点上方授权链接登录要切换的账号；成功后只更新这一行的凭据。",
+      "isolatedHint": "已打开独立的登录窗口，与系统浏览器完全隔离。请在新窗口里直接登录要添加的账号，完成后授权码会自动提交，无需手动复制。",
+      "isolatedWaiting": "等待你在隔离登录窗口里完成登录…",
+      "fallbackHint": "当前环境没有独立登录窗口。请先打开 https://code.phanthy.com/logout 退出旧账号，或使用无痕窗口 / 另一个浏览器打开下方授权链接，以免拿到第一个账号的登录代码。",
+      "logoutBefore": "先退出旧账号（https://code.phanthy.com/logout）",
+      "incognitoHint": "也可以改用无痕窗口或另一个浏览器打开授权链接，再粘贴成功页上的登录代码。",
+      "cancelled": "已取消登录，原账号未受影响"
     },
     "credential": {
       "title": "{{name}} 添加账号",
@@ -2293,7 +2302,8 @@
       "mimoReauthorize": "重新授权 studio 会话",
       "mimoReauthorizeTitle": "重新授权 MiMo studio 会话",
       "mimoReauthorizeHint": "打开小米官方登录页完成短信登录；成功后只把新会话补回当前账号，不会删除账号或改动其它设置。",
-      "mimoReauthorized": "MiMo studio 会话已更新"
+      "mimoReauthorized": "MiMo studio 会话已更新",
+      "phanthyRelogin": "切换账号 / 重新登录"
     },
     "proxy": {
       "button": "出口代理",

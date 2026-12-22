@@ -70,6 +70,8 @@ test('the shell imports no gateway module tree', () => {
     'src/shell/clientSyncPlan.ts',
     'src/shell/clientSyncRpc.ts',
     'src/shell/clientSqlite.ts',
+    // PhanthyCode PKCE 隔离登录：与 doubaoLogin/mimoLogin 同级，只读 shared 契约。
+    'src/shell/phanthyLogin.ts',
   ]
   for (const file of shellSources) {
     const source = readFileSync(file, 'utf8')

@@ -110,6 +110,11 @@ import type { BuddyAuth } from './buddy-auth.js'
 import { credentialExpiresAtMs } from './buddy.js'
 import type { BuddyCredential } from './buddy.js'
 import { decorateLoginUrl, fetchAuthState, runBuddyLoginFlow } from './buddy-oauth.js'
+import { PHANTHY } from './phanthy-product.js'
+import { parsePhanthyAuthorizationInput } from './phanthy-oauth.js'
+import type { PhanthyLoginChallenge } from './phanthy-oauth.js'
+import type { PhanthyAuth } from './phanthy-auth.js'
+import { parsePhanthyCredential } from './phanthy.js'
 import { claimDailyCheckin, fetchCheckinStatus, fetchCreditBalance } from './buddy-credits.js'
 import {
   acceptAllPendingGrowthTasks,
@@ -1116,6 +1121,7 @@ const LOGIN_IDENTITY_FIELDS: Readonly<Record<string, string>> = {
   lobsterai: 'uid',
   zcode: 'user_id',
   qwenwork: 'uid',
+  phanthy: 'account_id',
 }
 
 /**
@@ -1271,6 +1277,8 @@ export function registerChannelPackRpc(
   mimo: MimoAuth,
   /** 豆包工作：表单粘贴 cookie；无续期端点，刷新时逐账号探测。 */
   doubao: DoubaoAuth,
+  /** PhanthyCode Token Plan：浏览器 PKCE OAuth + refresh_token 轮换续期。 */
+  phanthy: PhanthyAuth,
   /**
    * provider → 适配器实例（可选）。
    *
@@ -1285,7 +1293,7 @@ export function registerChannelPackRpc(
     registerChannelPackEndpoints(
       connectionCtx as Context, pool, lobsterai,
       qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, workbuddy, buddy, codearts, comate, nuwax, mimo,
-      doubao, modelAdapters, config,
+      doubao, phanthy, modelAdapters, config,
     )
   })
 }
@@ -1419,6 +1427,8 @@ function registerChannelPackEndpoints(
   mimo: MimoAuth,
   /** 豆包工作：表单粘贴 cookie；无续期端点，刷新时逐账号探测。 */
   doubao: DoubaoAuth,
+  /** PhanthyCode Token Plan：浏览器 PKCE OAuth + refresh_token 轮换续期。 */
+  phanthy: PhanthyAuth,
   modelAdapters?: Readonly<Record<string, ModelCatalogSource>>,
   config: ChannelPackRpcConfig = {},
 ): void {
@@ -1495,6 +1505,17 @@ function registerChannelPackEndpoints(
    * 不含秘密（不能单独用于认证），不落盘。
    */
   const pendingQwenworkChallenges = new Map<string, QwenworkLoginChallenge>()
+  /**
+   * PhanthyCode 浏览器 PKCE 登录的中间态（accountId → challenge）。
+   * 与 qwenwork 同性质：PKCE verifier / state 不落凭据存储，登录完成即清理。
+   */
+  const pendingPhanthyChallenges = new Map<string, PhanthyLoginChallenge>()
+  /**
+   * 该挑战是在**既有账号**上发的 `login.relogin`（true），还是 `account.create`
+   * 新建的占位条目（false/缺省）。失败/过期时只删新建占位，绝不误删原账号与
+   * 原凭据（`AccountPool.removeAccount` 会连带 `credentials.unset`）。
+   */
+  const pendingPhanthyRelogin = new Map<string, boolean>()
 
   /**
    * 登录后台失败的终态（账号占位条目会被清掉，所以不能再靠 account.list
@@ -2554,6 +2575,22 @@ function registerChannelPackEndpoints(
             createdAt: Date.now(),
           })
           return { ok: true, value: { accountId: id, loginUrl: challenge.url } }
+        } else if (provider === PHANTHY.id) {
+          // 浏览器 PKCE OAuth：先立刻返回 loginUrl（不阻塞用户手势的 window.open），
+          // 用户完成浏览器授权后把回调 URL 粘回来，由 login.submitCode 换令牌。
+          const challenge = phanthy.createLoginChallenge()
+          pendingPhanthyChallenges.set(id, challenge)
+          pendingPhanthyRelogin.delete(id)
+          await pool.addAccount({
+            id,
+            provider: PHANTHY.id,
+            nickname: id,
+            enabled: true,
+            credentialRef: refName,
+            refreshable: true,
+            createdAt: Date.now(),
+          })
+          return { ok: true, value: { accountId: id, loginUrl: challenge.loginUrl } }
         } else {
           return { ok: false, error: { code: 'bad-request', message: `unknown provider: ${provider}` } }
         }
@@ -2578,6 +2615,12 @@ function registerChannelPackEndpoints(
 
       case 'account.delete': {
         const req = payload as RpcDeleteAccountRequest
+        // 取消/删除 Phanthy 登录占位账号时一并清掉内存挑战，避免旧 code_verifier
+        // 与新账号 id 串台、以及内存表无限增长。
+        pendingPhanthyChallenges.delete(req.accountId)
+        pendingPhanthyRelogin.delete(req.accountId)
+        pendingLoginFailures.delete(req.accountId)
+        duplicateLogins.delete(req.accountId)
         await pool.removeAccount(req.accountId)
         return { ok: true, value: undefined }
       }
@@ -2836,6 +2879,10 @@ function registerChannelPackEndpoints(
               // ⚠️ Google 会**轮换 refresh_token**，`GeminiAuth` 内部已回写新值。
               await gemini.refreshAccountCredential(entry.credentialRef, pool, entry.id)
               break
+            case PHANTHY.id:
+              // PhanthyCode OAuth refresh_token 轮换：按 ref 在途去重 + 回写 expiresAt。
+              await phanthy.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
             case CODEBUDDY.id:
               // CodeBuddy 中国版与国际版同协议，但凭据/池各自独立。
               await buddy.refreshAccountCredential(entry.credentialRef, pool, entry.id)
@@ -2995,6 +3042,28 @@ function registerChannelPackEndpoints(
           }
           return { ok: true, value: { done: true, success: true } }
         }
+        if (entry.provider === PHANTHY.id) {
+          // ⚠ 待处理 challenge 必须**先于**「凭据已存在」判断：切换账号时原账号
+          // 本来就有凭据，若先判凭据就会立刻 done:true 关掉弹窗，用户根本来不及
+          // 提交新代码；新建账号的占位条目没有凭据，走同一条等待路径。
+          const challenge = pendingPhanthyChallenges.get(entry.id)
+          if (challenge === undefined) {
+            if (await ctx.credentials.resolve(ref)) {
+              return { ok: true, value: { done: true, success: true } }
+            }
+            const message = 'PhanthyCode 登录会话已失效（应用重启过）。请重新添加账号登录。'
+            pendingLoginFailures.set(entry.id, message)
+            pendingPhanthyRelogin.delete(entry.id)
+            void pool.removeAccount(entry.id).catch(() => {})
+            return { ok: true, value: { done: true, success: false, error: message } }
+          }
+          // 授权码由 `login.submitCode`（或隔离登录窗口）直接换取令牌，那是唯一
+          // 写入口：令牌落盘后由 `absorbDuplicateLogin(` 按 `LOGIN_IDENTITY_FIELDS`
+          // （phanthy: account_id）判重。没有提交前一律 `done:false` 继续等，
+          // 绝不能删占位账号或写失败终态 —— 否则用户还没来得及授权，challenge
+          // 就已被销毁。
+          return { ok: true, value: { done: false } }
+        }
         // 检查凭据是否已实际写入（占位条目没有凭据）。
         //
         // ⚠ **不能只判「resolve 出了非空字符串」**（审查发现）：占位条目被
@@ -3013,6 +3082,171 @@ function registerChannelPackEndpoints(
           if (!isUsableZcodeCredential(parsed)) return { ok: true, value: { done: false } }
         }
         return { ok: true, value: { done: true, success: true } }
+      }
+
+      /**
+       * 在原 PhanthyCode 账号上切换/重新登录：只新建 PKCE 挑战，不新增占位账号、
+       * 不改动原凭据。用户粘回新代码后由 `login.submitCode` 原地覆盖该行的凭据。
+       */
+      case 'login.relogin': {
+        const req = payload as { accountId?: string; provider?: string }
+        if (req.accountId === undefined) {
+          return { ok: false, error: { code: 'bad-request', message: '需要 accountId' } }
+        }
+        const accounts = await pool.listAllAccounts()
+        const entry = accounts.find(a => a.id === req.accountId)
+        if (entry === undefined || entry.provider !== PHANTHY.id) {
+          return { ok: false, error: { code: 'bad-request', message: '找不到可重新登录的 PhanthyCode 账号' } }
+        }
+        const challenge = phanthy.createLoginChallenge({ forceLogin: true })
+        pendingPhanthyChallenges.set(entry.id, challenge)
+        pendingPhanthyRelogin.set(entry.id, true)
+        pendingLoginFailures.delete(entry.id)
+        return { ok: true, value: { accountId: entry.id, loginUrl: challenge.loginUrl } }
+      }
+
+      /**
+       * 提交 PhanthyCode 成功页展示的登录代码（`code#state`，也兼容回调 URL）。
+       * `account.create` 返回 loginUrl，用户完成浏览器登录后把代码粘回来，
+       * 后续 `login.poll` 用它换 access_token / refresh_token 并落盘。
+       */
+      case 'login.submitCode': {
+        const req = payload as { accountId?: string; code?: string }
+        if (req.accountId === undefined || typeof req.code !== 'string' || req.code.trim() === '') {
+          return { ok: false, error: { code: 'bad-request', message: '需要 accountId 与登录代码（code#state）' } }
+        }
+        const challenge = pendingPhanthyChallenges.get(req.accountId)
+        if (challenge === undefined) {
+          return { ok: false, error: { code: 'bad-request', message: '登录会话不存在或已过期，请重新添加账号' } }
+        }
+        const parsed = parsePhanthyAuthorizationInput(req.code)
+        if (parsed === undefined) {
+          return { ok: false, error: { code: 'bad-request', message: '登录代码格式不对，请复制成功页「PhanthyCode 登录代码」下的完整代码（形如 abc123#deadbeef）' } }
+        }
+        if (parsed.state !== challenge.state) {
+          // 粘错/粘了别的浏览器会话的代码：直接回可读错误，保留 challenge 让用户重贴。
+          return { ok: false, error: { code: 'bad-request', message: '登录代码的 state 与本次登录不匹配，请确认代码来自本次打开的授权页' } }
+        }
+        const relogin = pendingPhanthyRelogin.get(req.accountId) === true
+        const entry = (await pool.listAllAccounts()).find(a => a.id === req.accountId)
+        const originalRefValue = relogin && entry !== undefined
+          ? (await ctx.credentials.resolve(credentialRef(entry.credentialRef)))?.value
+          : undefined
+        // 立即换取令牌：成功就直接落盘并返回，避免前端每 5 秒轮询的额外往返，
+        // 也让“粘贴后立刻看到账号已添加”成为同步反馈。
+        try {
+          const result = await phanthy.completeLogin(parsed.code, challenge)
+          pendingPhanthyChallenges.delete(req.accountId)
+          pendingPhanthyRelogin.delete(req.accountId)
+          pendingLoginFailures.delete(req.accountId)
+          if (entry === undefined) {
+            return { ok: false, error: { code: 'bad-request', message: '账号条目已不存在，请重新添加账号登录' } }
+          }
+          // 身份只认官方 `/api/oauth/profile` 的 `account.uuid`；拉取失败时
+          // 绝不用随机占位 id 冒充身份（否则判重失真）。重新登录保留旧身份。
+          let previousIdentity: string | undefined
+          if (originalRefValue !== undefined) {
+            try {
+              const previous = JSON.parse(originalRefValue) as { account_id?: unknown }
+              if (typeof previous.account_id === 'string' && previous.account_id !== '') {
+                previousIdentity = previous.account_id
+              }
+            } catch {
+              // 旧凭据损坏：无身份可保留。
+            }
+          }
+          const identity = result.credential.account_id ?? previousIdentity
+          const credential = identity === undefined
+            ? result.credential
+            : { ...result.credential, account_id: identity }
+          const targetRef = credentialRef(entry.credentialRef)
+          const patch = {
+            nickname: result.nickname,
+            expiresAt: result.expiresAt,
+            refreshable: Boolean(credential.refresh_token),
+          }
+
+          if (relogin) {
+            // 重新登录命中**另一个既有账号**的身份：把新凭据合并到原账号、
+            // 恢复本行原凭据，既不重复添加也不删除/改写本行账号。
+            if (identity !== undefined) {
+              const matches = await pool.findAccountIdsByIdentityField(
+                PHANTHY.id, 'account_id', identity, { onlyEnabled: true },
+              )
+              const otherId = matches.find(id => id !== entry.id)
+              const other = otherId === undefined ? undefined : pool.findAccount(otherId)
+              if (other !== undefined) {
+                const otherRef = credentialRef(other.credentialRef)
+                const current = await ctx.credentials.resolve(otherRef)
+                let merged = JSON.stringify(credential)
+                if (current !== undefined && current !== null) {
+                  try {
+                    const parsedCurrent = JSON.parse(current.value) as unknown
+                    if (typeof parsedCurrent === 'object' && parsedCurrent !== null) {
+                      merged = JSON.stringify({ ...parsedCurrent as Record<string, unknown>, ...credential })
+                    }
+                  } catch {
+                    // 原账号凭据损坏：直接覆盖为本次新凭据。
+                  }
+                }
+                await ctx.credentials.set(otherRef, merged)
+                await pool.updateAccount(other.id, patch).catch(() => {})
+                if (originalRefValue !== undefined) {
+                  await ctx.credentials.set(targetRef, originalRefValue)
+                } else {
+                  await ctx.credentials.unset?.(targetRef)
+                }
+                return {
+                  ok: true,
+                  value: {
+                    accepted: true,
+                    done: true,
+                    success: true,
+                    duplicate: true,
+                    existingAccountId: other.id,
+                  },
+                }
+              }
+            }
+            await ctx.credentials.set(targetRef, JSON.stringify(credential))
+            await pool.updateAccount(entry.id, patch)
+            return { ok: true, value: { accepted: true, done: true, success: true } }
+          }
+
+          await ctx.credentials.set(targetRef, JSON.stringify(credential))
+          const absorbed = await absorbDuplicateLogin(ctx, pool, {
+            provider: PHANTHY.id, id: entry.id, refName: entry.credentialRef, patch,
+          })
+          if (absorbed === undefined) {
+            await pool.updateAccount(entry.id, patch)
+            return { ok: true, value: { accepted: true, done: true, success: true } }
+          }
+          return {
+            ok: true,
+            value: {
+              accepted: true,
+              done: true,
+              success: true,
+              duplicate: true,
+              existingAccountId: absorbed.existingId,
+            },
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          // 换取失败时清掉本次挑战，但**只删除新建占位账号**；relogin 的原账号与
+          // 原凭据必须原样保留（`removeAccount` 会连带删凭据，且不可恢复）。
+          pendingPhanthyChallenges.delete(req.accountId)
+          pendingPhanthyRelogin.delete(req.accountId)
+          pendingLoginFailures.delete(req.accountId)
+          if (relogin) {
+            if (entry !== undefined && originalRefValue !== undefined) {
+              await ctx.credentials.set(credentialRef(entry.credentialRef), originalRefValue).catch(() => {})
+            }
+          } else {
+            void pool.removeAccount(req.accountId).catch(() => {})
+          }
+          return { ok: false, error: { code: 'bad-request', message } }
+        }
       }
 
       /**
@@ -3984,6 +4218,18 @@ function registerChannelPackEndpoints(
             },
           }
         }
+        if (req.provider === PHANTHY.id) {
+          // 每日开工 300 积分只认已认证桌面端（官方 /work/daily 写明），
+          // PhanthyCode CLI / OAuth API 没有手动签到或领取端点；这里的「不支持」
+          // 指的是**没有可调用的签到动作**，不代表 Phanthy 不是积分制。
+          return {
+            ok: false,
+            error: {
+              code: 'bad-request',
+              message: 'PhanthyCode 不支持每日签到（每日开工 300 积分仅由已认证桌面端自动检查发放，OAuth API 没有领取端点；套餐剩余积分可在积分栏查看）',
+            },
+          }
+        }
         return { ok: false, error: { code: 'bad-request', message: `unsupported provider: ${req.provider}` } }
       }
 
@@ -4879,6 +5125,50 @@ function registerChannelPackEndpoints(
                 unit: 'credit',
               },
             })
+          }
+          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+        }
+        if (req.provider === PHANTHY.id) {
+          // Phanthy 是积分制：官方 `GET /api/oauth/usage` 的
+          // `current_plan.remaining_credits` 就是月度套餐剩余积分（实测体验版
+          // total=3000 / remaining=3000），不是百分比，也不是 token。此前直接回
+          // `ok:false` 让宿主把卡片判成「不适用」，是错误的产品判断。
+          const values: RpcCreditsBalanceAccount[] = []
+          for (const entry of accounts) {
+            const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+            const credential = parsePhanthyCredential(resolved?.value)
+            if (credential === undefined || typeof credential.access_token !== 'string' || credential.access_token.length === 0) {
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                enabled: entry.enabled,
+                balance: null,
+                error: '凭据未配置或解析失败，请重新登录 PhanthyCode',
+              })
+              continue
+            }
+            try {
+              const usage = await phanthy.fetchUsage(credential, entry, pool)
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                enabled: entry.enabled,
+                balance: {
+                  total: usage.remainingCredits,
+                  packages: [],
+                  expiredTotal: 0,
+                  unit: 'credit',
+                },
+              })
+            } catch (error) {
+              values.push({
+                accountId: entry.id,
+                nickname: entry.nickname,
+                enabled: entry.enabled,
+                balance: null,
+                error: `积分查询失败：${error instanceof Error ? error.message : String(error)}`,
+              })
+            }
           }
           return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
         }

@@ -1263,6 +1263,8 @@ class AggregateProviderManager {
   /**
    * 用一把指定 Key 探测模型清单。只有 401/403 才说明 Key 被拒；404/网络失败
    * 只能说明这家没提供可用的清单端点，不能据此判 Key 无效，所以分开报告。
+   * 公开模型目录（如 TokenRouter 的 `/api/pricing`）匿名可读，Key 校验必须走
+   * 条目单独声明的 `keyProbeUrl`，否则任何字符串都会看起来是有效 Key。
    */
   private async probeKey(
     entry: AggregateEntry,
@@ -1274,7 +1276,7 @@ class AggregateProviderManager {
     | { kind: 'http'; detail: string }
     | { kind: 'unreachable'; detail: string }
   > {
-    const modelsPath = entry.modelsUrl ?? '/models'
+    const modelsPath = entry.keyProbeUrl ?? entry.modelsUrl ?? '/models'
     const endpoint = resolveAggregateEndpoint(provider, credentials)
     if (endpoint.missing.length > 0) {
       return { kind: 'unreachable', detail: aggregateEndpointMissingMessage(endpoint.missing) }
@@ -1323,6 +1325,8 @@ class AggregateProviderManager {
    * absent, the OpenAI-compatible convention `<baseUrl>/models` is requested
    * against the endpoint the user actually configured. A vendor that does not
    * serve it answers with an HTTP status, which the UI reports verbatim.
+   * `modelsUrl` may be a public catalogue (TokenRouter `/api/pricing`); key
+   * validity is still checked through `keyProbeUrl` in `probeKey`.
    */
   private async probe(
     entry: AggregateEntry,

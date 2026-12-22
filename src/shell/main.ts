@@ -35,8 +35,10 @@ import type {
   BrowserLoginHost,
   BrowserLoginOptions,
   BrowserLoginProgress,
+  BrowserLoginResult,
   BrowserLoginSession,
 } from '../shared/browserLogin'
+import { PHANTHY_SUCCESS_CODE_SCRIPT } from '../shared/phanthyLoginScript'
 import {
   activeEntry,
   normalizeOrigin,
@@ -90,6 +92,12 @@ import {
   revealMimoBrowserLogin,
   startMimoBrowserLogin,
 } from './mimoLogin'
+import {
+  cancelPhanthyBrowserLogin,
+  finishPhanthyBrowserLogin,
+  revealPhanthyBrowserLogin,
+  startPhanthyBrowserLogin,
+} from './phanthyLogin'
 import type { ReleaseInfo } from './updatePlan'
 import { deployGuideHtml } from './deployGuide'
 import type { LocalGatewayView } from '../shared/localGateway'
@@ -354,19 +362,19 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
   const emit = (event: BrowserLoginProgress): void => {
     options.onProgress?.(event)
   }
-  const settle = (result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error }): void => {
+  const settle = (result: { ok: true; value: BrowserLoginResult } | { ok: false; error: Error }): void => {
     if (result.ok) pendingResolve?.(result.value)
     else pendingReject?.(result.error)
   }
   const finish = (
-    result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+    result: { ok: true; value: BrowserLoginResult } | { ok: false; error: Error },
     phase: 'success' | 'cancelled' | 'timeout' | 'failed',
   ): void => {
     emit({ phase, ...(!result.ok ? { message: result.error.message } : {}) })
     settle(result)
   }
 
-  let pendingResolve: ((cookies: BrowserCookie[]) => void) | undefined
+  let pendingResolve: ((result: BrowserLoginResult) => void) | undefined
   let pendingReject: ((error: Error) => void) | undefined
   let timer: NodeJS.Timeout | undefined
   let poller: NodeJS.Timeout | undefined
@@ -422,16 +430,19 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
         return { action: 'deny' }
       })
       current.webContents.on('dom-ready', () => {
-        void current.webContents.executeJavaScript(BROWSER_LOGIN_QR_SCRIPT).catch(() => undefined)
+        // cookies 模式：官方页面自己生成二维码，只从 DOM 里读 src。
+        // oauth-code 模式：注入取码脚本，从官方成功页 <pre>code#state</pre> 或回调 URL 读授权码。
+        const script = options.mode === 'oauth-code' ? PHANTHY_SUCCESS_CODE_SCRIPT : BROWSER_LOGIN_QR_SCRIPT
+        void current.webContents.executeJavaScript(script).catch(() => undefined)
       })
       try {
         await current.loadURL(options.url)
-        const cookies = await new Promise<BrowserCookie[]>((resolve, reject) => {
+        const result = await new Promise<BrowserLoginResult>((resolve, reject) => {
           let settled = false
           pendingResolve = resolve
           pendingReject = reject
           const done = (
-            result: { ok: true; value: BrowserCookie[] } | { ok: false; error: Error },
+            result: { ok: true; value: BrowserLoginResult } | { ok: false; error: Error },
             phase: 'success' | 'cancelled' | 'timeout' | 'failed',
           ): void => {
             if (settled) return
@@ -506,16 +517,26 @@ function shellOpenBrowserLogin(options: BrowserLoginOptions): BrowserLoginSessio
           poller = setInterval(() => {
             void (async () => {
               if (current.isDestroyed()) return
+              if (options.mode === 'oauth-code') {
+                // 授权码模式：从官方成功页取码脚本里读 code#state，只交授权码，
+                // 不取 Cookie、不进进度事件；空串表示还没拿到，等下一轮。
+                const src = await current.webContents.executeJavaScript(
+                  'window.__MODEL_PORT_PHANTHY_CODE__ || ""',
+                ).catch(() => '')
+                if (typeof src !== 'string' || src === '') return
+                done({ ok: true, value: { cookies: [], oauthCode: src } }, 'success')
+                return
+              }
               const found = await browserLoginCookies(options.partition, options.cookieDomains)
               const wanted = new Set(options.sessionCookieNames)
               if (!found.some(item => wanted.has(item.name) && item.value !== '' && item.value !== 'EXPIRED')) return
               await new Promise(resolveDone => setTimeout(resolveDone, 600))
-              done({ ok: true, value: await browserLoginCookies(options.partition, options.cookieDomains) }, 'success')
+              done({ ok: true, value: { cookies: await browserLoginCookies(options.partition, options.cookieDomains) } }, 'success')
             })().catch(() => undefined)
           }, 1_000)
           poller.unref?.()
         })
-        return { cookies }
+        return result
       } finally {
         clearWaiters()
         await dispose()
@@ -542,7 +563,8 @@ import type { RouteMenuEntry, RouteMenuResult } from '../shared/types'
 /**
  * shell 自己提供登录宿主能力，不导入网关的 runtime/host（那会把 shell 变成第二个网关）。
  * `openBrowserLogin` 是控制台内的隔离窗口；凭据落盘经当前网关的 `channels:rpc`
- * 走既有的 `doubao.addAccount` / `mimo.addAccount`，Cookie/token 不经过页面。
+ * 走既有的 `doubao.addAccount` / `mimo.addAccount` / `login.submitCode`，
+ * Cookie / 授权码 / token 都不经过页面。
  */
 function shellBrowserLoginDesktop(origin: string): NonNullable<BrowserLoginHost['desktop']> {
   return {
@@ -572,11 +594,14 @@ async function saveBrowserLoginCredential(
       found.secret,
       'channels:rpc',
       [
-        channel === 'doubao'
-          ? 'doubao.addAccount'
-          : typeof (payload as { reauthorizeAccountId?: unknown })?.reauthorizeAccountId === 'string'
-            ? 'mimo.reauthorize'
-            : 'mimo.addAccount',
+        // phanthy 走 PKCE：授权码由隔离登录窗口从官方成功页取回，直接交给渠道包换取 token。
+        channel === 'phanthy'
+          ? 'login.submitCode'
+          : channel === 'doubao'
+            ? 'doubao.addAccount'
+            : typeof (payload as { reauthorizeAccountId?: unknown })?.reauthorizeAccountId === 'string'
+              ? 'mimo.reauthorize'
+              : 'mimo.addAccount',
         payload,
       ],
     )
@@ -2148,7 +2173,7 @@ function activeGatewayForSender(event: IpcMainInvokeEvent): GatewayEntry {
   return entry
 }
 
-type BrowserLoginChannel = 'doubao' | 'mimo'
+type BrowserLoginChannel = 'doubao' | 'mimo' | 'phanthy'
 type BrowserLoginCallable = { ok: boolean; jobId?: string; error?: { code: string; message: string } }
 
 // jobId → 渠道：preload 只按 jobId 转发 progress/reveal/cancel/finish，
@@ -2162,19 +2187,42 @@ function assertLoginSender(event: IpcMainInvokeEvent, origin: string): void {
   }
 }
 
-function browserLoginStart(channel: BrowserLoginChannel, origin: string): BrowserLoginCallable {
-  // 登录管理器只把阶段与官方二维码交给回调；shell 在这里转成页面可订阅的进度事件。
-  // Cookie/token 不进事件，只在 finish 时由桌面宿主直接落盘。
-  const relay = () => (payload: unknown): void => {
+function browserLoginRelay(): (payload: unknown) => void {
+  return (payload: unknown): void => {
     if (!window || window.isDestroyed()) return
     window.webContents.send('shell:browser-login-progress', payload)
   }
+}
+
+function browserLoginStart(channel: BrowserLoginChannel, origin: string): BrowserLoginCallable {
+  // 登录管理器只把阶段与官方二维码交给回调；shell 在这里转成页面可订阅的进度事件。
+  // Cookie/授权码不进事件，只在 finish 时由桌面宿主直接落盘。
   try {
     const desktop = shellBrowserLoginDesktop(origin)
     const jobId = channel === 'doubao'
-      ? startDoubaoBrowserLogin(relay(), desktop)
-      : startMimoBrowserLogin(relay(), desktop)
+      ? startDoubaoBrowserLogin(browserLoginRelay(), desktop)
+      : startMimoBrowserLogin(browserLoginRelay(), desktop)
     browserLoginSessions.set(jobId, channel)
+    return { ok: true, jobId }
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: error instanceof Error && error.name === 'DesktopOnlyError' ? 'desktop-only' : 'login_failed',
+        message: error instanceof Error ? error.message : '无法启动网页登录',
+      },
+    }
+  }
+}
+
+/** PhanthyCode PKCE：每次登录的 loginUrl 都是渠道包新生成的随机 challenge，绝不复用旧地址。 */
+function phanthyBrowserLoginStart(loginUrl: string, accountId: string, origin: string): BrowserLoginCallable {
+  if (typeof loginUrl !== 'string' || loginUrl.length === 0 || typeof accountId !== 'string' || accountId.length === 0) {
+    return { ok: false, error: { code: 'bad-request', message: 'loginUrl 与 accountId 必填' } }
+  }
+  try {
+    const jobId = startPhanthyBrowserLogin({ loginUrl, accountId }, browserLoginRelay(), shellBrowserLoginDesktop(origin))
+    browserLoginSessions.set(jobId, 'phanthy')
     return { ok: true, jobId }
   } catch (error) {
     return {
@@ -2189,11 +2237,13 @@ function browserLoginStart(channel: BrowserLoginChannel, origin: string): Browse
 
 function browserLoginReveal(channel: BrowserLoginChannel, jobId: string): void {
   if (channel === 'doubao') revealDoubaoBrowserLogin(jobId)
+  else if (channel === 'phanthy') revealPhanthyBrowserLogin(jobId)
   else revealMimoBrowserLogin(jobId)
 }
 
 function browserLoginCancel(channel: BrowserLoginChannel, jobId: string): void {
   if (channel === 'doubao') cancelDoubaoBrowserLogin(jobId)
+  else if (channel === 'phanthy') cancelPhanthyBrowserLogin(jobId)
   else cancelMimoBrowserLogin(jobId)
 }
 
@@ -2205,9 +2255,11 @@ async function browserLoginFinish(
   reauthorizeAccountId?: string,
 ): Promise<ChannelRpcResult> {
   try {
-    const payload = channel === 'doubao'
-      ? { cookie: (await finishDoubaoBrowserLogin(jobId)).cookieHeader }
-      : { credential: JSON.stringify((await finishMimoBrowserLogin(jobId)).credential) }
+    const payload = channel === 'phanthy'
+      ? { ...(await finishPhanthyBrowserLogin(jobId)) }
+      : channel === 'doubao'
+        ? { cookie: (await finishDoubaoBrowserLogin(jobId)).cookieHeader }
+        : { credential: JSON.stringify((await finishMimoBrowserLogin(jobId)).credential) }
     const withNickname = typeof nickname === 'string' && nickname.trim() !== ''
       ? { ...payload, nickname: nickname.trim() }
       : payload
@@ -2236,6 +2288,11 @@ function activeLoginChannel(jobId: string): BrowserLoginChannel | undefined {
 ipcMain.handle('shell:browser-login-start', async (event, channel: BrowserLoginChannel, origin: string) => {
   assertLoginSender(event, origin)
   return browserLoginStart(channel, origin)
+})
+
+ipcMain.handle('shell:browser-login-start-phanthy', async (event, loginUrl: string, accountId: string, origin: string) => {
+  assertLoginSender(event, origin)
+  return phanthyBrowserLoginStart(loginUrl, accountId, origin)
 })
 
 ipcMain.handle('shell:browser-login-reveal', async (event, jobId: string, origin: string) => {
@@ -2275,6 +2332,40 @@ ipcMain.handle('shell:browser-login-reauthorize', async (event, jobId: string, a
       reauthorizeAccountId: accountId,
     }
     return await shellBrowserLoginDesktop(origin).saveBrowserLoginCredential('mimo', payload) as ChannelRpcResult
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: 'login_failed',
+        message: error instanceof Error ? error.message : '登录已完成或已取消',
+      },
+    }
+  } finally {
+    browserLoginSessions.delete(jobId)
+  }
+})
+
+// PhanthyCode 完成登录：只回传 jobId，授权码只在 shell 进程内交给渠道包。
+ipcMain.handle('shell:browser-login-finish-phanthy', async (event, jobId: string, origin: string, reauthorizeAccountId?: string) => {
+  assertLoginSender(event, origin)
+  const channel = activeLoginChannel(jobId)
+  if (channel === undefined) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
+  if (channel !== 'phanthy') return { ok: false, error: { code: 'bad-request', message: '登录任务渠道不匹配' } }
+  return await browserLoginFinish(channel, jobId, origin, undefined, reauthorizeAccountId)
+})
+
+// PhanthyCode 原账号重新授权：拿到新账号的授权码后覆盖本行凭据，不新建、不删除。
+ipcMain.handle('shell:browser-login-reauthorize-phanthy', async (event, jobId: string, accountId: string, origin: string) => {
+  assertLoginSender(event, origin)
+  const channel = activeLoginChannel(jobId)
+  if (channel === undefined) return { ok: false, error: { code: 'login_failed', message: '登录任务不存在或已结束' } }
+  if (channel !== 'phanthy' || typeof accountId !== 'string' || accountId.length === 0) {
+    return { ok: false, error: { code: 'bad-request', message: '只有 PhanthyCode 账号支持原账号重新授权' } }
+  }
+  try {
+    const login = await finishPhanthyBrowserLogin(jobId)
+    const payload = { accountId: login.accountId, code: login.oauthCode, reauthorizeAccountId: accountId }
+    return await shellBrowserLoginDesktop(origin).saveBrowserLoginCredential('phanthy', payload) as ChannelRpcResult
   } catch (error) {
     return {
       ok: false,

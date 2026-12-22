@@ -1196,21 +1196,6 @@
       }
     },
     {
-      "entryId": "tokenrouter",
-      "modelsDevProviderId": "tokenrouter",
-      "baseUrl": "https://api.tokenrouter.com/v1",
-      "models": {
-        "z-ai/glm-5.3-free": {
-          "tools": "yes",
-          "reasoning": "yes",
-          "modalities": [
-            "text"
-          ],
-          "contextTokens": 1000000
-        }
-      }
-    },
-    {
       "entryId": "wafer",
       "modelsDevProviderId": "wafer.ai",
       "baseUrl": "https://pass.wafer.ai/v1",

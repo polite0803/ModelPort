@@ -429,6 +429,14 @@ const wire: ApiWire = {
       if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
       return await bridge.start(channel, location.origin)
     },
+    startPhanthy: async (loginUrl, accountId) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
+      if (bridge.startPhanthy === undefined) {
+        return { ok: false, error: { code: 'shell-unavailable', message: '当前控制台版本不支持 PhanthyCode 登录，请升级控制台' } }
+      }
+      return await bridge.startPhanthy(loginUrl, accountId, location.origin)
+    },
     reveal: async (jobId) => {
       const bridge = browserLoginBridge()
       if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
@@ -444,6 +452,13 @@ const wire: ApiWire = {
       if (bridge === null) return { ok: false, error: { code: 'shell-unavailable', message: '控制台登录通道不可用' } }
       return await bridge.finish(jobId, location.origin, nickname)
     },
+    finishPhanthy: async (jobId, reauthorizeAccountId) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null || bridge.finishPhanthy === undefined) {
+        return { ok: false, error: { code: 'shell-unavailable', message: '当前控制台版本不支持 PhanthyCode 登录，请升级控制台' } }
+      }
+      return await bridge.finishPhanthy(jobId, location.origin, reauthorizeAccountId)
+    },
     reauthorize: async (jobId, accountId) => {
       const bridge = browserLoginBridge()
       if (bridge === null || bridge.reauthorize === undefined) {
@@ -453,6 +468,16 @@ const wire: ApiWire = {
         }
       }
       return await bridge.reauthorize(jobId, accountId, location.origin)
+    },
+    reauthorizePhanthy: async (jobId, accountId) => {
+      const bridge = browserLoginBridge()
+      if (bridge === null || bridge.reauthorizePhanthy === undefined) {
+        return {
+          ok: false,
+          error: { code: 'shell-unavailable', message: '当前控制台版本不支持 PhanthyCode 原账号重新授权，请升级控制台' },
+        }
+      }
+      return await bridge.reauthorizePhanthy(jobId, accountId, location.origin)
     },
     onProgress: (callback) => {
       const bridge = browserLoginBridge()

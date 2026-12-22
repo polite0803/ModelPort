@@ -165,6 +165,17 @@ interface LoginState {
   loginUrl?: string
   phase: 'starting' | 'waiting' | 'failed'
   error?: string
+  /** 需要用户粘回浏览器授权回调地址的渠道（PhanthyCode 的 PKCE 授权码流）。 */
+  submitCode?: boolean
+  /** 在同一账号上重新登录/切换账号，成功后覆盖原凭据而非新增条目。 */
+  relogin?: boolean
+  /** 已由桌面端/控制台启动隔离登录窗口：不需要轮询，也不需要手工粘授权码。 */
+  isolated?: boolean
+  /** 没有隔离窗口、退回系统浏览器时的退登与无痕指引。 */
+  fallback?: boolean
+  codeInput?: string
+  codeError?: string
+  codeBusy?: boolean
 }
 
 /**
@@ -720,6 +731,94 @@ export function Channels() {
     }
   }, [])
 
+  /** 发起新登录前先关掉上一轮遗留的标签页，避免两个账号的授权页并存。 */
+  const closeLoginPopup = useCallback(() => {
+    try { loginPopup.current?.close() } catch { /* 已关闭的窗口 */ }
+    loginPopup.current = null
+  }, [])
+
+  const phanthyProgressOff = useRef<(() => void) | null>(null)
+  const phanthyJobId = useRef<string | null>(null)
+  const stopPhanthyProgress = useCallback(() => {
+    // 必须先退订再取消窗口：否则 cancel 触发的 `cancelled` 进度事件会把
+    // 已经关闭的对话框重新弹出成失败状态。
+    phanthyProgressOff.current?.()
+    phanthyProgressOff.current = null
+    if (phanthyJobId.current !== null) {
+      const jobId = phanthyJobId.current
+      phanthyJobId.current = null
+      const cancel = window.electronAPI.channels.phanthyBrowserLoginCancel
+      if (typeof cancel === 'function') void cancel(jobId).catch(() => undefined)
+    }
+  }, [])
+
+  /**
+   * 启动 PhanthyCode 隔离登录窗口。
+   *
+   * 只有在桌面端/控制台提供隔离窗口能力时才返回 true；headless daemon 与普通浏览器
+   * 会返回 desktop-only / shell-unavailable，由调用方退回系统浏览器 + 手工粘码，
+   * 并明确给出先退出旧账号的指引。
+   */
+  const tryIsolatedPhanthyLogin = async (
+    channel: ChannelView,
+    accountId: string,
+    loginUrl: string,
+    relogin: boolean,
+  ): Promise<boolean> => {
+    const api = window.electronAPI.channels
+    if (typeof api.phanthyBrowserLoginStart !== 'function') return false
+    stopPhanthyProgress()
+    setLogin({ channel, accountId, loginUrl, phase: 'starting', isolated: true, relogin })
+    let started: { ok: boolean; jobId?: string; error?: { code: string; message: string } }
+    try {
+      started = await api.phanthyBrowserLoginStart(loginUrl, accountId)
+    } catch {
+      phanthyJobId.current = null
+      setLogin({ channel, accountId, loginUrl, phase: 'failed', error: t('channels.login.failed') })
+      return true
+    }
+    if (!started.ok || typeof started.jobId !== 'string') {
+      const code = started.error?.code
+      // 没有隔离窗口能力：退回系统浏览器 + 手工粘码，并给出退登指引。
+      if (code === 'desktop-only' || code === 'shell-unavailable') return false
+      phanthyJobId.current = null
+      setLogin({ channel, accountId, loginUrl, phase: 'failed', error: started.error?.message ?? t('channels.login.failed') })
+      return true
+    }
+    const jobId = started.jobId
+    phanthyJobId.current = jobId
+    phanthyProgressOff.current = api.onPhanthyLoginProgress(event => {
+      if (event.jobId !== jobId) return
+      if (event.phase === 'success') {
+        stopPhanthyProgress()
+        const finish = relogin && typeof api.phanthyBrowserLoginReauthorize === 'function'
+          ? api.phanthyBrowserLoginReauthorize(jobId, accountId)
+          : api.phanthyBrowserLoginFinish(jobId, relogin ? accountId : undefined)
+        void finish.then(result => {
+          setLogin(null)
+          if (!result.ok) {
+            toast({ title: t('channels.login.failed'), description: result.error?.message })
+            return
+          }
+          const value = result.value as { duplicate?: boolean; existingAccountId?: string } | undefined
+          toast({ title: t(value?.duplicate === true ? 'channels.login.duplicate' : 'channels.login.success') })
+          void refresh()
+        }).catch(() => {
+          setLogin(null)
+          toast({ title: t('channels.login.failed') })
+        })
+        return
+      }
+      if (event.phase === 'cancelled' || event.phase === 'timeout' || event.phase === 'failed') {
+        stopPhanthyProgress()
+        setLogin({ channel, accountId, loginUrl, phase: 'failed', relogin, fallback: true,
+          error: event.phase === 'cancelled' ? t('channels.login.cancelled') : (event.message ?? t('channels.login.failed')) })
+      }
+    })
+    setLogin({ channel, accountId, loginUrl, phase: 'waiting', isolated: true, relogin })
+    return true
+  }
+
   const pollLogin = useCallback((accountId: string, startedAt: number) => {
     stopPolling()
     pollTimer.current = setTimeout(async () => {
@@ -739,8 +838,7 @@ export function Channels() {
       }
       if (value?.done === true) {
         if (value.success === true) {
-          loginPopup.current?.close()
-          loginPopup.current = null
+          closeLoginPopup()
           setLogin(null)
           // 判为重复：新条目已被移除、原有账号仍在，如实提示而不是笼统「已添加」。
           toast({ title: t(value.duplicate === true ? 'channels.login.duplicate' : 'channels.login.success') })
@@ -760,36 +858,43 @@ export function Channels() {
       }
       pollLogin(accountId, startedAt)
     }, POLL_INTERVAL_MS)
-  }, [refresh, stopPolling, t])
+  }, [closeLoginPopup, refresh, stopPolling, t])
 
   const startLogin = async (channel: ChannelView) => {
     stopPolling()
+    stopPhanthyProgress()
+    closeLoginPopup()
     setLogin({ channel, phase: 'starting' })
     // 浏览器版 `/ui/`：在用户点击的手势内先占一个标签页，等 `account.create`
     // 返回后再导航。RPC 往返（甚至 429 等待）会让手势窗口过期，直接
     // `window.open(loginUrl)` 很容易被弹窗拦截。
+    // PhanthyCode 有隔离窗口能力时不预占标签页，避免多开一个旧账号授权页。
     const browserUi = window.electronAPI?.app?.platform === 'browser'
-    loginPopup.current = browserUi ? window.open('', '_blank') : null
+    const mayIsolate = channel.id === 'phanthy' && typeof window.electronAPI.channels.phanthyBrowserLoginStart === 'function'
+    loginPopup.current = browserUi && !mayIsolate ? window.open('', '_blank') : null
     const result = await window.electronAPI.channels.rpc('account.create', { provider: channel.id })
     if (!result.ok) {
-      loginPopup.current?.close()
-      loginPopup.current = null
+      closeLoginPopup()
       setLogin({ channel, phase: 'failed', error: result.error?.message ?? t('channels.login.failed') })
       return
     }
     const value = result.value as { accountId?: string; loginUrl?: string } | undefined
     if (typeof value?.accountId !== 'string') {
-      loginPopup.current?.close()
-      loginPopup.current = null
+      closeLoginPopup()
       setLogin({ channel, phase: 'failed', error: t('channels.login.failed') })
       return
     }
     const loginUrl = typeof value.loginUrl === 'string' && /^https?:\/\//i.test(value.loginUrl)
       ? value.loginUrl
       : undefined
+    // PhanthyCode 优先走隔离登录窗口：每次新建内存 partition，拿到的是当前账号自己的
+    // 授权码，而不是系统浏览器里第一个账号的会话。
+    if (channel.id === 'phanthy' && loginUrl !== undefined
+      && await tryIsolatedPhanthyLogin(channel, value.accountId, loginUrl, false)) {
+      return
+    }
     if (loginUrl === undefined) {
-      loginPopup.current?.close()
-      loginPopup.current = null
+      closeLoginPopup()
     } else if (browserUi) {
       // 预占的标签页可能被拦截（null）；退回到直接开新标签，仍失败则靠
       // 对话框里的手动链接。
@@ -803,18 +908,51 @@ export function Channels() {
       // 桌面/Windows 外壳：交给主进程用系统浏览器打开。
       void window.electronAPI?.app?.openExternal?.(loginUrl)
     }
-    setLogin({ channel, accountId: value.accountId, loginUrl, phase: 'waiting' })
+    setLogin({
+      channel,
+      accountId: value.accountId,
+      loginUrl,
+      phase: 'waiting',
+      ...(channel.id === 'phanthy' ? { submitCode: true, codeInput: '', fallback: true } : {}),
+    })
     pollLogin(value.accountId, Date.now())
+  }
+
+  const submitLoginCode = async () => {
+    const current = loginRef.current
+    const code = current?.codeInput?.trim() ?? ''
+    if (current?.accountId === undefined || code === '') return
+    setLogin({ ...current, codeBusy: true, codeError: undefined })
+    const result = await window.electronAPI.channels.rpc('login.submitCode', {
+      accountId: current.accountId,
+      code,
+    })
+    if (!result.ok) {
+      setLogin({ ...current, codeBusy: false, codeError: result.error?.message ?? t('channels.login.failed') })
+      return
+    }
+    const value = result.value as { done?: boolean; success?: boolean; duplicate?: boolean } | undefined
+    if (value?.done === true) {
+      stopPolling()
+      closeLoginPopup()
+      setLogin(null)
+      toast({ title: t(value.duplicate === true ? 'channels.login.duplicate' : 'channels.login.success') })
+      void refresh()
+      return
+    }
+    setLogin({ ...current, codeBusy: false, codeInput: '', submitCode: false })
+    pollLogin(current.accountId, Date.now())
   }
 
   const cancelLogin = async () => {
     stopPolling()
-    loginPopup.current?.close()
-    loginPopup.current = null
+    stopPhanthyProgress()
+    closeLoginPopup()
     const current = loginRef.current
     setLogin(null)
-    if (current?.accountId !== undefined) {
-      // 取消时删掉占位账号，否则“正在等待登录”的空条目会一直留在账号池里。
+    // relogin 是在已有账号上切换：取消绝不能删掉原账号与原凭据；
+    // 只有新增账号留下的空占位条目才需要清掉。
+    if (current?.accountId !== undefined && current.relogin !== true) {
       await window.electronAPI.channels.rpc('account.delete', { accountId: current.accountId })
       void refresh()
     }
@@ -830,6 +968,61 @@ export function Channels() {
   /** 在原账号上补 MiMo studio 会话：不删号、不换账号 id，只走官方网页登录回写凭据。 */
   const startMimoReauthorize = (channel: ChannelView, accountId: string) => {
     openCredentialAdd(channel, accountId)
+  }
+
+  /**
+   * 切换/重新登录 PhanthyCode 账号：在同一个账号 id 与 credentialRef 上发起新 PKCE
+   * 挑战，成功后只覆盖该行凭据；不新增重复条目，也不影响池里的其它账号。
+   * 浏览器若已登录旧账号，需先在 https://code.phanthy.com/logout 退出。
+   */
+  const startPhanthyRelogin = async (channel: ChannelView, accountId: string) => {
+    stopPolling()
+    stopPhanthyProgress()
+    closeLoginPopup()
+    setLogin({ channel, accountId, phase: 'starting', relogin: true })
+    const browserUi = window.electronAPI?.app?.platform === 'browser'
+    const mayIsolate = typeof window.electronAPI.channels.phanthyBrowserLoginStart === 'function'
+    loginPopup.current = browserUi && !mayIsolate ? window.open('', '_blank') : null
+    const result = await window.electronAPI.channels.rpc('login.relogin', {
+      provider: channel.id,
+      accountId,
+    })
+    if (!result.ok) {
+      closeLoginPopup()
+      setLogin({ channel, accountId, phase: 'failed', relogin: true, error: result.error?.message ?? t('channels.login.failed') })
+      return
+    }
+    const value = result.value as { loginUrl?: string } | undefined
+    const loginUrl = typeof value?.loginUrl === 'string' && /^https?:\/\//i.test(value.loginUrl)
+      ? value.loginUrl
+      : undefined
+    // 优先隔离窗口：重新登录时也要拿新账号自己的授权码，而不是旧账号的会话。
+    if (loginUrl !== undefined && await tryIsolatedPhanthyLogin(channel, accountId, loginUrl, true)) {
+      return
+    }
+    if (loginUrl === undefined) {
+      closeLoginPopup()
+    } else if (browserUi) {
+      if (loginPopup.current !== null) {
+        try { loginPopup.current.opener = null } catch { /* 跨源后不可写 */ }
+        loginPopup.current.location.href = loginUrl
+      } else {
+        window.open(loginUrl, '_blank', 'noopener,noreferrer')
+      }
+    } else {
+      void window.electronAPI?.app?.openExternal?.(loginUrl)
+    }
+    setLogin({
+      channel,
+      accountId,
+      loginUrl,
+      phase: 'waiting',
+      submitCode: true,
+      codeInput: '',
+      relogin: true,
+      fallback: true,
+    })
+    pollLogin(accountId, Date.now())
   }
 
   const closeCredentialAdd = () => {
@@ -2540,6 +2733,18 @@ export function Channels() {
                             <KeyRound className="h-3.5 w-3.5" />
                           </Button>
                         )}
+                        {channel.id === 'phanthy' && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="px-1"
+                            disabled={busy}
+                            title={t('channels.credential.phanthyRelogin')}
+                            onClick={() => void startPhanthyRelogin(channel, account.id)}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         {channel.proxyEdit !== undefined && (
                           <Button
                             variant="ghost"
@@ -2694,7 +2899,9 @@ export function Channels() {
             <DialogDescription>
               {login?.phase === 'failed'
                 ? login.error
-                : t(`channels.login.hint.${login?.channel.loginKind ?? 'browser'}`)}
+                : login?.isolated === true
+                  ? t('channels.login.isolatedHint')
+                  : t(`channels.login.hint.${login?.channel.loginKind ?? 'browser'}`)}
             </DialogDescription>
           </DialogHeader>
 
@@ -2706,12 +2913,29 @@ export function Channels() {
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>{login?.phase === 'starting'
                     ? t('channels.login.starting')
-                    : t('channels.login.waiting')}</span>
+                    : login?.isolated === true
+                      ? t('channels.login.isolatedWaiting')
+                      : t('channels.login.waiting')}</span>
                 </>
               )}
           </div>
 
-          {login?.loginUrl !== undefined && login.phase !== 'failed' && (
+          {login?.fallback === true && login.phase !== 'failed' && (
+            <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+              <p className="text-muted-foreground">{t('channels.login.fallbackHint')}</p>
+              <a
+                className="inline-block underline"
+                href="https://code.phanthy.com/logout"
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t('channels.login.logoutBefore')}
+              </a>
+              <p className="text-muted-foreground">{t('channels.login.incognitoHint')}</p>
+            </div>
+          )}
+
+          {login?.loginUrl !== undefined && login.phase !== 'failed' && login.isolated !== true && (
             <p className="text-xs text-muted-foreground">
               {t('channels.login.manualHint')}{' '}
               <a
@@ -2723,6 +2947,41 @@ export function Channels() {
                 {login.loginUrl}
               </a>
             </p>
+          )}
+
+          {login?.submitCode === true && login.phase !== 'failed' && (
+            <div className="space-y-2">
+              {login.relogin === true && !login.fallback && (
+                <p className="text-xs text-muted-foreground">
+                  {t('channels.login.reloginHint')}
+                </p>
+              )}
+              <label className="text-xs text-muted-foreground" htmlFor="phanthy-oauth-code">
+                {t('channels.login.pasteCallback')}
+              </label>
+              <textarea
+                id="phanthy-oauth-code"
+                className="w-full rounded-md border bg-background p-2 text-xs font-mono"
+                rows={3}
+                placeholder="abc123#deadbeef"
+                value={login.codeInput ?? ''}
+                onChange={event => setLogin(current => current === null ? null : {
+                  ...current,
+                  codeInput: event.target.value,
+                  codeError: undefined,
+                })}
+              />
+              {login.codeError !== undefined && (
+                <p className="text-xs text-destructive">{login.codeError}</p>
+              )}
+              <Button
+                size="sm"
+                disabled={login.codeBusy === true || (login.codeInput ?? '').trim() === ''}
+                onClick={() => void submitLoginCode()}
+              >
+                {login.codeBusy === true ? t('common.loading') : t('channels.login.submitCode')}
+              </Button>
+            </div>
           )}
 
           <DialogFooter>

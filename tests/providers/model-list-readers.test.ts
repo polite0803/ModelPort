@@ -63,32 +63,11 @@ test('auto reads z.ai list, including a name that equals no code', () => {
 })
 
 test('an unrecognised payload is reported instead of an empty success', () => {
-  // `{ models: [...] }` 不再是未知形状：PhanthyCode 的清单就是它，见下面的专项用例。
-  for (const payload of [null, [], 'nope', 42, { results: [{ id: 'x' }] }]) {
+  for (const payload of [null, [], 'nope', 42, { models: [{ id: 'x' }] }]) {
     const result = readModelList(payload)
     assert.equal(result.ok, false)
     assert.equal(result.reason, 'unrecognized_shape')
   }
-})
-
-test('phanthy-models reads the top-level models[] catalogue with name or label', () => {
-  const result = readModelList({
-    schema_version: 1,
-    models: [
-      { id: 'Phai-A1', label: 'Phai A1' },
-      { id: 'glm-5.4', name: 'GLM-5.4' },
-      { id: 'no-name' },
-      {},
-    ],
-    default_model: 'Phai-A1',
-  }, 'phanthy-models')
-
-  assert.equal(result.ok, true)
-  assert.deepEqual(result.models, [
-    { displayName: 'Phai A1', actualModelId: 'Phai-A1' },
-    { displayName: 'GLM-5.4', actualModelId: 'glm-5.4' },
-    { displayName: 'no-name', actualModelId: 'no-name' },
-  ])
 })
 
 test('a named payload shape that carries no usable entry is empty, not unrecognized', () => {
@@ -305,3 +284,73 @@ test('an absent credentials bag leaves every rule unresolved', () => {
   assert.equal(result.ok, false)
   assert.deepEqual(result.missingFields, ['token'])
 })
+
+test('tokenrouter-pricing reads only openai-compatible text rows from the public pricing payload', () => {
+  const result = readModelList({
+    success: true,
+    data: [
+      {
+        model_name: 'deepseek/deepseek-v4.1-flash-1214-free',
+        tags: 'Text',
+        quota_type: 0,
+        model_ratio: 0,
+        model_price: 0,
+        supported_endpoint_types: ['openai', 'openai-response'],
+      },
+      {
+        model_name: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+        tags: 'Text',
+        supported_endpoint_types: ['openai'],
+      },
+      {
+        model_name: 'anthropic/claude-sonnet-5-6-os',
+        supported_endpoint_types: ['anthropic', 'openai'],
+      },
+      {
+        model_name: 'openai/gpt-5-image-mini',
+        tags: ' Image',
+        supported_endpoint_types: ['openai'],
+      },
+      {
+        model_name: 'google/gemini-3-pro',
+        tags: 'Text,Image',
+        supported_endpoint_types: ['gemini'],
+      },
+      {
+        model_name: 'dreamina-seedance-2-0-eva',
+        tags: 'Video',
+        supported_endpoint_types: ['openai', 'video-generation'],
+      },
+      {
+        model_name: 'qwen/qwen3.7-max',
+        tags: 'Text, Image',
+        supported_endpoint_types: ['openai'],
+      },
+    ],
+  }, 'tokenrouter-pricing')
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.models, [
+    { displayName: 'deepseek/deepseek-v4.1-flash-1214-free', actualModelId: 'deepseek/deepseek-v4.1-flash-1214-free' },
+    { displayName: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', actualModelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free' },
+    { displayName: 'anthropic/claude-sonnet-5-6-os', actualModelId: 'anthropic/claude-sonnet-5-6-os' },
+    { displayName: 'qwen/qwen3.7-max', actualModelId: 'qwen/qwen3.7-max' },
+  ])
+})
+
+test('tokenrouter-pricing rejects failed envelopes and non-chat rows', () => {
+  const failed = readModelList({ success: false, data: [{ model_name: 'x', tags: 'Text', supported_endpoint_types: ['openai'] }] }, 'tokenrouter-pricing')
+  assert.equal(failed.ok, false)
+  assert.equal(failed.reason, 'empty')
+
+  const nonChat = readModelList({
+    success: true,
+    data: [
+      { model_name: 'only-image', tags: 'Image', supported_endpoint_types: ['openai'] },
+      { model_name: 'only-anthropic', tags: 'Text', supported_endpoint_types: ['anthropic'] },
+    ],
+  }, 'tokenrouter-pricing')
+  assert.equal(nonChat.ok, false)
+  assert.equal(nonChat.reason, 'empty')
+})
+

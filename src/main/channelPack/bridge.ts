@@ -403,8 +403,12 @@ export class ChannelBridge {
     return Array.isArray(value) ? value as Array<Record<string, unknown>> : []
   }
 
-  async rpc(method: string, payload: unknown): Promise<ChannelRpcResult> {
-    const value = await this.request('rpc', { call: { method, payload } }, RPC_TIMEOUT_MS)
+  async rpc(method: string, payload: unknown, timeoutMs?: number): Promise<ChannelRpcResult> {
+    const value = await this.request(
+      'rpc',
+      { call: { method, payload } },
+      timeoutMs !== undefined && timeoutMs > 0 ? timeoutMs : RPC_TIMEOUT_MS,
+    )
     if (value !== null && typeof value === 'object' && 'ok' in value) {
       return value as ChannelRpcResult
     }
