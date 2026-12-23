@@ -189,8 +189,15 @@ export interface BuddyAdapterOptions {
   sessionId?: string
   /** 从凭据存储解析凭据。 */
   resolveCredential: (modelId?: string) => Promise<BuddyCredential | undefined>
-  /** 静默续期凭据。 */
-  refresh: () => Promise<void>
+  /**
+   * 静默续期凭据。
+   *
+   * ⚠️ **只刷调用方点名的账号**（`accountId` = 本次请求实际使用的凭据所属账号）：
+   * 刷新端点是轮换制，白刷其他账号会无谓轮换它们的 refresh_token（旧 token 立即
+   * 作废），该账号另一持有方（如桌面端客户端）下次刷新即成重放，平台据此吊销
+   * 整个会话 —— 多账号被拉下线的代码侧触发器。`accountId` 缺省时退回可用账号。
+   */
+  refresh: (accountId?: string) => Promise<void>
   /** 动态拉取远端模型列表（含上下文窗口与能力，若远端下发）；失败时调用方回退到静态列表。 */
   fetchRemoteModels?: () => Promise<BuddyRemoteModel[]>
   /**
@@ -1325,12 +1332,39 @@ export class BuddyAdapter extends LlmAdapter {
     return deriveBuddyCacheKey({ model: options.model, accountSeed, systemText, firstUserText })
   }
 
+  /**
+   * 识别「该凭据」属于账号池里哪一个条目（无匹配时返回空串）。
+   *
+   * provider 实参必须是本适配器所属产品的 id（buddy / workbuddy）：
+   * AccountPool 先按 entry.provider !== provider 过滤账号，写死 'buddy'
+   * 时 WorkBuddy 账号（provider='workbuddy'）永远匹配不到，限流时间
+   * 无法归属账号，UI 也永不显示限流标记。
+   */
+  private async identifyAccount(credential: BuddyCredential | undefined): Promise<string> {
+    if (this.options.accountPool === undefined || credential === undefined) return ''
+    try {
+      return await this.options.accountPool.findAccountIdByCredential(
+        this.product.id,
+        credential.access_token,
+      )
+    } catch (error) {
+      console.warn(`[${this.product.id}] 账号匹配失败（不影响本次请求）:`, error)
+      return ''
+    }
+  }
+
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    // 1. 获取凭据（过期则先静默续期）
+    // 1. 获取凭据（过期则先静默续期；只续**本凭据所属**的那个账号）
     let credential = await this.options.resolveCredential(options.model)
+    let currentAccountId = await this.identifyAccount(credential)
     if (credential === undefined || isCredentialExpired(credential)) {
-      await this.options.refresh()
+      // ⚠️ 只刷「刚解析出凭据的账号」：白刷别的账号只会无谓轮换那个账号的
+      // refresh_token（轮换制下旧 token 立即作废），它的另一持有方（如桌面端客户端）
+      // 下次刷新即成重放，平台据此吊销整个会话 —— 多账号被拉下线的代码侧触发器。
+      // 无法定位账号（单凭据回退 / 匹配失败）时传 undefined，退回可用账号。
+      await this.options.refresh(currentAccountId !== '' ? currentAccountId : undefined)
       credential = await this.options.resolveCredential(options.model)
+      currentAccountId = await this.identifyAccount(credential)
     }
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError(
@@ -1342,27 +1376,15 @@ export class BuddyAdapter extends LlmAdapter {
     }
 
     // Track current account for rate limit switching
-    let currentAccountId = ''
-    if (this.options.accountPool && credential) {
-      try {
-        // provider 实参必须是本适配器所属产品的 id（buddy / workbuddy）：
-        // AccountPool 先按 entry.provider !== provider 过滤账号，写死 'buddy'
-        // 时 WorkBuddy 账号（provider='workbuddy'）永远匹配不到，限流时间
-        // 无法归属账号，UI 也永不显示限流标记。
-        currentAccountId = await this.options.accountPool.findAccountIdByCredential(
-          this.product.id,
-          credential.access_token,
-        )
-        if (currentAccountId === '') {
-          // 账号池里没有匹配该凭据的账号（例如用的是回退的单凭据），
-          // 此时限流无法归属到具体账号，也就无法在 UI 上显示标记。
-          console.warn(`[${this.product.id}] 当前凭据未匹配到账号池条目，限流记录将被跳过`)
-        }
-        // Token 账本（第 2 期）：回报「本笔请求解析出的账号」（空串不回报）。
-        if (currentAccountId !== '') reportLedgerAccount(this.product.id, currentAccountId)
-      } catch (error) {
-        console.warn(`[${this.product.id}] 账号匹配失败（不影响本次请求）:`, error)
+    // （identifyAccount 已在预发刷新前跑过；这里的 currentAccountId 对应**最终**凭据）
+    if (this.options.accountPool) {
+      if (currentAccountId === '') {
+        // 账号池里没有匹配该凭据的账号（例如用的是回退的单凭据），
+        // 此时限流无法归属到具体账号，也就无法在 UI 上显示标记。
+        console.warn(`[${this.product.id}] 当前凭据未匹配到账号池条目，限流记录将被跳过`)
       }
+      // Token 账本（第 2 期）：回报「本笔请求解析出的账号」（空串不回报）。
+      if (currentAccountId !== '') reportLedgerAccount(this.product.id, currentAccountId)
     }
 
     // 能力判定（图片 / 思考强度）必须有远端目录在手：两者都以 /v3/config
@@ -1564,7 +1586,11 @@ export class BuddyAdapter extends LlmAdapter {
       // 失败进负缓存（`BuddyAuth.runRefreshSingleFlight`），后续请求不再重捶刷新端点。
       if (authStatus === 401) {
         try {
-          await this.options.refresh()
+          // ⚠️ 只刷**刚 401 的那个账号**（`currentAccountId`）：401 是这个账号的
+          // 凭据问题，刷别的账号纯属白转 refresh_token（轮换制 ⇒ 顶掉该账号其他
+          // 持有方的 token，其下次刷新即重放 ⇒ 整会话被吊销）。定位不到时传
+          // undefined，实现方退回「任一可用账号」。
+          await this.options.refresh(currentAccountId !== '' ? currentAccountId : undefined)
           refreshedCredential = await this.options.resolveCredential(options.model)
         } catch (error) {
           // 刷新失败**不致命**：换号仍有机会，单个账号故障不该让整轮陪葬。

@@ -598,13 +598,33 @@ export class BuddyAuth extends Service {
  *
  * 池内无账号时才回退到 {@link BuddyAuth.refresh}（单凭据路径，供未迁移的
  * 老数据）。与 LobsterAI / Qoder / TRAE 的既有实现同形。
+ *
+ * 返回的回调接受**可选的账号 id**（2026-12-24，「多账号不离线」修复）：
+ * 适配器在 401 / 预发刷新时传入**刚使用凭据的那个账号**，本实现优先精确刷它；
+ * 缺省（或该账号已不存在 / 不属于本产品）时退回「任一可用账号」的旧行为。
+ * 点名刷错的账号 = 白转它的 refresh_token = 顶掉它其他持有方的 token，
+ * 是「多账号使用中被拉下线」的另一代码侧触发器（另一半是在途去重，
+ * 见 {@link BuddyAuth} 的 `refreshInFlight` 注释）。
  */
 export function createPoolRefresh(
   pool: AccountPool,
   productId: string,
   auth: Pick<BuddyAuth, 'refreshAccountCredential' | 'refresh'>,
-): () => Promise<void> {
-  return async () => {
+): (accountId?: string) => Promise<void> {
+  return async (accountId?: string) => {
+    // ⚠️ 点名了账号就**只刷那一个**：调用方（适配器 401 / 预发刷新）手里的凭据
+    // 属于 `accountId` 对应的账号，只有它需要新 token。刷别的账号是白转 refresh_token
+    // （轮换制下旧 token 立即作废），该账号的另一持有方（如桌面端客户端）下次刷新
+    // 即成重放，平台据此吊销整个会话 —— 多账号被拉下线的代码侧触发器。
+    if (accountId !== undefined && accountId.length > 0) {
+      const entry = pool.findAccount(accountId)
+      if (entry !== undefined && entry.provider === productId) {
+        await auth.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+        return
+      }
+      // 账号已删（请求在途时被移除）或不属于本产品：落到下方「可用账号」兜底，
+      // 不把这条对整轮非致命的刷新路径变成抛错。
+    }
     const available = await pool.getAvailableAccount(productId, '')
     // ⚠️ 必须传 `pool` + `entry.id`（issue !IKIRTT）：这条是**发消息途中**按需续期
     // 的路径（比 RPC `account.refresh` 触发得频繁得多），不回写有效期就会让 UI 继续
