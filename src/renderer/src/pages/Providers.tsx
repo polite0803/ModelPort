@@ -20,6 +20,7 @@ import {
   AddAccountDialog,
   AccountDetail,
   ProviderFilter,
+  CreditsOverview,
 } from '@/components/providers'
 import { ModelEditor } from '@/components/models/ModelEditor'
 import type { 
@@ -764,6 +765,8 @@ export function Providers() {
         onStatusFilterChange={setStatusFilter}
         stats={stats}
       />
+
+      <CreditsOverview />
 
       {filteredProviders.length === 0 ? (
         <div className="flex min-h-[320px] items-center justify-center">

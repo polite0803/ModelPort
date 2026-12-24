@@ -12,7 +12,6 @@ const Dashboard = lazy(() => import('@/pages/Dashboard').then(m => ({ default: m
 const Providers = lazy(() => import('@/pages/Providers').then(m => ({ default: m.Providers })))
 const Aggregate = lazy(() => import('@/pages/Aggregate').then(m => ({ default: m.Aggregate })))
 const Channels = lazy(() => import('@/pages/Channels').then(m => ({ default: m.Channels })))
-const Credits = lazy(() => import('@/pages/Credits').then(m => ({ default: m.Credits })))
 const ProxySettings = lazy(() => import('@/pages/ProxySettings').then(m => ({ default: m.ProxySettings })))
 const Models = lazy(() => import('@/pages/Models').then(m => ({ default: m.Models })))
 const RoutesPage = lazy(() => import('@/pages/Routes').then(m => ({ default: m.Routes })))
@@ -73,7 +72,6 @@ function App() {
           <Route path="/providers" element={<Suspense fallback={<PageLoader />}><Providers /></Suspense>} />
           <Route path="/aggregate" element={<Suspense fallback={<PageLoader />}><Aggregate /></Suspense>} />
           <Route path="/channels" element={<Suspense fallback={<PageLoader />}><Channels /></Suspense>} />
-          <Route path="/credits" element={<Suspense fallback={<PageLoader />}><Credits /></Suspense>} />
           <Route path="/proxy" element={<Suspense fallback={<PageLoader />}><ProxySettings /></Suspense>} />
           <Route path="/models" element={<Suspense fallback={<PageLoader />}><Models /></Suspense>} />
           <Route path="/routes" element={<Suspense fallback={<PageLoader />}><RoutesPage /></Suspense>} />
