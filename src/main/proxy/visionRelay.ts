@@ -23,6 +23,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { capabilityOfCandidate, profileRequest } from './autoRouting.ts'
 import type { PoolStrategyCandidate } from './autoRouting.ts'
+import { isUpstreamCatalogMissError, parseRetryAfterSeconds } from './failover.ts'
 import { getAggregateEntry } from '../providers/aggregate/registry.ts'
 import { aggregateCostOf } from '../../shared/aggregateCost.ts'
 import { normalizeVisionRelay, type VisionRelaySettings } from '../../shared/visionRelayConfig.ts'
@@ -35,14 +36,81 @@ const RELAY_PROMPT = 'Transcribe all visible text in this image verbatim, then d
 /** 模板版本：改 RELAY_PROMPT 必须递增，否则旧缓存会冒充新模板的产物。 */
 const RELAY_TEMPLATE_VERSION = 1
 const RELAY_MAX_TOKENS = 2048
-/** 整条 hop 的墙钟上限（含全部重试与多图）。 */
-const RELAY_WALL_CLOCK_MS = 60_000
-/** 单个读图器的退避档位：429/1305 最多 3 次。 */
-const RELAY_BACKOFF_MS = [5_000, 15_000] as const
+/** 整条 hop 的墙钟上限（含全部读图器与多图）。 */
+const RELAY_WALL_CLOCK_MS = 30_000
+/** 单个读图器单次尝试的墙钟上限（现网唯一能成的 WorkBuddy 单次约 11–16 s，留出余量）。 */
+const RELAY_READER_TIMEOUT_MS = 20_000
+/** 429 / 目录缺失的读图器冷却：默认 60 s，显式 Retry-After 更长时取它（封顶 5 min）。 */
+const RELAY_FAILURE_COOLDOWN_MS = 60_000
+const RELAY_FAILURE_COOLDOWN_MAX_MS = 5 * 60_000
 /** 转述缓存：LRU 64 条。 */
 const RELAY_CACHE_LIMIT = 64
 
 const relayCache = new Map<string, string>()
+/**
+ * 读图器短时冷却表（纯内存，不进选路状态）：键为 `${providerId}\u0000${displayName}`。
+ *
+ * 2026-12 现网教训：OVH 两个免费视觉模型按 per-IP 限流持续 429、ModelScope 两个
+ * 模型报 `has no provider supported`；转述 hop 是 `probe: true`，这些失败不进
+ * `accountRuntime` / `modelCatalogCooldown`，于是每个带图请求都把相同的坏读图器
+ * 排在链首，逐个重试 3 次（5s + 15s 退避）烧掉 50 s，最后只剩 10 s 给唯一能
+ * 成功的 WorkBuddy 读图器（单次约 15 s）→ 60 s 超时 → 503 `vision required`。
+ *
+ * 这里只记忆「这一家此刻供不了读图」，到期自动回池；成功立即清除；绝不碰选路、
+ * 账号冷却或 `/v1/models` 广告口径。
+ */
+const readerCooldowns = new Map<string, number>()
+
+function readerKeyOf(reader: RelayReader): string {
+  return `${reader.providerId}\u0000${reader.displayName}`
+}
+
+/** 读图器是否在短时冷却里。 */
+export function isRelayReaderCoolingDown(reader: RelayReader, now: number = Date.now()): boolean {
+  const until = readerCooldowns.get(readerKeyOf(reader))
+  if (until === undefined) return false
+  if (until <= now) {
+    readerCooldowns.delete(readerKeyOf(reader))
+    return false
+  }
+  return true
+}
+
+/** 读图器失败后的短时避让时长（纯函数，供测试对拍）。 */
+export function relayFailureCooldownMs(
+  status: number | undefined,
+  error: string | undefined,
+  retryAfter: string | undefined,
+): number {
+  let ms = RELAY_FAILURE_COOLDOWN_MS
+  if (status === 429) {
+    const seconds = parseRetryAfterSeconds(retryAfter)
+    if (seconds !== undefined) {
+      ms = Math.min(RELAY_FAILURE_COOLDOWN_MAX_MS, Math.max(ms, Math.round(seconds * 1000)))
+    }
+  }
+  // 目录缺失是确定性失败，不因短 60 s 反复撞墙：给一个更长的冷却。
+  if (status === 400 && isUpstreamCatalogMissError(error)) {
+    ms = 10 * 60_000
+  }
+  return ms
+}
+
+/** 读图器短时失败冷却；显式 Retry-After 优先（封顶 5 min）。 */
+export function coolDownRelayReader(
+  reader: RelayReader,
+  status: number | undefined,
+  error: string | undefined,
+  retryAfter: string | undefined,
+  now: number = Date.now(),
+): void {
+  readerCooldowns.set(readerKeyOf(reader), now + relayFailureCooldownMs(status, error, retryAfter))
+}
+
+/** 仅测试用：清空读图器短时冷却。 */
+export function clearRelayReaderCooldowns(): void {
+  readerCooldowns.clear()
+}
 
 function cacheKeyOf(url: string, reader: string): string {
   return createHash('sha256')
@@ -57,6 +125,10 @@ function cacheGet(key: string): string | undefined {
   relayCache.delete(key)
   relayCache.set(key, hit)
   return hit
+}
+
+function cacheHas(key: string): boolean {
+  return relayCache.has(key)
 }
 
 function cacheSet(key: string, value: string): void {
@@ -313,24 +385,33 @@ function contentOf(result: ForwardResult): string | undefined {
   return undefined
 }
 
-function sleepAbortable(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  return new Promise(resolve => {
-    const done = (): void => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-  })
+/**
+ * 这一张图此刻可用的读图器：短时冷却里的跳过，但它已经缓存过这张图的转述文本时
+ * 仍可用（命中缓存不打上游）。
+ */
+export function activeRelayReaders(
+  chain: readonly RelayReader[],
+  url: string,
+  now: number = Date.now(),
+): RelayReader[] {
+  return chain.filter(reader =>
+    !isRelayReaderCoolingDown(reader, now) || cacheHas(cacheKeyOf(url, reader.displayName))
+  )
 }
 
 interface AttemptOutcome {
   description: string | null
-  /** true = 值得换下一个读图器/重试；false = 客户端已中止或预算耗尽，整条 hop 必须停。 */
+  /** true = 值得换下一个读图器；false = 客户端已中止或预算耗尽，整条 hop 必须停。 */
   continueChain: boolean
 }
 
+/**
+ * 一次读图尝试 = 一次上游请求，**同一读图器内不再退避重试**。
+ *
+ * 旧实现每个 429 读图器固定退避 3 次（5 s + 15 s），两个 OVH 就烧掉 50 s，
+ * 把唯一能成功的读图器挤出 60 s 墙钟。现在失败立即写短时冷却并换下一家：
+ * 冷却跨请求生效，下一笔带图请求直接跳过坏读图器，不需要在同一笔里死等。
+ */
 async function relayOneImage(
   reader: RelayReader,
   url: string,
@@ -348,6 +429,11 @@ async function relayOneImage(
     return { description: null, continueChain: true }
   }
 
+  const remaining = deadline - Date.now()
+  if (remaining <= 0 || parentSignal?.aborted === true) {
+    return { description: null, continueChain: false }
+  }
+
   // 重模块只在这里动态导入（见模块头：测试要能静态 import 本文件的纯判据）
   const [{ storeManager }, { requestForwarder }] = await Promise.all([
     import('../store/store.ts'),
@@ -359,70 +445,62 @@ async function relayOneImage(
     return { description: null, continueChain: true }
   }
 
-  for (let attempt = 0; attempt <= RELAY_BACKOFF_MS.length; attempt++) {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0 || parentSignal?.aborted === true) {
-      return { description: null, continueChain: false }
-    }
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), remaining)
-    const signal = parentSignal === undefined
-      ? controller.signal
-      : AbortSignal.any([parentSignal, controller.signal])
-    const requestId = `vr_${randomUUID().replace(/-/g, '').slice(0, 24)}`
-    const startedAt = Date.now()
-    const relayRequest: ChatCompletionRequest = {
-      model: reader.actualModelId,
-      messages: [{
-        role: 'user',
-        // GATEWAY-TEXT: vision-relay-prompt — 读图器的固定转述指令，只进这一笔 hop 请求
-        content: [
-          { type: 'text', text: RELAY_PROMPT },
-          { type: 'image_url', image_url: { url } },
-        ],
-      }],
-      max_tokens: RELAY_MAX_TOKENS,
-      stream: false,
-      requestId,
-      signal,
-    }
-    let result: ForwardResult
-    try {
-      result = await requestForwarder.forwardChatCompletion(
-        relayRequest,
-        account,
-        provider,
-        reader.actualModelId,
-        {
-          requestId,
-          providerId: reader.providerId,
-          accountId: reader.accountId,
-          model: reader.actualModelId,
-          actualModel: reader.actualModelId,
-          startTime: startedAt,
-          isStream: false,
-        },
-        { maxRetries: 0, probe: true },
-      )
-    } finally {
-      clearTimeout(timer)
-    }
-    logRelayAttempt(storeManager, reader, provider.name ?? reader.providerId, requestId, startedAt, result)
-    if (result.success) {
-      const description = contentOf(result)
-      if (description !== undefined) {
-        cacheSet(cacheKey, description)
-        return { description, continueChain: true }
-      }
-      // 200 但正文为空（推理耗尽预算）：读图器不可用，换下一个
-      return { description: null, continueChain: true }
-    }
-    const retryable = result.status === 429
-    if (!retryable || attempt >= RELAY_BACKOFF_MS.length) {
-      return { description: null, continueChain: true }
-    }
-    await sleepAbortable(RELAY_BACKOFF_MS[attempt]!, parentSignal)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), Math.min(remaining, RELAY_READER_TIMEOUT_MS))
+  const signal = parentSignal === undefined
+    ? controller.signal
+    : AbortSignal.any([parentSignal, controller.signal])
+  const requestId = `vr_${randomUUID().replace(/-/g, '').slice(0, 24)}`
+  const startedAt = Date.now()
+  const relayRequest: ChatCompletionRequest = {
+    model: reader.actualModelId,
+    messages: [{
+      role: 'user',
+      // GATEWAY-TEXT: vision-relay-prompt — 读图器的固定转述指令，只进这一笔 hop 请求
+      content: [
+        { type: 'text', text: RELAY_PROMPT },
+        { type: 'image_url', image_url: { url } },
+      ],
+    }],
+    max_tokens: RELAY_MAX_TOKENS,
+    stream: false,
+    requestId,
+    signal,
   }
+  let result: ForwardResult
+  try {
+    result = await requestForwarder.forwardChatCompletion(
+      relayRequest,
+      account,
+      provider,
+      reader.actualModelId,
+      {
+        requestId,
+        providerId: reader.providerId,
+        accountId: reader.accountId,
+        model: reader.actualModelId,
+        actualModel: reader.actualModelId,
+        startTime: startedAt,
+        isStream: false,
+      },
+      { maxRetries: 0, probe: true },
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+  logRelayAttempt(storeManager, reader, provider.name ?? reader.providerId, requestId, startedAt, result)
+  if (result.success) {
+    const description = contentOf(result)
+    if (description !== undefined) {
+      readerCooldowns.delete(readerKeyOf(reader))
+      cacheSet(cacheKey, description)
+      return { description, continueChain: true }
+    }
+    // 200 但正文为空（推理耗尽预算）：读图器此刻不可用，短时避让、换下一个
+    coolDownRelayReader(reader, 200, undefined, undefined)
+    return { description: null, continueChain: true }
+  }
+  coolDownRelayReader(reader, result.status, result.error, result.retryAfter)
   return { description: null, continueChain: true }
 }
 
@@ -518,8 +596,12 @@ export async function applyVisionRelay(
   let lastReader: string | undefined
   for (const image of images) {
     if (descriptions.has(image.url)) continue
+    // 自动链按短时冷却跳过刚失败的读图器；显式点名时尊重用户选择（且只有一家，
+    // 单次尝试上限 20 s，不会像旧版那样退避 3 次烧满 60 s）。
+    const readers = settings.reader === undefined ? activeRelayReaders(chain, image.url) : chain
+    if (readers.length === 0) return null
     let relayed = false
-    for (const reader of chain) {
+    for (const reader of readers) {
       const outcome = await relayOneImage(reader, image.url, request.signal, deadline, settings.maxImageBytes)
       if (outcome.description !== null) {
         descriptions.set(image.url, { description: outcome.description, reader: reader.displayName })

@@ -1,13 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  activeRelayReaders,
+  clearRelayReaderCooldowns,
   clearVisionRelayCache,
   collectRelayImages,
+  coolDownRelayReader,
+  isRelayReaderCoolingDown,
+  relayFailureCooldownMs,
   relayMarkerText,
   relayReaderChainOf,
   relayReaderChainWithFallback,
   replaceRelayImages,
   routeDecisionNeedsVisionRelay,
+  type RelayReader,
 } from '../../src/main/proxy/visionRelay.ts'
 import { normalizeVisionRelay } from '../../src/shared/visionRelayConfig.ts'
 import type { PoolStrategyCandidate } from '../../src/main/proxy/autoRouting.ts'
@@ -230,5 +236,64 @@ test('配置归一：坏值回落默认，真值只能是布尔 true', () => {
     normalizeVisionRelay({ enabled: true, reader: '  zai_api/glm-4.6v-flash  ', maxImageBytes: -1 }),
     { enabled: true, reader: 'zai_api/glm-4.6v-flash', maxImageBytes: 8 * 1024 * 1024 },
   )
+  clearVisionRelayCache()
+})
+
+function reader(overrides: Partial<RelayReader> = {}): RelayReader {
+  return {
+    providerId: 'ovh',
+    providerName: 'OVHcloud AI Endpoints',
+    displayName: 'ovh/Qwen3.6-27B',
+    actualModelId: 'Qwen3.6-27B',
+    accountId: 'a1',
+    accountName: 'a1',
+    ...overrides,
+  }
+}
+
+test('读图器失败冷却：429 用 Retry-After、目录缺失更长、其余默认 60 s', () => {
+  assert.equal(relayFailureCooldownMs(429, 'API rate limit exceeded', undefined), 60_000)
+  assert.equal(relayFailureCooldownMs(429, 'API rate limit exceeded', '120'), 120_000)
+  // 短于默认不缩短；超出 5 min 封顶
+  assert.equal(relayFailureCooldownMs(429, 'API rate limit exceeded', '10'), 60_000)
+  assert.equal(relayFailureCooldownMs(429, 'API rate limit exceeded', '3600'), 300_000)
+  // 读不懂的 Retry-After 回落默认
+  assert.equal(relayFailureCooldownMs(429, 'API rate limit exceeded', 'Wed, 21 Oct 2015 07:28:00 GMT'), 60_000)
+  // 确定性目录缺失给 10 min，避免在每一笔带图请求里反复撞同一个 400
+  assert.equal(
+    relayFailureCooldownMs(400, 'Model id : Qwen/Qwen3.5-27B , has no provider supported', undefined),
+    600_000,
+  )
+  // 普通 400 不算坏读图器（只有目录缺失才长冷却）
+  assert.equal(relayFailureCooldownMs(400, 'invalid max_tokens', undefined), 60_000)
+  assert.equal(relayFailureCooldownMs(502, 'upstream timeout', undefined), 60_000)
+})
+
+test('读图器冷却：同模型不同 provider 独立；到期自动回池；成功清冷却', () => {
+  clearRelayReaderCooldowns()
+  clearVisionRelayCache()
+  const now = Date.UTC(2026, 11, 24, 12, 0, 0)
+  const ovh = reader()
+  const buddy = reader({ providerId: 'buddy', displayName: 'buddy/hy4flash-free', actualModelId: 'hy4flash-free' })
+  const chain = [ovh, buddy]
+
+  assert.equal(isRelayReaderCoolingDown(ovh, now), false)
+  coolDownRelayReader(ovh, 429, 'API rate limit exceeded', undefined, now)
+  assert.equal(isRelayReaderCoolingDown(ovh, now + 59_999), true)
+  assert.equal(isRelayReaderCoolingDown(buddy, now + 59_999), false)
+  assert.deepEqual(
+    activeRelayReaders(chain, 'data:image/png;base64,AAAA', now + 59_999).map(item => item.displayName),
+    ['buddy/hy4flash-free'],
+  )
+  // 到期回池（不清除配置与选路状态）
+  assert.deepEqual(
+    activeRelayReaders(chain, 'data:image/png;base64,AAAA', now + 60_000).map(item => item.displayName),
+    ['ovh/Qwen3.6-27B', 'buddy/hy4flash-free'],
+  )
+  // 再次失败后模拟下一笔读图成功：成功立即清除这一家的冷却
+  coolDownRelayReader(buddy, 429, 'API rate limit exceeded', undefined, now)
+  assert.equal(isRelayReaderCoolingDown(buddy, now + 1_000), true)
+  clearRelayReaderCooldowns()
+  assert.equal(isRelayReaderCoolingDown(buddy, now + 1_000), false)
   clearVisionRelayCache()
 })
