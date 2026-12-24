@@ -20,6 +20,7 @@
  *    错配的后果是「刷了另一个凭据」（本插件在 Cline 上踩过同类坑）。
  */
 
+import { isAccountIsolated } from './account-risk.js'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
@@ -410,6 +411,7 @@ export class RaccoonAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       // ⚠️ 判据是凭据，不是池里的 refreshable
       let resolved: { value: string } | undefined
       try {
@@ -622,6 +624,7 @@ export class RaccoonAuth extends Service {
     }
 
     for (const entry of entries) {
+      if (isAccountIsolated(entry)) continue
       try {
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)

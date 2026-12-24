@@ -58,7 +58,8 @@ import { translateReasoningEffort } from './reasoning-ladder.js'
 import { reportLedgerAccount } from './token-ledger.js'
 import { formatRecoveryReset, retryAfterMsFromResponse } from './retry-after.js'
 import { opencodeRetryAfterMs, QUOTA_DEFAULT_MS, RATE_LIMIT_BASE_MS } from './opencode-retry.js'
-import { isAccountStoppedMessage } from './account-stop.js'
+import { isAccountStoppedMessage, parkStoppedAccount } from './account-stop.js'
+import type { AccountPool } from './account-pool.js'
 
 /** 目录条目（远端与兜底共用的输出形状）。 */
 export interface OpencodeCatalogEntry extends OpencodeFallbackModel {}
@@ -155,6 +156,8 @@ export interface OpencodeAdapterOptions {
   disabledModels?: () => ReadonlySet<string>
   /** 记录受限的副作用（切槽时由接线层提供）。 */
   markLimited?: (slotId: string, modelId: string, resetAtMs: number) => Promise<void>
+  /** 上游明确停止为某槽服务时用于停用该账号，避免继续换号重放。 */
+  accountPool?: AccountPool
   /** 诊断日志。 */
   warn?: (message: string) => void
   /**
@@ -457,10 +460,11 @@ export class OpencodeAdapter extends LlmAdapter {
         // slot only repeats the request that just got refused.
         const stoppedText = error instanceof Error ? error.message : String(error)
         if (isAccountStoppedMessage(stoppedText)) {
+          await parkStoppedAccount(this.options.accountPool, slot.id, stoppedText)
           throw new LlmError(
             `opencode: 上游已停止为该通道服务（${stoppedText.slice(0, 200)}）`,
             'AUTH',
-            { status: 403 },
+            { status: 403, ...(error instanceof Error ? { cause: error } : {}) },
           )
         }
 

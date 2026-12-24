@@ -58,8 +58,11 @@ test('the catalogue carries the entries that can actually be wired', () => {
   // 里混有 1 个 embedding 与 3 个 /systemone 决策模型，基线只转录 12 个 chat 模型并
   // 全部进 freeModelsHint（每日免费基础额度），条目数 106。
   // 2026-12-22 tokenrouter 基线按公开 /api/pricing 刷新（22 -> 111 个 openai-chat 文本模型），模型总数 751。
+  // 2026-12-24 modelscope 删除 Tencent-Hunyuan/Hy3（已不在上游平台目录），模型总数 750，
+  // 并标 platformWideModelList 防止 syncModels 把 112 条平台全量目录（含 :auto 别名 / 图像模型 /
+  // 无可用推理服务模型）灌进路由候选池；反复调用无可用推理服务的模型正是账号被限的导火索。
   assert.equal(AGGREGATE_REGISTRY.length, 106)
-  assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 751)
+  assert.equal(AGGREGATE_REGISTRY.reduce((sum, entry) => sum + entry.models.length, 0), 750)
 
   // Browser-login account channels are retired; the responses-only relay is not wired.
   for (const excluded of ['openai', 'github_copilot', 'phanthy', 'fleetrelay_t1']) {

@@ -36,9 +36,14 @@ export const ACCOUNT_STOP_MARKERS: readonly string[] = [
   '停止提供服务', '停止服务', '不再提供服务',
   '账号已被封禁', '账号被封禁', '账号已封停', '账号已被冻结', '账号已被停用',
   '封禁', '封停', '违规使用', '违反用户协议',
+  // 账号级风控处置（明确指向账号，不匹配裸「内容违规」/「安全审核」）。
+  '账号异常', '账号违规', '账号存在风险', '账号风险', '账号异常行为', '账号风险行为',
+  '账号存在异常行为', '账号违规操作', '账号已被限制', '账号被限制',
   // English mirrors (same vendors, international endpoints).
   'account suspended', 'account banned', 'account disabled', 'account terminated',
-  'abuse detected',
+  'abuse detected', 'account at risk', 'account under review', 'suspicious activity',
+  'unusual activity detected on this account', 'unusual activity on this account',
+  'terms of service violation',
   'service has been stopped', 'stopped providing service',
 ]
 
@@ -62,7 +67,7 @@ export function isAccountStoppedMessage(text: string | undefined): boolean {
 
 /** The slice of `AccountPool` this module needs; kept structural so tests need no imports. */
 export interface StoppableAccountPool {
-  updateAccount(
+  updateAccount?(
     id: string,
     patch: { enabled: boolean; serviceStopped?: { at: number; text: string } },
   ): Promise<void>
@@ -83,7 +88,7 @@ export async function parkStoppedAccount(
   accountId: string | undefined,
   text: string,
 ): Promise<void> {
-  if (pool === undefined || accountId === undefined || accountId === '') return
+  if (pool?.updateAccount === undefined || accountId === undefined || accountId === '') return
   const excerpt = text.length > 400 ? `${text.slice(0, 400)}…` : text
   try {
     await pool.updateAccount(accountId, { enabled: false, serviceStopped: { at: Date.now(), text: excerpt } })

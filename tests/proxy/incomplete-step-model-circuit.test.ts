@@ -48,7 +48,7 @@ test('模型级退化不降 AIMD 并发，但清零成功连击并记 degraded',
   runtime.recordStreamOutcome('a', 'm', { endReason: 'error', modelQuality: true }, NOW + 1)
 
   const snapshot = runtime.snapshot('a', NOW + 2, 'm')
-  assert.equal(snapshot.modelLimit, 4, '模型没干完活不是账号接不住，不得降并发')
+  assert.equal(snapshot.modelLimit, 8, '模型没干完活不是账号接不住，不得降并发')
   assert.equal(snapshot.degradedRate, 1, '但要记成退化，不能当干净成功去加并发')
 })
 
@@ -60,5 +60,5 @@ test('对照：同一笔若按普通流错误上报，并发照旧乘性降速',
 
   runtime.recordStreamOutcome('a', 'm', { endReason: 'error' }, NOW + 1)
 
-  assert.equal(runtime.snapshot('a', NOW + 2, 'm').modelLimit, 2)
+  assert.equal(runtime.snapshot('a', NOW + 2, 'm').modelLimit, 5)
 })

@@ -274,6 +274,7 @@ test('第 1 条/请求级：钉子指向池外模型 → 503 pin_stale 拒答保
     scope: 'route',
     source: 'tray',
     action: 'held',
+    suggestedAction: 'unpin_or_switch',
   }, '拒答保钉要连作用域与来源一起说，客户端才知道是哪一颗钉挡的')
   assert.equal(refused.headers['x-modelport-pin'], 'stale=Ghost-Model;action=held')
 

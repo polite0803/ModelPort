@@ -658,9 +658,17 @@ async function markPolicyBlockedAccount(
   productId: string,
   accountId: string,
   modelId: string,
+  body: string = '',
 ): Promise<void> {
-  if (pool === undefined || accountId.length === 0 || modelId.length === 0) return
+  if (pool === undefined || accountId.length === 0) return
   try {
+    // 优先走账号池的账号级隔离：跨模型生效，7 天内逐次升级冷却与自动停用。
+    // 兼容只实现 updateModelRateLimit 的轻量假池 / 旧池对象。
+    if (typeof (pool as Partial<AccountPool>).recordAccountPolicyBlock === 'function') {
+      await pool.recordAccountPolicyBlock(accountId, modelId, body)
+      return
+    }
+    if (modelId.length === 0) return
     await pool.updateModelRateLimit(accountId, modelId, policyBlockResetAtMs(Date.now()))
   } catch (error) {
     console.warn(`[${productId}] 安全策略拦截的冷却标记写入失败（不影响本次请求）:`, error)
@@ -1554,7 +1562,7 @@ export class BuddyAdapter extends LlmAdapter {
           + `（HTTP ${response.status}，code 11140），继续换号：${errorDetail(rejectedBody).slice(0, 200)}`,
         )
         await markPolicyBlockedAccount(
-          this.options.accountPool, this.product.id, currentAccountId, options.model,
+          this.options.accountPool, this.product.id, currentAccountId, options.model, rejectedBody,
         )
       }
       // ⚠️ 真实缺陷（2026-09-26，用户报障「账号池里明明有 3~4 个账号没被限流，
@@ -1657,7 +1665,7 @@ export class BuddyAdapter extends LlmAdapter {
             rejectionBody = rotatedBody
             // 刚换到就是这个账号被拦：同样要冷却，否则下一轮它还是第一候选。
             await markPolicyBlockedAccount(
-              this.options.accountPool, this.product.id, currentAccountId, options.model,
+              this.options.accountPool, this.product.id, currentAccountId, options.model, rotatedBody,
             )
             // 11140 可能是 400：不能因为状态码不是 401/403 就停在第一个账号上。
             continue
@@ -1897,7 +1905,7 @@ export class BuddyAdapter extends LlmAdapter {
             // 服务端给的限流重置时刻；11140 报文里**没有**时间，`parseRateLimitError`
             // 会返回 `null`，走它的兜底等于把「策略拦截」冒充成「限流」。
             await markPolicyBlockedAccount(
-              this.options.accountPool, this.product.id, currentAccountId, options.model,
+              this.options.accountPool, this.product.id, currentAccountId, options.model, errorText,
             )
             continue
           }
@@ -2250,7 +2258,7 @@ export class BuddyAdapter extends LlmAdapter {
             // 「尚未产出内容」的判据 + 外层循环，是 trae 3823133 那种结构改造）。
             // 账号标了冷却，下一轮选号就会绕开它，不再反复重撞。
             await markPolicyBlockedAccount(
-              this.options.accountPool, this.product.id, policyBlockedAccountId, options.model,
+              this.options.accountPool, this.product.id, policyBlockedAccountId, options.model, payload,
             )
             throw contentRejectionError(this.product.id, 200, payload, 'stream')
           }

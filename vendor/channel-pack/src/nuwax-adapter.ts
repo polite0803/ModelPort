@@ -4,6 +4,7 @@ import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { AccountPool, providerCatalogVisible } from './account-pool.js'
+import { isAccountStoppedMessage, parkStoppedAccount } from './account-stop.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { nuwaxOpenApiHeaders, nuwaxOpenApiJsonHeaders, type NuwaxCredential, type NuwaxRemoteModel, type NuwaxFallbackModel } from './nuwax.js'
 import { chatPath, openApiPaths, product } from './nuwax-product.js'
@@ -151,12 +152,42 @@ export class NuwaxAdapter extends LlmAdapter {
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     // 资源就绪检查：推理只需 api_key + agent_id（ukey 稳定不过期，**不**要求 ticket 新鲜）。
     let credential = await this.options.resolveCredential(options.model)
+    const accountIdOf = async (c: NuwaxCredential | undefined): Promise<string | undefined> => {
+      const pool = this.options.accountPool
+      if (pool === undefined || c === undefined) return undefined
+      if (c.access_token.length > 0) {
+        const id = await pool.findAccountIdByIdentityField(NUWAX.id, 'access_token', c.access_token)
+        if (id.length > 0) return id
+      }
+      if (c.api_key !== undefined && c.api_key.length > 0) {
+        const id = await pool.findAccountIdByIdentityField(NUWAX.id, 'api_key', c.api_key)
+        if (id.length > 0) return id
+      }
+      return undefined
+    }
+    let accountId = await accountIdOf(credential)
+    const stoppedError = async (error: unknown, status?: number): Promise<LlmError | undefined> => {
+      const text = error instanceof Error ? error.message : String(error)
+      if (!isAccountStoppedMessage(text)) return undefined
+      await parkStoppedAccount(this.options.accountPool, accountId, text)
+      return new LlmError(
+        `nuwax: 上游已停止为该账号服务（${text.slice(0, 200)}）`,
+        'AUTH',
+        {
+          status: status !== undefined && status >= 400 ? status : 403,
+          ...(error instanceof Error ? { cause: error } : {}),
+        },
+      )
+    }
     const hasResources = (c: NuwaxCredential | undefined): boolean =>
       c !== undefined && c.api_key !== undefined && c.api_key.length > 0 && c.agent_id !== undefined
     if (!hasResources(credential)) {
       // 资源缺失（旧凭据 / 未自举）：让 refresh 补齐（ticket 有效时），补齐失败则如实报错。
-      const refreshed = await this.options.refresh()
-      if (refreshed !== undefined) credential = refreshed
+      const refreshed = await this.options.refresh(accountId)
+      if (refreshed !== undefined) {
+        credential = refreshed
+        accountId = await accountIdOf(credential) ?? accountId
+      }
     }
     if (!hasResources(credential)) {
       throw new LlmError(
@@ -209,10 +240,14 @@ export class NuwaxAdapter extends LlmAdapter {
         cid = await this.openConversation(apiKey, agentId, options.signal)
       } catch (error) {
         if (options.signal?.aborted) throw error
+        const stopped = await stoppedError(error, error instanceof LlmError ? error.status : undefined)
+        if (stopped !== undefined) throw stopped
         if (!(error instanceof LlmError) || (error.status !== 401 && error.status !== 403)) throw error
         // 鉴权失败（ukey 被服务端作废 / 失效）：换一次凭据（refresh 会重读 / 补齐），重试一次。
-        const refreshed = await this.options.refresh()
+        const refreshed = await this.options.refresh(accountId)
         if (refreshed === undefined || !hasResources(refreshed)) throw error
+        credential = refreshed
+        accountId = await accountIdOf(credential) ?? accountId
         apiKey = refreshed.api_key!
         agentId = refreshed.agent_id!
         cid = await this.openConversation(apiKey, agentId, options.signal)
@@ -235,6 +270,11 @@ export class NuwaxAdapter extends LlmAdapter {
         systemFingerprint: key.systemFingerprint,
       })
     } catch (error) {
+      const stopped = await stoppedError(error, error instanceof LlmError ? error.status : undefined)
+      if (stopped !== undefined) {
+        forgetConversation(key, cid)
+        throw stopped
+      }
       // 会话本身失效 / 被服务端清理时忘掉它；下一次请求会新建 cid，只发当轮消息，
       // 不会把整段历史重放成续写脚本。传输中断、限流与业务失败不动会话缓存。
       if (isNew && !hadState) forgetConversation(key, cid)

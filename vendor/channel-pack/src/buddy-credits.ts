@@ -28,6 +28,7 @@ import {
 } from './buddy.js'
 import type { BuddyCredential } from './buddy.js'
 import type { BuddyProduct } from './product.js'
+import { reportAccountPolicyBlock, type AccountPolicyBlockObserver } from './account-risk.ts'
 
 /** 签到状态查询端点（权威状态源）。 */
 export const CHECKIN_ACTIVITY_STATUS_PATH = '/v2/billing/meter/checkin-activity-status'
@@ -345,6 +346,7 @@ async function postJson(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<PostResult> {
   try {
     const response = await fetcher(`${product.endpoint}${path}`, {
@@ -354,6 +356,7 @@ async function postJson(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     const text = await response.text()
+    await reportAccountPolicyBlock(onPolicyBlock, text)
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
@@ -397,8 +400,9 @@ export async function fetchCheckinStatus(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<CheckinStatus | null> {
-  const result = await postJson(CHECKIN_ACTIVITY_STATUS_PATH, credential, product, fetcher)
+  const result = await postJson(CHECKIN_ACTIVITY_STATUS_PATH, credential, product, fetcher, onPolicyBlock)
   if (!result.ok) return null
   const body = result.body
   if (body.code !== 0) return null
@@ -431,8 +435,9 @@ export async function claimDailyCheckin(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<ClaimOutcome> {
-  const result = await postJson(DAILY_CHECKIN_PATH, credential, product, fetcher)
+  const result = await postJson(DAILY_CHECKIN_PATH, credential, product, fetcher, onPolicyBlock)
   if (!result.ok) {
     return { kind: 'failed', code: -1, message: result.message }
   }
@@ -543,8 +548,9 @@ export async function fetchCreditBalance(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<CreditBalance | null> {
-  const result = await postJson(USER_RESOURCE_PATH, credential, product, fetcher)
+  const result = await postJson(USER_RESOURCE_PATH, credential, product, fetcher, onPolicyBlock)
   if (!result.ok) return null
   const body = result.body
   if (body.code !== 0) return null

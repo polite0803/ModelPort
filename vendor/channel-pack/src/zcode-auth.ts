@@ -37,6 +37,7 @@
  * 与其余 provider 一致：登录/状态/额度/签到全部在 Channel Pack 面板完成。
  */
 
+import { isAccountIsolated } from './account-risk.js'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
@@ -408,6 +409,7 @@ export class ZcodeAuth extends Service {
     if (pool === undefined) return undefined
     try {
       for (const entry of pool.listAccountsByProvider(this.product.id)) {
+        if (isAccountIsolated(entry)) continue
         const credential = await this.readCredentialFromRef(entry.credentialRef as CredentialRef)
         if (credential !== undefined) return credential
       }
@@ -1821,6 +1823,7 @@ export class ZcodeAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = pool.listAccountsByProvider(this.product.id)
     for (const account of accounts) {
+      if (isAccountIsolated(account)) continue
       const ref = account.credentialRef as CredentialRef
       try {
         /**

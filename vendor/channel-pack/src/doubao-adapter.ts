@@ -47,6 +47,8 @@ type StreamChunk =
   | { type: 'block-end'; index: number; block: { type: 'text'; text: string } }
   | { type: 'finish'; reason: { kind: 'stop' | 'tool-calls' } }
 import { registerAdapterIdempotent } from './llm-register-compat.js'
+import type { AccountPool } from './account-pool.js'
+import { isAccountStoppedMessage, parkStoppedAccount } from './account-stop.js'
 import { DOUBAO } from './doubao-product.js'
 import {
   DOUBAO_ERROR,
@@ -65,6 +67,7 @@ export interface DoubaoAdapterOptions {
   refresh?: (accountId?: string) => Promise<DoubaoCredential | void>
   fetchRemoteModels?: () => Promise<DoubaoRemoteModel[]>
   fetchImpl?: typeof fetch
+  accountPool?: AccountPool
 }
 
 /** 模型 id → 是否工作任务模式（agent_mode=1，外部会话确定性不可用）。 */
@@ -200,6 +203,11 @@ export class DoubaoAdapter extends LlmAdapter {
     // harness 传来的 sessionId 直接作为服务端 conversation_id，历史由服务端保存；
     // 网关不往 prompt 写任何角色/历史说明。
     const sessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
+    const accountId = await this.options.accountPool?.findAccountIdByIdentityField(
+      DOUBAO.id,
+      'cookieHeader',
+      credential.cookieHeader,
+    ) || undefined
     const accountKey = `${credential.uid ?? ''}:${sessionId}`
     let session = this.sessions.get(accountKey)
     if (session === undefined) {
@@ -225,10 +233,18 @@ export class DoubaoAdapter extends LlmAdapter {
         yield { type: 'text-delta', index: 0, text }
       }
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!options.signal?.aborted && isAccountStoppedMessage(message)) {
+        await parkStoppedAccount(this.options.accountPool, accountId, message)
+        throw new LlmError(
+          `豆包工作：上游已停止为该账号服务（${message.slice(0, 200)}）`,
+          'AUTH',
+          { status: 403, ...(error instanceof Error ? { cause: error } : {}) },
+        )
+      }
       if (error instanceof LlmError) throw error
       const code = error !== null && typeof error === 'object' && 'code' in error
         ? String((error as { code?: unknown }).code ?? '') : ''
-      const message = error instanceof Error ? error.message : String(error)
       // 确定性错误保留上游 code，绝不改写成可重试的服务端错误。
       const kind = doubaoFailureKind(code)
       const mapped = code === DOUBAO_ERROR.INVALID_PARAM ? 'CONTEXT_WINDOW_EXCEEDED'

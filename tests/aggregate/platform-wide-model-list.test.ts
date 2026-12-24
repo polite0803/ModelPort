@@ -21,8 +21,8 @@ import { bootstrapStore, loadModule } from '../routes/harness.mjs'
 
 const { AGGREGATE_REGISTRY, getAggregateEntry } = await loadModule('main/providers/aggregate/registry.ts')
 
-test('the JD plan entries are marked platform-wide-list', () => {
-  for (const id of ['jd_token_plan', 'jd_coding_plan']) {
+test('the platform-wide entries are marked and nobody else is', () => {
+  for (const id of ['jd_token_plan', 'jd_coding_plan', 'modelscope']) {
     const entry = getAggregateEntry(id)
     assert.ok(entry, `${id} must be in the catalogue`)
     assert.equal(
@@ -36,7 +36,7 @@ test('the JD plan entries are marked platform-wide-list', () => {
   const marked = AGGREGATE_REGISTRY.filter(entry => entry.platformWideModelList)
   assert.deepEqual(
     marked.map(entry => entry.id).sort(),
-    ['jd_coding_plan', 'jd_token_plan'],
+    ['jd_coding_plan', 'jd_token_plan', 'modelscope'],
   )
 })
 

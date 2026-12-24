@@ -14,6 +14,7 @@
  *    `{refresh_token, machine_id}`（见 `clineRefreshBody`）。
  */
 
+import { isAccountIsolated } from './account-risk.js'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
@@ -441,6 +442,7 @@ export class ClineAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       try {
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)

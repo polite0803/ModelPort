@@ -6,6 +6,7 @@ import type { ChannelPackStore, ChannelPackState, ModelDisableMap, PermanentLock
 import { createPermanentLockStore } from './permanent-lock-store.js'
 import type { PermanentLockStore } from './permanent-lock-store.js'
 import { AccountBalanceGate, isBalanceGateEnabled } from './account-balance-gate.js'
+import { isAccountRiskBlocked, nextAccountRiskState, type AccountRiskState } from './account-risk.js'
 import type {
   ProviderAccountEntry,
   ProviderAccountStatus,
@@ -499,7 +500,7 @@ export class AccountPool {
       // Same rule as the per-account toggle: enabling is an explicit retry, so a
       // previous "stopped by upstream" record does not outlive it.
       return enabled
-        ? { ...entry, enabled, serviceStopped: undefined }
+        ? { ...entry, enabled, serviceStopped: undefined, riskControl: undefined }
         : { ...entry, enabled }
     })
     // 无实际变更不落盘：避免一次「没有任何改动」的开关操作产生文档重写。
@@ -671,7 +672,10 @@ export class AccountPool {
     // while the account is actually serving again. If upstream has not lifted
     // the stop, the next request re-parks it and the record comes back with a
     // fresh timestamp; the request log keeps the original wording either way.
-    if (patch.enabled === true) delete merged.serviceStopped
+    if (patch.enabled === true) {
+      delete merged.serviceStopped
+      delete merged.riskControl
+    }
     next[idx] = merged
     await this.writeAccounts(next)
   }
@@ -966,7 +970,10 @@ export class AccountPool {
     if (idx === -1) return 0
     const entry = accounts[idx]
     const current = entry.modelRateLimits
-    if (!current || Object.keys(current).length === 0) return 0
+    // 全量重置（含手动「重置」与重测后的清理）同时清除账号级风控隔离历史，
+    // 让用户显式恢复的账号能重新参与选号。按模型清理时保留风控历史。
+    const clearRisk = modelIds === undefined && entry.riskControl !== undefined
+    if ((!current || Object.keys(current).length === 0) && !clearRisk) return 0
 
     const limits = { ...current }
     let removed = 0
@@ -977,17 +984,19 @@ export class AccountPool {
         removed++
       }
     }
-    if (removed === 0) return 0
+    if (removed === 0 && !clearRisk) return 0
 
     const next = [...accounts]
     const updated = { ...entry }
     // 清空后删除字段本身，避免 settings 里留下空对象噪音。
     if (Object.keys(limits).length === 0) delete updated.modelRateLimits
     else updated.modelRateLimits = limits
+    if (clearRisk) delete updated.riskControl
     next[idx] = updated
     await this.writeAccounts(next)
     this.ctx.logger?.info?.(
-      `[channel-pack] 已清除限流标记: 账号 ${accountId} 模型 ${targets.join(', ')}（共 ${removed} 条）`,
+      `[channel-pack] 已清除限流标记: 账号 ${accountId} 模型 ${targets.join(', ')}（共 ${removed} 条）`
+      + (clearRisk ? '；同时清除了账号级风控隔离记录' : ''),
     )
     return removed
   }
@@ -1071,15 +1080,19 @@ export class AccountPool {
     modelId: string,
     excludeAccountIds?: ReadonlySet<string>,
   ): Promise<{ entry: ProviderAccountEntry; credential: StoredTokenCredential } | null> {
+    const now = Date.now()
     const candidates = this.readAccounts()
       .filter(a => a.provider === provider && a.enabled)
       .filter(a => excludeAccountIds === undefined || !excludeAccountIds.has(a.id))
+      // 账号级风控隔离必须跨模型生效，且空 modelId 也不能绕过：
+      // 11140 等安全策略拦截是账号维度风险，换模型继续打同一账号只会升级风控。
+      .filter(a => !isAccountRiskBlocked(a, now))
       .filter(a => {
         // 空 modelId（未知目标模型）：无可比对的键，保持候选不变。
         if (modelId.length === 0) return true
         if (!a.modelRateLimits) return true
         const resetAt = a.modelRateLimits[modelId]
-        return resetAt === undefined || resetAt === 0 || Date.now() >= resetAt
+        return resetAt === undefined || resetAt === 0 || now >= resetAt
       })
     if (candidates.length === 0) return null
     // 候选顺序即**用户在 Channel Pack 拖拽设定的手动顺序**（`reorderAccounts` 写入）。
@@ -1193,6 +1206,52 @@ export class AccountPool {
    * ⇒ 这里取「更长者」。真值被丢掉的风险不用担心：所有调用方写入的都是**未来**
    * 时刻，而过期的标记由 {@link sweepExpiredRateLimits} 清理。
    */
+  /**
+   * 记录一次账号级安全策略拦截（如 buddy 11140），合并写入风控隔离状态与
+   * 对应模型的限流标记，并在 7 天内第 3 次命中时自动停用该账号。
+   *
+   * 一次落盘完成两处修改：分别调用 updateAccount / updateModelRateLimit
+   * 会各写一次完整文档，且可能互相覆盖。已自动停用的账号不再继续升级计数。
+   */
+  async recordAccountPolicyBlock(
+    accountId: string,
+    modelId: string,
+    text: string,
+    now: number = Date.now(),
+  ): Promise<AccountRiskState | undefined> {
+    const accounts = this.readAccounts()
+    const idx = accounts.findIndex(a => a.id === accountId)
+    if (idx === -1) {
+      this.ctx.logger?.warn?.(
+        `[channel-pack] recordAccountPolicyBlock: 账号 ${accountId} 不在账号列表中（已知: ${accounts.map(a => a.id).join(', ') || '空'}）`,
+      )
+      return undefined
+    }
+    const existing = accounts[idx]!
+    // 已进入自动停用隔离的账号，可能仍有并发在途请求回包；不重复累加、不顺延解禁时刻。
+    if (existing.riskControl?.parked === true && existing.enabled === false) {
+      return existing.riskControl
+    }
+    const riskControl = nextAccountRiskState(existing.riskControl, now, text)
+    const entry: ProviderAccountEntry = { ...existing, riskControl }
+    if (riskControl.parked) entry.enabled = false
+    if (modelId.length > 0) {
+      const current = entry.modelRateLimits?.[modelId]
+      if (!(current !== undefined && Number.isFinite(current) && current >= riskControl.until)) {
+        entry.modelRateLimits = { ...entry.modelRateLimits, [modelId]: riskControl.until }
+      }
+    }
+    const next = [...accounts]
+    next[idx] = entry
+    await this.writeAccounts(next)
+    this.ctx.logger?.warn?.(
+      `[channel-pack] 账号 ${accountId} 安全策略拦截第 ${riskControl.hits} 次`
+      + `（7 天内），冷却至 ${new Date(riskControl.until).toISOString()}`
+      + (riskControl.parked ? '，已自动停用该账号' : ''),
+    )
+    return riskControl
+  }
+
   async updateModelRateLimit(accountId: string, modelId: string, resetAtMs: number): Promise<void> {
     const accounts = this.readAccounts()
     const idx = accounts.findIndex(a => a.id === accountId)

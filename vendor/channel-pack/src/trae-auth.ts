@@ -8,6 +8,7 @@
  * 3. **GetUserInfo 用于登录后的默认凭据回填**，与续期无关。
  */
 
+import { isAccountIsolated } from './account-risk.js'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
@@ -447,6 +448,7 @@ export class TraeAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       try {
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)
@@ -529,6 +531,7 @@ export class TraeAuth extends Service {
     }
 
     for (const entry of entries) {
+      if (isAccountIsolated(entry)) continue
       try {
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)

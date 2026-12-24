@@ -40,6 +40,7 @@
 import type { BuddyCredential } from './buddy.js'
 import type { BuddyProduct } from './product.js'
 import type { RpcOnboardingTaskItem } from './types.js'
+import { reportAccountPolicyBlock, type AccountPolicyBlockObserver } from './account-risk.ts'
 
 /** 成长任务清单端点（服务端权威状态源）。 */
 export const GROWTH_TASKS_PATH = '/v2/activity/growth/tasks'
@@ -143,6 +144,7 @@ async function getJson(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<GetResult> {
   try {
     const response = await fetcher(`${product.endpoint}${path}`, {
@@ -151,6 +153,7 @@ async function getJson(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     const text = await response.text()
+    await reportAccountPolicyBlock(onPolicyBlock, text)
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
@@ -236,8 +239,9 @@ export async function fetchGrowthTasks(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<BuddyGrowthTask[] | null> {
-  const result = await getJson(GROWTH_TASKS_PATH, credential, product, fetcher)
+  const result = await getJson(GROWTH_TASKS_PATH, credential, product, fetcher, onPolicyBlock)
   if (!result.ok) return null
   const body = result.body
   if (body.code !== 0) return null
@@ -270,6 +274,7 @@ export async function acceptGrowthTasks(
   product: BuddyProduct,
   taskCodes: readonly string[],
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<{ ok: boolean; code: number; message: string }> {
   if (taskCodes.length === 0) {
     return { ok: true, code: 0, message: '' }
@@ -282,6 +287,7 @@ export async function acceptGrowthTasks(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     const text = await response.text()
+    await reportAccountPolicyBlock(onPolicyBlock, text)
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
@@ -326,14 +332,15 @@ export async function acceptAllPendingGrowthTasks(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<BuddyGrowthAcceptRun | null> {
-  const tasks = await fetchGrowthTasks(credential, product, fetcher)
+  const tasks = await fetchGrowthTasks(credential, product, fetcher, onPolicyBlock)
   if (tasks === null) return null
   const pending = tasks.filter((task) => task.status === 'not_accepted')
   if (pending.length === 0) {
     return { accepted: [], untouched: tasks.length - pending.length }
   }
-  const result = await acceptGrowthTasks(credential, product, pending.map((task) => task.code), fetcher)
+  const result = await acceptGrowthTasks(credential, product, pending.map((task) => task.code), fetcher, onPolicyBlock)
   if (!result.ok) {
     return { accepted: [], untouched: tasks.length - pending.length, failure: `${result.message}（code ${result.code}）` }
   }
@@ -354,6 +361,7 @@ export async function claimGrowthTask(
   product: BuddyProduct,
   task: BuddyGrowthTask,
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<BuddyGrowthClaimOutcome> {
   if (!task.claimable) {
     return { kind: 'not-claimable', task }
@@ -376,6 +384,7 @@ export async function claimGrowthTask(
   } catch {
     text = ''
   }
+  await reportAccountPolicyBlock(onPolicyBlock, text)
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -463,8 +472,9 @@ export async function claimAllGrowthTasks(
   credential: BuddyCredential,
   product: BuddyProduct,
   fetcher: typeof fetch = fetch,
+  onPolicyBlock?: AccountPolicyBlockObserver,
 ): Promise<BuddyGrowthClaimRun | null> {
-  const tasks = await fetchGrowthTasks(credential, product, fetcher)
+  const tasks = await fetchGrowthTasks(credential, product, fetcher, onPolicyBlock)
   // `null` = 清单读不到（凭据失效 / 网络 / 信封非 0）。返回 null 让调用方把
   // 「这个账号问不出结果」如实报出来，不能当成「一个任务都没有」。
   if (tasks === null) return null
@@ -484,7 +494,7 @@ export async function claimAllGrowthTasks(
       run.notClaimable += 1
       continue
     }
-    const outcome = await claimGrowthTask(credential, product, task, fetcher)
+    const outcome = await claimGrowthTask(credential, product, task, fetcher, onPolicyBlock)
     if (outcome.kind === 'claimed') {
       run.claimed.push({ task, credit: outcome.credit, energy: outcome.energy })
       run.gained.credit += outcome.credit

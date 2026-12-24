@@ -22,6 +22,7 @@ import {
 import { RefreshScheduler } from './refresh.js'
 import type { BuddyCredential, BuddyRemoteModel } from './buddy.js'
 import { AccountPool } from './account-pool.js'
+import { isAccountIsolated } from './account-risk.js'
 import { CODEBUDDY, type BuddyProduct } from './product.js'
 import {
   refreshAccountWithReconcile,
@@ -443,6 +444,9 @@ export class BuddyAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
+      // 上游已停服（serviceStopped）、风控冷却中或风控自动停用的账号
+      // 不再后台轮转 refresh_token：用户显式重新启用会清除隔离记录。
+      if (isAccountIsolated(entry)) continue
       // enabled 与续期无关（见方法注释）；这里也不看池里的 refreshable。
       try {
         const ref = credentialRef(entry.credentialRef)

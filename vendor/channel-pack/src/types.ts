@@ -69,6 +69,21 @@ export interface ProviderAccountEntry {
    */
   serviceStopped?: { at: number; text: string }
   /**
+   * 账号级风控隔离记录（如 buddy 11140 安全策略拦截反复命中）。
+   *
+   * 与模型级 `modelRateLimits` 不同：这里跨模型生效，7 天内命中次数逐次升级
+   * 冷却（30 分钟 → 2 小时 → 24 小时），第三次起同时置 `enabled: false`，
+   * 避免网关继续拿同一账号撞上游风控。用户显式重新启用时清除。
+   */
+  riskControl?: {
+    hits: number
+    windowStartedAt: number
+    lastAt: number
+    until: number
+    parked: boolean
+    text: string
+  }
+  /**
    * 用户自由分组标签（仅做展示与过滤）。
    *
    * ⚠️ **不参与任何选路逻辑**：自动选号、限流换号、粘性锚点都只看

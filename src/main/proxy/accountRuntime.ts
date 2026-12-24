@@ -101,16 +101,15 @@ interface ModelFlowState {
 }
 
 const FLOW_WINDOW_MS = 60 * 1000
-const DEFAULT_MODEL_CONCURRENCY = 4
+const DEFAULT_MODEL_CONCURRENCY = 8
 /**
- * 下限 2 而不是 1：乘性降速把 4 打到 1 后，一条卡首字的慢流就占死唯一名额，
- * 同模型的其余请求全部本地 429（2026-11-11 codearts 429 风暴实测：10:59:45
- * 起 23s 内四连 502 把 4→2→1，此后 57–102s 的假死流轮流独占，恢复条件
- * ——5 连净成功且距上次降速 30s——要数分钟才够得到）。保底 2 让收缩态始终
- * 留一条并行活路，代价只是上游真限流时多打一路。
+ * 下限 4 而不是 2：乘性降速把 8 打到 4 后，一条卡首字的慢流不会独占所有名额，
+ * 同模型的其余请求仍有活路不会全部本地 429（dsh 21 位分析师并发时 4 的缺省
+ * 上限瞬间被打满，产生大量 local_concurrency_limit 429）。保底 4 让收缩态始终
+ * 留多条并行活路，代价只是上游真限流时多打几路。
  */
-const MIN_MODEL_CONCURRENCY = 2
-const MAX_MODEL_CONCURRENCY = 16
+const MIN_MODEL_CONCURRENCY = 4
+const MAX_MODEL_CONCURRENCY = 24
 /** 最多保留多少个 (账号, 模型) 流控档；自定义模型名不能把表撑大。 */
 const MAX_MODEL_FLOWS = 512
 /**

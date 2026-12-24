@@ -17,6 +17,7 @@ import { QwenworkProtocolAdapter } from './qwenwork-adapter.js'
 import { QwenworkCatalogStore } from './qwenwork-catalog.js'
 import { QwenworkSignerSession } from './qwenwork-session.js'
 import { allAccountsRateLimitedForModel } from './account-pool.js'
+import { isAccountStoppedMessage, parkStoppedAccount } from './account-stop.js'
 import type { AccountPool } from './account-pool.js'
 import {
   isModelSaturationError,
@@ -117,7 +118,7 @@ export interface QwenworkLlmOptions {
   accountPool?: Pick<
     AccountPool,
     'getAvailableAccount' | 'updateModelRateLimit' | 'listAccountsByProvider'
-  >
+  > & Partial<Pick<AccountPool, 'updateAccount' | 'findAccountIdByIdentityField'>>
   /** 显式给出当前账号；缺省时无法把限流标记归属到池条目。 */
   currentAccountId?: (modelId: string, credential: QwenworkCredential) => Promise<string | undefined>
   /** 换号入口；缺省时用 accountPool.getAvailableAccount。 */
@@ -327,6 +328,25 @@ export class QwenworkLlmAdapter extends LlmAdapter {
           }
         }
       } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error)
+        if (!options.signal?.aborted && isAccountStoppedMessage(rawMessage)) {
+          const pool = this.options.accountPool
+          let stoppedId = rotation?.currentId
+          if ((stoppedId === undefined || stoppedId === '') && pool?.findAccountIdByIdentityField !== undefined) {
+            const found = await pool.findAccountIdByIdentityField(QWENWORK.id, 'token', credential.token)
+              .catch(() => '')
+            if (found.length > 0) stoppedId = found
+          }
+          await parkStoppedAccount(pool, stoppedId || undefined, rawMessage)
+          const status = typeof (error as { status?: unknown }).status === 'number'
+            ? (error as { status: number }).status
+            : 403
+          throw new LlmError(
+            `千问办公：上游已停止为该账号服务（${rawMessage.slice(0, 200)}）`,
+            'AUTH',
+            { status: status >= 400 ? status : 403, cause: error instanceof Error ? error : undefined },
+          )
+        }
         if (error instanceof LlmError) throw error
         // 协议层把上游信封里的机读事实挂在错误上（SSE 帧的 code/status、HTTP 状态）；
         // 只搬文案会把「上游明确说 400」变成宿主眼里的无状态 502，auto 路由随后把

@@ -192,3 +192,74 @@ test('buddy-adapter.ts 全账号受限抛错带 status=429 与解禁时刻', () 
     /allAccountsRateLimitedForModel\([\s\S]{0,400}?'QUOTA_EXCEEDED',\s*\{\s*status: 429,[\s\S]{0,200}providerRetryAfterMs/,
   )
 })
+
+test('11140 安全策略拦截走账号级风控标记（不是旧 updateModelRateLimit），并换号重试', async (t) => {
+  const BuddyAdapter = await loadAdapter(t)
+  const entries = [
+    { id: 'a1', provider: 'buddy', credentialRef: 'BUDDY_1', nickname: 'a1', enabled: true, access_token: 'token-1' },
+    { id: 'a2', provider: 'buddy', credentialRef: 'BUDDY_2', nickname: 'a2', enabled: true, access_token: 'token-2' },
+  ]
+  const riskCalls = []
+  const legacyCalls = []
+  const triedIds = []
+  const pool = {
+    async findAccountIdByCredential(_provider, token) {
+      return entries.find(e => e.access_token === token)?.id ?? ''
+    },
+    listAccountsByProvider(provider) {
+      return entries.filter(e => e.provider === provider)
+    },
+    async getAvailableAccount(_provider, _model, tried = new Set()) {
+      const next = entries.find(e => e.enabled && !tried.has(e.id))
+      if (!next) return null
+      triedIds.push(next.id)
+      return {
+        entry: next,
+        credential: { access_token: next.access_token, expires_at: String(Date.now() + 3_600_000) },
+      }
+    },
+    async recordAccountPolicyBlock(accountId, modelId, body) {
+      riskCalls.push({ accountId, modelId, body })
+      return { hits: 1, parked: false }
+    },
+    async updateModelRateLimit(accountId, modelId, resetAtMs) {
+      legacyCalls.push({ accountId, modelId, resetAtMs })
+    },
+  }
+  let fetchCalls = 0
+  const sse = [
+    'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+    'data: [DONE]\n\n',
+  ].join('')
+  const adapter = new BuddyAdapter({
+    credentialRef: 'BUDDY_ACCESS_TOKEN',
+    resolveCredential: async () => ({ access_token: 'token-1', expires_at: String(Date.now() + 3_600_000) }),
+    refresh: async () => {},
+    accountPool: pool,
+    fetchImpl: async () => {
+      fetchCalls += 1
+      if (fetchCalls === 1) {
+        return new Response(JSON.stringify({
+          code: 11140,
+          msg: 'request illegal',
+          displayMsg: { zh: '请求被安全审核拦截' },
+        }), { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+  })
+  for await (const _chunk of adapter.stream({
+    model: 'deepseek-v4.1-flash',
+    messages: [textMessage('user', 'hi')],
+  })) {
+    // 消费完成即可；下方断言换号与风控账本。
+  }
+  assert.equal(fetchCalls, 2)
+  assert.deepEqual(triedIds, ['a2'])
+  assert.equal(riskCalls.length, 1)
+  assert.equal(riskCalls[0].accountId, 'a1')
+  assert.equal(riskCalls[0].modelId, 'deepseek-v4.1-flash')
+  assert.match(riskCalls[0].body, /11140/)
+  assert.deepEqual(legacyCalls, [], '池支持账号级风控时不得退回旧模型级标记')
+})

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
+import { isAccountIsolated } from './account-risk.js'
 import type { AccountPool } from './account-pool.js'
 import { COMATE } from './comate-product.js'
 import {
@@ -179,6 +180,7 @@ export class ComateAuth extends Service {
 
   private async firstUsableCredential(pool: AccountPool): Promise<ComateCredential | undefined> {
     for (const entry of pool.listAccountsByProvider(COMATE.id)) {
+      if (isAccountIsolated(entry)) continue
       const resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef))
       if (!resolved) continue
       const credential = parseComateCredential(resolved.value)

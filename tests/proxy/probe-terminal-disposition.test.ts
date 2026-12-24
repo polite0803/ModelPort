@@ -71,6 +71,21 @@ test('四类确定性回答各归其终局，主语是账号的那两类才升�
   assert.equal(classifyProbeTerminal({ status: 400, errorText: SILICONFLOW_TEXT })?.evidence, SILICONFLOW_TEXT)
 })
 
+test('模型暂无可用推理服务判为模型级终局，429/408/524 仍不得终局', () => {
+  const scope = classifyProbeTerminal({ status: 400, errorText: '暂无可用推理服务，请稍后再试' })
+  assert.equal(scope?.reason, 'model-not-supplied')
+  assert.equal(scope?.scope, 'model')
+  assert.equal(
+    classifyProbeTerminal({ status: 500, errorText: 'no available inference service' })?.reason,
+    'model-not-supplied',
+  )
+  assert.equal(classifyProbeTerminal({ status: 429, errorText: '暂无可用推理服务' }), undefined)
+  assert.equal(classifyProbeTerminal({ status: 408, errorText: '暂无可用推理服务' }), undefined)
+  assert.equal(classifyProbeTerminal({ status: 524, errorText: '暂无可用推理服务' }), undefined)
+  // 普通瞬态错误不得混入模型不可用终局
+  assert.equal(classifyProbeTerminal({ status: 503, errorText: 'inference service timed out' }), undefined)
+})
+
 test('429 的每日免费额度永不终局：它会自己重置', () => {
   // 这条是区分度的钉子 —— 把 `free_daily_limit` 当终局，明天它就再也探不到了。
   assert.equal(classifyProbeTerminal({ status: 429, errorText: BAZAAR_TEXT }), undefined)

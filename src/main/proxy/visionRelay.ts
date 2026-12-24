@@ -24,6 +24,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { capabilityOfCandidate, profileRequest } from './autoRouting.ts'
 import type { PoolStrategyCandidate } from './autoRouting.ts'
 import { isUpstreamCatalogMissError, parseRetryAfterSeconds } from './failover.ts'
+import { isCatalogMissCoolingDown } from './modelCatalogCooldown.ts'
 import { getAggregateEntry } from '../providers/aggregate/registry.ts'
 import { aggregateCostOf } from '../../shared/aggregateCost.ts'
 import { normalizeVisionRelay, type VisionRelaySettings } from '../../shared/visionRelayConfig.ts'
@@ -89,8 +90,9 @@ export function relayFailureCooldownMs(
       ms = Math.min(RELAY_FAILURE_COOLDOWN_MAX_MS, Math.max(ms, Math.round(seconds * 1000)))
     }
   }
-  // 目录缺失是确定性失败，不因短 60 s 反复撞墙：给一个更长的冷却。
-  if (status === 400 && isUpstreamCatalogMissError(error)) {
+  // 目录缺失 / 模型暂无可用推理服务是确定性失败，不因短 60 s 反复撞墙：
+  // 无论上游把这句话装在 400、403 还是 5xx 里，都给更长的冷却。
+  if (isUpstreamCatalogMissError(error)) {
     ms = 10 * 60_000
   }
   return ms
@@ -395,7 +397,9 @@ export function activeRelayReaders(
   now: number = Date.now(),
 ): RelayReader[] {
   return chain.filter(reader =>
-    !isRelayReaderCoolingDown(reader, now) || cacheHas(cacheKeyOf(url, reader.displayName))
+    (!isRelayReaderCoolingDown(reader, now)
+      && !isCatalogMissCoolingDown(reader.providerId, reader.actualModelId, now))
+    || cacheHas(cacheKeyOf(url, reader.displayName))
   )
 }
 

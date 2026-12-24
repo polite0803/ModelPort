@@ -412,6 +412,24 @@ test('worker 的 model.rateLimits rpc 必须剥 provider 前缀再查限流键',
   )
 })
 
+test('目录缺失 / 暂无可用推理服务：不原地重试、不把 429 记成账号冷却，并在出口写目录冷却', () => {
+  assert.match(
+    forwarderSource,
+    /if \(isUpstreamCatalogMissError\(result\.error\)\)\s*\{\s*break\s*\}/,
+    '同目标 5xx 原地重试循环必须在目录缺失时停止，避免反复打同一不可用模型',
+  )
+  assert.match(
+    forwarderSource,
+    /lastStatus === 429 && !lastLocalAdmissionRejected && !isUpstreamCatalogMissError\(lastError\)/,
+    '模型不可用包装成 429 时不得惩罚账号冷却',
+  )
+  assert.match(
+    forwarderSource,
+    /const error = lastError \|\| 'Request failed after retries'[\s\S]{0,500}?if \(isUpstreamCatalogMissError\(error\)\) \{\s*recordCatalogMiss\(provider\.id, actualModel\)/,
+    '探测 / 读图器直接调用 forwardChatCompletion 时也要落 (provider, model) 冷却',
+  )
+})
+
 test('forwarder 的换家判据必须接上：超限 400 参与换家，普通 400 仍然直接失败', () => {
   // 钉调用点：forwardFirstReachable 在 4xx 判定之前先查「换一家就能成」的那几类
   // （工具数超限 + 历史缺 reasoning_content + 渠道目录不认这个模型 + 强制 tool_choice
@@ -1156,9 +1174,18 @@ test('风控拦截属人工介入类，凭据类不算风控', () => {
   assert.equal(isChannelHumanRequiredFailure('workbuddy: 请求被拦截，请重新发送 request illegal'), true)
   assert.equal(isChannelRiskControlFailure('qoder: no usable credential; log in first'), false)
   assert.equal(isChannelHumanRequiredFailure('qoder: no usable credential; log in first'), true)
-  // 负样本：普通正文、限流、目录不认模型都不命中。
+  // 账号级停服 / 风控文案同样按风控归类，换家而不惩罚账号。
+  assert.equal(isChannelRiskControlFailure('workbuddy: 账号已停止提供服务'), true)
+  assert.equal(isChannelRiskControlFailure('qoder: 账号被封禁，违反用户协议'), true)
+  assert.equal(isChannelRiskControlFailure('comate: account suspended for abuse detected'), true)
+  assert.equal(isChannelRiskControlFailure('doubao: 账号异常'), true)
+  // 负样本：普通正文、限流、目录不认模型、11128 与普通 403 都不命中。
   assert.equal(isChannelRiskControlFailure('模型不存在或已停用'), false)
   assert.equal(isChannelRiskControlFailure('The safety of your request was reviewed.'), false)
+  assert.equal(isChannelRiskControlFailure('workbuddy: {"code":11128,"message":"request illegal"}'), false)
+  assert.equal(isChannelRiskControlFailure('workbuddy: code 11128 官方客户端引导'), false)
+  assert.equal(isChannelRiskControlFailure('403 Forbidden: insufficient quota'), false)
+  assert.equal(isChannelRiskControlFailure('rate limit exceeded'), false)
 })
 
 test('风控类 400 在日志里记成 failover，而不是 fatal', () => {
@@ -1208,6 +1235,14 @@ test('「上游目录不认这个模型」识别：按目录缺失语义判 capa
     '这一家的目录里没有这个模型 —— 与 Unknown model 同一类，换一家就能成')
   assert.ok(isUpstreamCatalogMissError('This model is not available in your region.'),
     '这一家对本账号所在地区供不了这个模型')
+  // ModelScope 账号处罚通知指向的「暂无可用推理服务」：模型级确定不可用，
+  // 换账号无用，也不能留在原地反复重试或惩罚健康的账号凭据。
+  assert.ok(isUpstreamCatalogMissError('暂无可用推理服务，请稍后再试'))
+  assert.ok(isUpstreamCatalogMissError('no available inference service for this model'))
+  assert.ok(isUpstreamCatalogMissError('inference service is unavailable'))
+  // 普通超时/网络瞬断不得误判成目录缺失（要保留原有重试与换号语义）。
+  assert.equal(isUpstreamCatalogMissError('upstream inference service timed out'), false)
+  assert.equal(isUpstreamCatalogMissError('model service temporarily overloaded'), false)
   // 客户端写坏参数/写错名字的 400 仍然不算（换家没有意义）
   assert.equal(isUpstreamCatalogMissError('model not found'), false)
   assert.equal(isUpstreamCatalogMissError("Invalid value for 'tools': maximum number of items is 128."), false)

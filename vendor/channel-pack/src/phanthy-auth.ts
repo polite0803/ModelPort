@@ -6,6 +6,7 @@
  * 2. **失败负缓存**：`PhanthyRefreshTokenExpiredError` 后窗口内不再打刷新端点；
  * 3. **陈旧回写防护**：刷新期间凭据被重新登录换掉时，放弃写回旧会话的结果。
  */
+import { isAccountIsolated } from './account-risk.js'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { AccountPool } from './account-pool.js'
@@ -178,6 +179,7 @@ export class PhanthyAuth extends Service {
     const activePool = pool ?? (this.ctx.get('accountPool') as AccountPool | undefined)
     const accounts = await activePool?.listAccounts(PHANTHY.id) ?? []
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       try {
         const resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef))
         const credential = parsePhanthyCredential(resolved?.value)

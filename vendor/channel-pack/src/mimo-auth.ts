@@ -7,6 +7,7 @@
  */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { isAccountIsolated } from './account-risk.js'
 import type { AccountPool } from './account-pool.js'
 import { MIMO_SERVER, MIMO_USER_AGENT, mimoUsageHeaders, parseMimoCredential, parseMimoQuota, type MimoCredential } from './mimo.js'
 import {
@@ -158,6 +159,7 @@ export async function refreshAllMimo(
 ): Promise<void> {
   const auth = new MimoAuth(ctx, { fetcher })
   for (const entry of await pool.listAccounts(MIMO.id)) {
+    if (isAccountIsolated(entry)) continue
     const credential = await resolveMimoCredential(ctx, entry.credentialRef)
     if (!isMimoCredentialUsable(credential)) {
       if (entry.refreshable) await pool.updateAccount(entry.id, { refreshable: false })

@@ -52,6 +52,7 @@ import { ZCODE_CAPTCHA_FALLBACK } from './zcode-captcha.js'
 import type { CarrierOutcome } from './captcha-carrier.js'
 import type { ZcodeCredential } from './zcode.js'
 import { AccountPool, allAccountsRateLimitedForModel } from './account-pool.js'
+import { earliestAccountRiskUntil, isAccountRiskBlocked } from './account-risk.js'
 import { hasLegacyNamespaceRegistration, settingsOf, suppressAutoSettingsPage } from './settings-compat.js'
 import type { ImageRequestTarget } from './image-budget.js'
 import { buildRaccoonNickname, registerChannelPackRpc } from './channel-pack-rpc.js'
@@ -1338,6 +1339,7 @@ export function apply(ctx: Context, config: {
         if (timer !== undefined) clearTimeout(timer)
       }
     },
+    accountPool: pool,
   })
 
   // ===== 千问办公服务 =====
@@ -1655,6 +1657,7 @@ export function apply(ctx: Context, config: {
     const candidates = pool
       .listAccountsByProvider(options.product.id)
       .filter(a => a.enabled)
+      .filter(a => !isAccountRiskBlocked(a))
       .filter((a) => {
         // 与 `getAvailableAccount` 的限流判据保持一致（空 modelId = 不过滤）。
         const key = options.modelId ?? ''
@@ -1734,22 +1737,28 @@ export function apply(ctx: Context, config: {
         // `chatcmpl-mwdccvlc-bfc2c8`：刚写下 30 分钟策略冷却，下一笔就报这句假话。
         // 如实报可恢复的冷却（文案里带宿主的「账号池中的账号当前均不可用」判据），
         // 交给宿主的换家与恢复轮，而不是让用户去重新登录。
-        if (pool.listAccountsByProvider(product.id).some(a => a.enabled)) {
+        const providerAccounts = pool.listAccountsByProvider(product.id)
+        const enabledAccounts = providerAccounts.filter(a => a.enabled)
+        const nowMs = Date.now()
+        const riskUntil = earliestAccountRiskUntil(providerAccounts, nowMs)
+        const riskParked = providerAccounts.some(
+          a => a.enabled === false && a.riskControl?.parked === true,
+        )
+        if (enabledAccounts.length > 0 || riskUntil !== undefined || riskParked) {
           const limited = modelId === undefined || modelId.length === 0
             ? undefined
-            : allAccountsRateLimitedForModel(
-                pool.listAccountsByProvider(product.id).filter(a => a.enabled),
-                modelId,
-              )
+            : allAccountsRateLimitedForModel(enabledAccounts, modelId, nowMs)
+          const resetAtMs = limited?.resetAtMs ?? riskUntil
           throw new LlmError(
             `${product.displayName}：账号池中的账号当前均不可用`
-            + `（全部启用账号在 ${modelId ?? '该模型'} 上处于限流或安全策略拦截冷却中，`
-            + '无需重新登录；到期自动恢复，可在 Channel Pack 渠道页查看或重置）。',
+            + `（全部启用账号在 ${modelId ?? '该模型'} 上处于限流或安全策略拦截冷却中`
+            + `${riskParked ? '，部分账号因反复风控已被自动停用' : ''}；`
+            + '无需重新登录，到期自动恢复，或在 Channel Pack 渠道页重新启用/重置）。',
             'QUOTA_EXCEEDED',
             {
               status: 429,
-              ...(limited !== undefined && limited.resetAtMs > Date.now()
-                ? { providerRetryAfterMs: limited.resetAtMs - Date.now() }
+              ...(resetAtMs !== undefined && resetAtMs > nowMs
+                ? { providerRetryAfterMs: resetAtMs - nowMs }
                 : {}),
             },
           )
@@ -2344,6 +2353,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
         // 可用「重测/清除」恢复（早期把匿名槽当进程内状态，重启即丢）。
         await pool.updateModelRateLimit(slotId, modelId, resetAtMs)
       },
+      accountPool: pool,
       warn: (message) => ctx.logger.warn(`[channel-pack] ${message}`),
       // ⚠️ 图片字节桥接：Zen 有多个免费模型实测支持图片输入（big-pickle /
       // space-bunny-free / mimo-v2.6 / mimo-v2.5，2026-10-02 真机验证），

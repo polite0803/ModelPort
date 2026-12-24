@@ -10,6 +10,7 @@
  */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { isAccountIsolated } from './account-risk.js'
 import type { AccountPool } from './account-pool.js'
 import { DOUBAO, type DoubaoProduct } from './doubao-product.js'
 import {
@@ -189,6 +190,7 @@ export async function refreshAllDoubao(
 ): Promise<void> {
   const auth = new DoubaoAuth(ctx, { fetcher })
   for (const entry of await pool.listAccounts(DOUBAO.id)) {
+    if (isAccountIsolated(entry)) continue
     const credential = await resolveDoubaoCredential(ctx, entry.credentialRef)
     if (!isDoubaoCredentialUsable(credential)) {
       if (entry.refreshable) await pool.updateAccount(entry.id, { refreshable: false })

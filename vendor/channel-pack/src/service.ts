@@ -1,3 +1,4 @@
+import { isAccountIsolated } from './account-risk.js'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { runLoginFlow, runOAuthFlow, startOAuthFlow, type StartedOAuthFlow } from './login.js'
@@ -480,6 +481,7 @@ export class CodeArtsAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts('codearts')
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       const ref = credentialRef(entry.credentialRef)
       let credential: CodeArtsCredential | undefined
       try {
@@ -638,6 +640,7 @@ export class CodeArtsAuth extends Service {
    */
   private async firstUsableCredential(pool: AccountPool): Promise<CodeArtsCredential | undefined> {
     for (const entry of pool.listAccountsByProvider('codearts')) {
+      if (isAccountIsolated(entry)) continue
       const resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef))
       if (!resolved) continue
       const credential = parseCredential(resolved.value)

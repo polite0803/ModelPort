@@ -20,6 +20,7 @@
  * 故每个 provider 各占一个服务名）。
  */
 
+import { isAccountIsolated } from './account-risk.js'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
@@ -429,6 +430,7 @@ export class LoomyAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       const ref = credentialRef(entry.credentialRef)
       let credential: LoomyCredential | undefined
       try {

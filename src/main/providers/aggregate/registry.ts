@@ -3359,22 +3359,18 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
         "name": "Qwen3.5 35B A3B"
       },
       {
-        "id": "Tencent-Hunyuan/Hy3",
-        "name": "Hunyuan Hy3"
-      },
-      {
         "id": "ZhipuAI/GLM-5.2",
         "name": "GLM 5.2"
       }
     ],
     "authUrl": "https://modelscope.cn/my/myaccesstoken",
     "envVar": "MODELSCOPE_API_KEY",
-    "notes": "ModelScope (魔搭) API-Inference: 2,000 free calls/day total and up to 200 calls/day for one model; the free quota is dynamic with platform capacity (freellmpool port, official free-tier docs checked 2026-07-19). The key is the long-lived ModelScope access token. Domestic CN network friendly. deepseek-ai/DeepSeek-V4-Flash rows are disabled upstream and stay out of the baseline; discovery merges the rest. MiniMax/MiniMax-M3 and stepfun-ai/Step-3.7-Flash were dropped on 2026-11-15: upstream answered 400 'Model id : ... , has no provider supported' for both on 2026-11-14 live traffic (x3 / x1 in the gateway request log; the same wording class hit 11 times on 2026-11-06).",
+    "platformWideModelList": true,
+    "notes": "ModelScope (魔搭) API-Inference: 2,000 free calls/day total and up to 200 calls/day for one model; the free quota is dynamic with platform capacity (freellmpool port, official free-tier docs checked 2026-07-19). The key is the long-lived ModelScope access token. Domestic CN network friendly. The public /v1/models endpoint is a platform-wide catalogue (112 rows on 2026-12-24, including 69 ':auto' aliases, image models and models with no available inference service), NOT this key's callable set; calling unavailable rows repeatedly is what got an account restricted ('暂无可用推理服务' enforcement notice, 2026-12-24). Declare platformWideModelList so online sync never imports that list and keeps the curated baseline; discovery must not merge the rest. MiniMax/MiniMax-M3 and stepfun-ai/Step-3.7-Flash were dropped on 2026-11-15 after 400 'Model id : ... , has no provider supported' on live traffic; Tencent-Hunyuan/Hy3 was dropped on 2026-12-24 for the same wording class and because it is absent from the current upstream /v1/models list.",
     "website": "https://www.modelscope.cn/",
     "freeModelsHint": [
       "Qwen/Qwen3.5-27B",
       "Qwen/Qwen3.5-35B-A3B",
-      "Tencent-Hunyuan/Hy3",
       "ZhipuAI/GLM-5.2"
     ]
   },

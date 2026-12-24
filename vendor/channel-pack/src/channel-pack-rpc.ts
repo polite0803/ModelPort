@@ -23,6 +23,7 @@ import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { AccountPool } from './account-pool.js'
 import { DUPLICATE_NICKNAME_MARK, allAccountsRateLimitedForModel } from './account-pool.js'
 import { normalizeAccountTags } from './account-tags.js'
+import { isAccountIsolated, type AccountPolicyBlockObserver } from './account-risk.js'
 import { isGatewayEnabled } from './openai-gateway/config.js'
 import { collectGatewayModelDetails, collectGatewayModels, toGatewayModelIds, type GatewayModelSource } from './openai-gateway/models.js'
 import type { GatewayEffortView } from './openai-gateway/effort-view.js'
@@ -566,11 +567,29 @@ export interface CreditsEndpointDeps<
    */
   resolve(ref: CredentialRef): Promise<{ value: string } | undefined>
   /** 查询对应渠道的签到状态。 */
-  fetchStatus?: (credential: TCredential, product: TProduct) => Promise<CheckinStatus | null>
+  fetchStatus?: (
+    credential: TCredential,
+    product: TProduct,
+    onPolicyBlock?: AccountPolicyBlockObserver,
+  ) => Promise<CheckinStatus | null>
   /** 执行对应渠道的签到领取。 */
-  claim?: (credential: TCredential, product: TProduct, entry: ProviderAccountEntry) => Promise<ClaimOutcome>
+  claim?: (
+    credential: TCredential,
+    product: TProduct,
+    entry: ProviderAccountEntry,
+    onPolicyBlock?: AccountPolicyBlockObserver,
+  ) => Promise<ClaimOutcome>
   /** 查询对应渠道的积分余额。 */
-  fetchBalance?: (credential: TCredential, product: TProduct) => Promise<CreditBalance | null>
+  fetchBalance?: (
+    credential: TCredential,
+    product: TProduct,
+    onPolicyBlock?: AccountPolicyBlockObserver,
+  ) => Promise<CreditBalance | null>
+  /**
+   * 后台请求命中账号级风控时登记隔离（例如 buddy 11140）。
+   * 单号登记失败由上报层吞掉并告警，不影响其余账号。
+   */
+  onPolicyBlock?: (entry: ProviderAccountEntry, text: string) => void | Promise<void>
   /**
    * 余额查询的**带原因**版本（优先于 {@link fetchBalance}）。
    *
@@ -616,12 +635,20 @@ export async function collectCreditsStatus<TCredential = unknown, TProduct = unk
   const results: RpcCreditsStatusResponse['accounts'] = []
   // 顺序查询，避免并发触发风控
   for (const entry of accounts) {
+    if (isAccountIsolated(entry)) {
+      // 风控隔离或上游停服的账号不再自动请求签到状态接口。
+      results.push({ accountId: entry.id, nickname: entry.nickname, status: null })
+      continue
+    }
+    const onPolicyBlock = deps.onPolicyBlock === undefined
+      ? undefined
+      : (text: string) => deps.onPolicyBlock!(entry, text)
     let status: CheckinStatus | null = null
     try {
       const resolved = await deps.resolve(credentialRef(entry.credentialRef))
       if (resolved !== undefined) {
         const credential = JSON.parse(resolved.value) as TCredential
-        status = await fetchStatus(credential, product)
+        status = await fetchStatus(credential, product, onPolicyBlock)
       }
     } catch (error) {
       // 单个账号的凭据缺失 / JSON 损坏 / 名称非法 / 网络失败都不影响其余账号
@@ -654,17 +681,20 @@ export async function collectClaimResults<TCredential = unknown, TProduct = unkn
   const results: RpcCreditsClaimAllResponse['results'] = []
   const outcomes: ClaimOutcome[] = []
   for (const entry of accounts) {
+    if (isAccountIsolated(entry)) {
+      const parked: ClaimOutcome = { kind: 'inactive', message: '账号已被风控隔离或停用，未发起签到' }
+      outcomes.push(parked)
+      results.push({ accountId: entry.id, nickname: entry.nickname, outcome: parked })
+      continue
+    }
+    const onPolicyBlock = deps.onPolicyBlock === undefined
+      ? undefined
+      : (text: string) => deps.onPolicyBlock!(entry, text)
     // An account the upstream refused to serve stays out of the automated
     // passes: a daily claim is another authenticated request for the same
     // non-official client, issued while nobody is watching. Keyed on
     // `enabled === false` as well, so a user who switches the row back on has
     // explicitly asked to try again and the claims resume with it.
-    if (entry.enabled === false && entry.serviceStopped !== undefined) {
-      const parked: ClaimOutcome = { kind: 'inactive', message: '上游已停止该账号服务，未发起签到' }
-      outcomes.push(parked)
-      results.push({ accountId: entry.id, nickname: entry.nickname, outcome: parked })
-      continue
-    }
     let outcome: ClaimOutcome
     try {
       const resolved = await deps.resolve(credentialRef(entry.credentialRef))
@@ -674,10 +704,10 @@ export async function collectClaimResults<TCredential = unknown, TProduct = unkn
         const credential = JSON.parse(resolved.value) as TCredential
         if (!precheck) {
           // 领取流程自带状态判断（LobsterAI 的 slot/context 检查在 claim 内部）。
-          outcome = await claim(credential, product, entry)
+          outcome = await claim(credential, product, entry, onPolicyBlock)
         } else {
           // 先查状态：活动未开启或今日已领则跳过领取请求，减少无效调用
-          const status = await fetchStatus(credential, product)
+          const status = await fetchStatus(credential, product, onPolicyBlock)
           if (status !== null && !status.active) {
             outcome = { kind: 'inactive', message: '签到活动未开启' }
           } else if (status !== null && status.todayCheckedIn) {
@@ -685,7 +715,7 @@ export async function collectClaimResults<TCredential = unknown, TProduct = unkn
           } else {
             // 状态查询失败（status 为 null）时仍然尝试领取：
             // 无法确认不代表不能领，交给领取接口以响应体 code 定夺。
-            outcome = await claim(credential, product, entry)
+            outcome = await claim(credential, product, entry, onPolicyBlock)
           }
         }
       }
@@ -718,6 +748,7 @@ export async function collectGrowthClaims(
   deps: {
     resolve(ref: CredentialRef): Promise<{ value: string } | undefined>
     warn?(message: string): void
+    onPolicyBlock?: (entry: ProviderAccountEntry, text: string) => void | Promise<void>
   },
 ): Promise<RpcOnboardingClaimAllResponse> {
   const rows: RpcOnboardingClaimAllResponse['accounts'] = []
@@ -731,7 +762,7 @@ export async function collectGrowthClaims(
     gained: { credit: 0, energy: 0 },
   }
   for (const entry of accounts) {
-    if (entry.enabled === false && entry.serviceStopped !== undefined) {
+    if (isAccountIsolated(entry)) {
       rows.push({
         accountId: entry.id,
         nickname: entry.nickname,
@@ -740,11 +771,14 @@ export async function collectGrowthClaims(
         notClaimable: 0,
         gained: { credit: 0, energy: 0 },
         failures: [],
-        error: '上游已停止该账号服务，未发起领取',
+        error: '账号已被风控隔离或停用，未发起领取',
       })
       summary.errors += 1
       continue
     }
+    const onPolicyBlock = deps.onPolicyBlock === undefined
+      ? undefined
+      : (text: string) => deps.onPolicyBlock!(entry, text)
     let run: BuddyGrowthClaimRun | null = null
     let error: string | undefined
     try {
@@ -753,7 +787,7 @@ export async function collectGrowthClaims(
         error = '凭据未配置'
       } else {
         const credential = JSON.parse(resolved.value) as BuddyCredential
-        run = await claimAllGrowthTasks(credential, CODEBUDDY)
+        run = await claimAllGrowthTasks(credential, CODEBUDDY, fetch, onPolicyBlock)
         // `null` 不是「没有任务」：清单没读出来就说没读出来。
         if (run === null) error = '成长任务清单读取失败（凭据可能已失效，请重新登录该账号）'
       }
@@ -810,6 +844,7 @@ export async function collectGrowthAccepts(
   deps: {
     resolve(ref: CredentialRef): Promise<{ value: string } | undefined>
     warn?(message: string): void
+    onPolicyBlock?: (entry: ProviderAccountEntry, text: string) => void | Promise<void>
   },
 ): Promise<RpcOnboardingAcceptAllResponse> {
   const rows: RpcOnboardingAcceptAllResponse['accounts'] = []
@@ -820,11 +855,14 @@ export async function collectGrowthAccepts(
     errors: 0,
   }
   for (const entry of accounts) {
-    if (entry.enabled === false && entry.serviceStopped !== undefined) {
-      rows.push({ accountId: entry.id, nickname: entry.nickname, accepted: 0, untouched: 0, error: '上游已停止该账号服务，未发起接单' })
+    if (isAccountIsolated(entry)) {
+      rows.push({ accountId: entry.id, nickname: entry.nickname, accepted: 0, untouched: 0, error: '账号已被风控隔离或停用，未发起接单' })
       summary.errors += 1
       continue
     }
+    const onPolicyBlock = deps.onPolicyBlock === undefined
+      ? undefined
+      : (text: string) => deps.onPolicyBlock!(entry, text)
     let run: BuddyGrowthAcceptRun | null = null
     let error: string | undefined
     try {
@@ -833,7 +871,7 @@ export async function collectGrowthAccepts(
         error = '凭据未配置'
       } else {
         const credential = JSON.parse(resolved.value) as BuddyCredential
-        run = await acceptAllPendingGrowthTasks(credential, CODEBUDDY)
+        run = await acceptAllPendingGrowthTasks(credential, CODEBUDDY, fetch, onPolicyBlock)
         if (run === null) error = '成长任务清单读取失败（凭据可能已失效，请重新登录该账号）'
       }
     } catch (caught) {
@@ -883,19 +921,22 @@ export async function collectCreditBalances<TCredential = unknown, TProduct = un
   const results: RpcCreditsBalancesResponse['accounts'] = []
   // 顺序查询，避免并发触发风控
   for (const entry of accounts) {
-    // Same avoidance as collectClaimResults. The row is still returned with a
-    // reason, because `balance: null` alone reads as "查询失败" on the panel -
-    // a different fact than "upstream will not serve this account".
-    if (entry.enabled === false && entry.serviceStopped !== undefined) {
+    if (isAccountIsolated(entry)) {
       results.push({
         accountId: entry.id,
         nickname: entry.nickname,
-        enabled: false,
+        enabled: entry.enabled !== false,
         balance: null,
-        error: '上游已停止该账号服务，未发起查询',
+        error: '账号已被风控隔离或停用，未发起查询',
       })
       continue
     }
+    const onPolicyBlock = deps.onPolicyBlock === undefined
+      ? undefined
+      : (text: string) => deps.onPolicyBlock!(entry, text)
+    // Same avoidance as collectClaimResults. The row is still returned with a
+    // reason, because `balance: null` alone reads as "查询失败" on the panel -
+    // a different fact than "upstream will not serve this account".
     let balance: CreditBalance | null = null
     let error: string | undefined
     let note: string | undefined
@@ -915,7 +956,7 @@ export async function collectCreditBalances<TCredential = unknown, TProduct = un
           extra = detailed.extra
           if (balance === null && error === undefined) error = '余额查询失败'
         } else {
-          balance = await fetchBalance(credential, product)
+          balance = await fetchBalance(credential, product, onPolicyBlock)
           // 查询函数以 null 表示"查不到"（网络/业务码异常），与"余额为 0"不同
           if (balance === null) error = '余额查询失败'
         }
@@ -3347,10 +3388,21 @@ function registerChannelPackEndpoints(
           return { ok: false, error: { code: 'bad-request', message: '凭据未配置' } }
         }
         if (req.provider === CODEBUDDY.id) {
+          if (isAccountIsolated(account)) {
+            return {
+              ok: false,
+              error: { code: 'bad-request', message: '账号已被风控隔离或停用，未发起成长任务查询' },
+            }
+          }
           // 成长中心：清单**由服务端下发**，本分支只做只读查询，绝不在此发领取请求
           //（与上面 Loomy/raccoon 那条「面板挂载时会调用它」的约束同一条）。
           const credential = JSON.parse(resolved.value) as BuddyCredential
-          const growthTasks = await fetchGrowthTasks(credential, CODEBUDDY)
+          const growthTasks = await fetchGrowthTasks(
+            credential,
+            CODEBUDDY,
+            fetch,
+            (text) => pool.recordAccountPolicyBlock(account.id, '', text).then(() => undefined),
+          )
           if (growthTasks === null) {
             // ⚠️ 报「读不到」而不是返回空清单：空清单会被界面渲染成「没有可领的任务」，
             // 而真相是凭据失效或网络故障 —— 两者要说的话完全不同。
@@ -3563,6 +3615,9 @@ function registerChannelPackEndpoints(
         const value = await collectGrowthClaims(await pool.listAccounts(req.provider), {
           resolve: (ref) => ctx.credentials.resolve(ref),
           warn: (msg) => ctx.logger?.warn?.(msg),
+          onPolicyBlock: async (entry, text) => {
+            await pool.recordAccountPolicyBlock(entry.id, '', text)
+          },
         })
         return { ok: true, value }
       }
@@ -3591,6 +3646,9 @@ function registerChannelPackEndpoints(
         const value = await collectGrowthAccepts(await pool.listAccounts(req.provider), {
           resolve: (ref) => ctx.credentials.resolve(ref),
           warn: (msg) => ctx.logger?.warn?.(msg),
+          onPolicyBlock: async (entry, text) => {
+            await pool.recordAccountPolicyBlock(entry.id, '', text)
+          },
         })
         return { ok: true, value }
       }
@@ -3692,8 +3750,12 @@ function registerChannelPackEndpoints(
           const value = await collectCreditsStatus<BuddyCredential, typeof CODEBUDDY>(
             buddyAccounts, CODEBUDDY, {
               resolve: (ref) => ctx.credentials.resolve(ref),
-              fetchStatus: (credential, product) => fetchCheckinStatus(credential, product),
+              fetchStatus: (credential, product, onPolicyBlock) =>
+                fetchCheckinStatus(credential, product, fetch, onPolicyBlock),
               warn: (msg) => ctx.logger?.warn?.(msg),
+              onPolicyBlock: async (entry, text) => {
+                await pool.recordAccountPolicyBlock(entry.id, '', text)
+              },
             },
           )
           return { ok: true, value: { accounts: value } satisfies RpcCreditsStatusResponse }
@@ -3929,9 +3991,14 @@ function registerChannelPackEndpoints(
           const value = await collectClaimResults<BuddyCredential, typeof CODEBUDDY>(
             accounts, CODEBUDDY, {
               resolve: (ref) => ctx.credentials.resolve(ref),
-              fetchStatus: (credential, product) => fetchCheckinStatus(credential, product),
-              claim: (credential, product) => claimDailyCheckin(credential, product),
+              fetchStatus: (credential, product, onPolicyBlock) =>
+                fetchCheckinStatus(credential, product, fetch, onPolicyBlock),
+              claim: (credential, product, _entry, onPolicyBlock) =>
+                claimDailyCheckin(credential, product, fetch, onPolicyBlock),
               warn: (msg) => ctx.logger?.warn?.(msg),
+              onPolicyBlock: async (entry, text) => {
+                await pool.recordAccountPolicyBlock(entry.id, '', text)
+              },
             },
           )
           return { ok: true, value }
@@ -4480,8 +4547,12 @@ function registerChannelPackEndpoints(
           const values = await collectCreditBalances<BuddyCredential, BuddyProduct>(
             accounts, product, {
               resolve: (ref) => ctx.credentials.resolve(ref),
-              fetchBalance: (credential, buddyProduct) => fetchCreditBalance(credential, buddyProduct),
+              fetchBalance: (credential, buddyProduct, onPolicyBlock) =>
+                fetchCreditBalance(credential, buddyProduct, fetch, onPolicyBlock),
               warn: (msg) => ctx.logger?.warn?.(msg),
+              onPolicyBlock: async (entry, text) => {
+                await pool.recordAccountPolicyBlock(entry.id, '', text)
+              },
             },
           )
           return {

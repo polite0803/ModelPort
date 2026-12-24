@@ -39,6 +39,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { ProviderAccountEntry } from './types.js'
+import { sanitizeAccountRiskControl } from './account-risk.js'
 import { hasLegacyNamespaceRegistration, readService, settingsOf } from './settings-compat.js'
 
 /** Channel Pack schema namespace（老契约的 settings 命名空间名）。 */
@@ -241,12 +242,15 @@ export function sanitizeAccounts(raw: unknown): ProviderAccountEntry[] {
     if (typeof candidate.id !== 'string' || candidate.id.length === 0) continue
     if (typeof candidate.provider !== 'string' || candidate.provider.length === 0) continue
     if (typeof candidate.credentialRef !== 'string' || candidate.credentialRef.length === 0) continue
+    const { riskControl: rawRiskControl, ...rest } = candidate
+    const riskControl = sanitizeAccountRiskControl(rawRiskControl)
     accounts.push({
-      ...candidate,
+      ...rest,
       enabled: candidate.enabled !== false,
       refreshable: candidate.refreshable !== false,
       nickname: typeof candidate.nickname === 'string' ? candidate.nickname : candidate.id,
       createdAt: typeof candidate.createdAt === 'number' ? candidate.createdAt : Date.now(),
+      ...(riskControl !== undefined ? { riskControl } : {}),
     } as ProviderAccountEntry)
   }
   return accounts

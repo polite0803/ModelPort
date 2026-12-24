@@ -201,15 +201,15 @@ test('tryBeginAttempt：每个 (账号, 模型) 的并发到默认上限后拒�
   const runtime = new AccountRuntime()
   const model = 'm1'
 
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 8; i++) {
     assert.deepEqual(runtime.tryBeginAttempt('a', model, NOW), { ok: true })
   }
   const rejected = runtime.tryBeginAttempt('a', model, NOW)
   assert.equal(rejected.ok, false)
   if (!rejected.ok) assert.ok(rejected.retryAfterMs > 0)
 
-  assert.equal(runtime.snapshot('a', NOW, model).modelInFlight, 4)
-  assert.equal(runtime.snapshot('a', NOW, model).modelLimit, 4)
+  assert.equal(runtime.snapshot('a', NOW, model).modelInFlight, 8)
+  assert.equal(runtime.snapshot('a', NOW, model).modelLimit, 8)
 
   runtime.endAttempt('a', model)
   assert.deepEqual(runtime.tryBeginAttempt('a', model, NOW), { ok: true })
@@ -219,23 +219,22 @@ test('429 拥塞会乘性降并发；连续成功且冷却够了再慢慢加一'
   const runtime = new AccountRuntime()
   const model = 'm1'
 
-  for (let i = 0; i < 4; i++) runtime.tryBeginAttempt('a', model, NOW)
-  for (let i = 0; i < 4; i++) runtime.endAttempt('a', model)
+  for (let i = 0; i < 8; i++) runtime.tryBeginAttempt('a', model, NOW)
+  for (let i = 0; i < 8; i++) runtime.endAttempt('a', model)
   runtime.recordAttemptOutcome('a', model, { success: false, status: 429 }, NOW)
 
-  // 4 -> floor(4*0.7)=2；两次准入后第三次必须被拒
-  assert.deepEqual(runtime.tryBeginAttempt('a', model, NOW + 10), { ok: true })
-  assert.deepEqual(runtime.tryBeginAttempt('a', model, NOW + 10), { ok: true })
+  // 8 -> floor(8*0.7)=5；五次准入后第六次必须被拒
+  for (let i = 0; i < 5; i++) assert.deepEqual(runtime.tryBeginAttempt('a', model, NOW + 10), { ok: true })
   assert.equal(runtime.tryBeginAttempt('a', model, NOW + 10).ok, false)
 
-  for (let i = 0; i < 2; i++) runtime.endAttempt('a', model)
+  for (let i = 0; i < 5; i++) runtime.endAttempt('a', model)
   // 连续成功 5 次后加一档（距上次降速已经超过 30s）
   for (let i = 0; i < 5; i++) {
     runtime.tryBeginAttempt('a', model, NOW + 60_000 + i)
     runtime.endAttempt('a', model)
     runtime.recordAttemptOutcome('a', model, { success: true, totalMs: 1000 }, NOW + 60_000 + i)
   }
-  assert.equal(runtime.snapshot('a', NOW + 61_000, model).modelLimit, 3)
+  assert.equal(runtime.snapshot('a', NOW + 61_000, model).modelLimit, 6)
 })
 
 test('短窗口记录首字 EWMA、429/超时/degraded 比例', () => {
@@ -274,33 +273,33 @@ test('短窗口记录首字 EWMA、429/超时/degraded 比例', () => {
  * 在 5s 降速冷却下把并发 4→2→1 一路打穿，此后 57–102s 的假死流轮流独占
  * 唯一名额，恢复条件（5 连净成功 + 30s）要数分钟才够得到。
  */
-test('一波渠道故障只降一次：冷却窗内的连击 502 不把并发打穿到 1', () => {
+test('一波渠道故障只降一次：冷却窗内的连击 502 不把并发打穿到 floor', () => {
   const runtime = new AccountRuntime()
   const model = 'm1'
 
   for (let i = 0; i < 4; i++) {
     runtime.recordAttemptOutcome('a', model, { success: false, status: 502 }, NOW + i * 6000)
   }
-  assert.equal(runtime.snapshot('a', NOW + 25_000, model).modelLimit, 2, '一波只降一次：4→2')
+  assert.equal(runtime.snapshot('a', NOW + 25_000, model).modelLimit, 5, '一波只降一次：8→5')
 })
 
-test('乘性降速的 floor=2：收缩态永远留一条并行活路，恢复路径不受影响', () => {
+test('乘性降速的 floor=4：收缩态永远留多条并行活路，恢复路径不受影响', () => {
   const runtime = new AccountRuntime()
   const model = 'm1'
 
-  // 第一波 502 → 4→2；冷却窗（30s）过后第二波 502 → floor(2*0.7)=1 → max(2,1)=2
+  // 第一波 502 → 8→floor(8*0.7)=5；冷却窗（30s）过后第二波 502 → floor(5*0.7)=3 → max(4,3)=4
   runtime.recordAttemptOutcome('a', model, { success: false, status: 502 }, NOW)
-  assert.equal(runtime.snapshot('a', NOW + 1, model).modelLimit, 2)
+  assert.equal(runtime.snapshot('a', NOW + 1, model).modelLimit, 5)
   runtime.recordAttemptOutcome('a', model, { success: false, status: 502 }, NOW + 31_000)
-  assert.equal(runtime.snapshot('a', NOW + 31_001, model).modelLimit, 2, '不得降到 1')
+  assert.equal(runtime.snapshot('a', NOW + 31_001, model).modelLimit, 4, '不得降到 4 以下')
 
-  // 恢复照旧：5 连净成功且距上次降速 ≥30s → 2→3
+  // 恢复照旧：5 连净成功且距上次降速 ≥30s → 4→5
   for (let i = 0; i < 5; i++) {
     runtime.tryBeginAttempt('a', model, NOW + 62_000 + i)
     runtime.endAttempt('a', model)
     runtime.recordAttemptOutcome('a', model, { success: true, totalMs: 1000 }, NOW + 62_000 + i)
   }
-  assert.equal(runtime.snapshot('a', NOW + 63_000, model).modelLimit, 3)
+  assert.equal(runtime.snapshot('a', NOW + 63_000, model).modelLimit, 5)
 })
 
 /**

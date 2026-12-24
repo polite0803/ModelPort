@@ -103,6 +103,6 @@ test('WorkBuddy is wired into the pack (store prefix, auth, adapter, login, chec
   assert.match(rpc, /buddy\.refreshAccountCredential\(entry\.credentialRef, pool, entry\.id\)/)
   assert.match(rpc, /workbuddy\.refreshAccountCredential\(entry\.credentialRef, pool, entry\.id\)/)
   // 只有中国版有每日签到；国际版必须显式拒绝而不是静默失败。
-  assert.match(rpc, /claimDailyCheckin\(credential, product\)/)
+  assert.match(rpc, /claimDailyCheckin\(credential, product, fetch, onPolicyBlock\)/)
   assert.match(rpc, /WorkBuddy 国际版不支持每日签到/)
 })

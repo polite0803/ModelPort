@@ -219,6 +219,22 @@ export function classifyProbeTerminal(
     return { reason: 'model-not-supplied', scope: 'model', evidence: evidenceOf(rawText) }
   }
 
+  // 模型当前没有可用推理服务（ModelScope 账号处罚通知的原文是「频繁调用暂无
+  // 可用推理服务」）：这条由模型可用性决定，换账号无用，反复重探只是在撞墙。
+  // 429/408/524 已在上方按时序性失败排除；这里只认明确点出推理服务不可用的原文。
+  if (
+    has(
+      text,
+      '暂无可用推理服务',
+      'has no provider supported',
+      'no available inference service',
+      'inference service is unavailable',
+      'inference service unavailable',
+    )
+  ) {
+    return { reason: 'model-not-supplied', scope: 'model', evidence: evidenceOf(rawText) }
+  }
+
   // 账号级：上游说的是这个账号本身。
   if (
     (status === 403 || status === 401)

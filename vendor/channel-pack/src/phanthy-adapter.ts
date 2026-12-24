@@ -30,6 +30,7 @@ import { PHANTHY, wireOfModel } from './phanthy-product.ts'
 import { PHANTHY_AUTH_HEADERS, type PhanthyCatalogEntry, type PhanthyCredential } from './phanthy.ts'
 import { stripPhanthyApiKey } from './phanthy-client.ts'
 import { registerAdapterIdempotent } from './llm-register-compat.js'
+import { isAccountStoppedMessage, parkStoppedAccount } from './account-stop.js'
 import { contentToText } from './openai-compat.js'
 
 export interface PhanthyAdapterOptions {
@@ -295,28 +296,73 @@ export class PhanthyAdapter extends LlmAdapter {
       throw new LlmError('PhanthyCode 未登录或凭据不可用，请在渠道面板重新登录')
     }
     const signal = options.signal
+    const pool = this.options.accountPool
+    let accountId = await pool?.findAccountIdByIdentityField(
+      PHANTHY.id,
+      'access_token',
+      credential.access_token,
+    )
+    if (accountId === '') accountId = undefined
+    let stoppedError = async (error: unknown, status?: number): Promise<LlmError | undefined> => {
+      const text = error instanceof Error ? error.message : String(error)
+      if (!isAccountStoppedMessage(text)) return undefined
+      await parkStoppedAccount(pool, accountId, text)
+      return new LlmError(
+        `PhanthyCode: 上游已停止为该账号服务（${text.slice(0, 200)}）`,
+        'AUTH',
+        {
+          status: status !== undefined && status >= 400 ? status : 403,
+          ...(error instanceof Error ? { cause: error } : {}),
+        },
+      )
+    }
     let { response, accessToken } = await this.open(credential, body, sessionId, requestId, signal)
+    if (!response.ok) {
+      const initialText = await response.clone().text().catch(() => '')
+      const stopped = await stoppedError(new LlmError(`PhanthyCode HTTP ${response.status}: ${errorBodyMessage(initialText)}`), response.status)
+      if (stopped !== undefined) {
+        await response.body?.cancel().catch(() => {})
+        throw stopped
+      }
+    }
     if (await isExpiredAccess(response)) {
       // 只重试一次；刷新路径自带在途去重与失败负缓存（刷新端点轮换制，重放会吊销会话）。
       await response.body?.cancel().catch(() => {})
-      const refreshed = await this.options.refresh()
+      const refreshed = await this.options.refresh(accountId)
       if (refreshed !== undefined && refreshed.access_token !== accessToken) {
         const retry = await this.open(refreshed, body, sessionId, requestId, signal)
         response = retry.response
         accessToken = retry.accessToken
+        accountId = await pool?.findAccountIdByIdentityField(
+          PHANTHY.id,
+          'access_token',
+          accessToken,
+        )
+        if (accountId === '') accountId = undefined
       }
     }
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new LlmError(`PhanthyCode HTTP ${response.status}: ${errorBodyMessage(text)}`)
+      const error = new LlmError(`PhanthyCode HTTP ${response.status}: ${errorBodyMessage(text)}`, undefined, {
+        status: response.status,
+      })
+      const stopped = await stoppedError(error, response.status)
+      if (stopped !== undefined) throw stopped
+      throw error
     }
     const inputTokens = options.messages.reduce(
       (sum, message) => sum + Math.ceil(contentToText(message.content).length / 2), 0,
     )
-    if (wire === 'messages') {
-      yield* consumeMessagesSse(response, inputTokens)
-    } else {
-      yield* consumeChatSse(response, inputTokens)
+    try {
+      if (wire === 'messages') {
+        yield* consumeMessagesSse(response, inputTokens)
+      } else {
+        yield* consumeChatSse(response, inputTokens)
+      }
+    } catch (error) {
+      const stopped = await stoppedError(error)
+      if (stopped !== undefined) throw stopped
+      throw error
     }
   }
 }

@@ -9,6 +9,7 @@
  * 见 `refreshAll` 的注释）。
  */
 
+import { isAccountIsolated } from './account-risk.js'
 import { Service } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { Context } from '@deepseek-ai/cordis'
@@ -282,6 +283,7 @@ export class MinimaxAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       let credential: MinimaxCredential | undefined
       try {
         const ref = credentialRef(entry.credentialRef)

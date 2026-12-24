@@ -264,6 +264,9 @@ test('读图器失败冷却：429 用 Retry-After、目录缺失更长、其余�
     relayFailureCooldownMs(400, 'Model id : Qwen/Qwen3.5-27B , has no provider supported', undefined),
     600_000,
   )
+  // 「暂无可用推理服务」无论包在哪个状态码里，也按模型级目录缺失长冷却
+  assert.equal(relayFailureCooldownMs(500, '暂无可用推理服务', undefined), 600_000)
+  assert.equal(relayFailureCooldownMs(503, 'no available inference service', undefined), 600_000)
   // 普通 400 不算坏读图器（只有目录缺失才长冷却）
   assert.equal(relayFailureCooldownMs(400, 'invalid max_tokens', undefined), 60_000)
   assert.equal(relayFailureCooldownMs(502, 'upstream timeout', undefined), 60_000)
@@ -296,4 +299,23 @@ test('读图器冷却：同模型不同 provider 独立；到期自动回池；�
   clearRelayReaderCooldowns()
   assert.equal(isRelayReaderCoolingDown(buddy, now + 1_000), false)
   clearVisionRelayCache()
+})
+
+test('目录缺失冷却接入读图器候选过滤（模型不可用不再每次被选中）', async () => {
+  const { clearCatalogMissCooldowns, recordCatalogMiss } = await import('../../src/main/proxy/modelCatalogCooldown.ts')
+  clearCatalogMissCooldowns()
+  clearRelayReaderCooldowns()
+  const now = Date.UTC(2026, 11, 24, 12, 0, 0)
+  const scope = reader({ providerId: 'modelscope', displayName: 'modelscope/SpaceBunny', actualModelId: 'SpaceBunny' })
+  const other = reader({ providerId: 'zai_api', displayName: 'zai_api/glm-4.6v-flash', actualModelId: 'glm-4.6v-flash' })
+  recordCatalogMiss('modelscope', 'SpaceBunny', now)
+  assert.deepEqual(
+    activeRelayReaders([scope, other], 'data:image/png;base64,AAAA', now + 1).map(item => item.providerId),
+    ['zai_api'],
+  )
+  assert.deepEqual(
+    activeRelayReaders([scope, other], 'data:image/png;base64,AAAA', now + 6 * 60 * 60 * 1000).map(item => item.providerId),
+    ['modelscope', 'zai_api'],
+  )
+  clearCatalogMissCooldowns()
 })

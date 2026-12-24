@@ -220,6 +220,14 @@ export function isChannelModelUnavailableError(message: string | undefined): boo
 const UPSTREAM_CATALOG_MISS_PATTERNS: readonly RegExp[] = [
   // ModelScope：`Model id : Tencent-Hunyuan/Hy3 , has no provider supported`
   /has\s+no\s+provider\s+supported/i,
+  // ModelScope / 同型聚合平台：账号处罚通知的原文是「频繁调用暂无可用推理服务
+  // 的模型」。模型当前没有可用推理服务（或说 no available inference service）
+  // 是模型级确定性结论，不是账号健康度：继续换账号/原地重试只会把同一行反复
+  // 打给平台并放大风控。口径收窄到明确点出「推理服务不可用」的短语。
+  /暂无可用推理服务/,
+  /(?:no|not?\s+any)\s+available\s+inference\s+service/i,
+  /\binference\s+service\s+(?:is\s+)?unavailable\b/i,
+  /\b(?:model|provider)\s+has\s+no\s+available\s+inference\s+service\b/i,
   // BazaarLink：`Unknown model: mimo-v2.5-pro. This model is not in our catalog.`
   /(?:unknown|invalid)\s+model\b/i,
   /\bnot\s+in\s+(?:our|the)\s+catalog\b/i,
@@ -871,9 +879,16 @@ export function isRecoverableChannelFailure(message: string | undefined): boolea
  */
 export function isChannelRiskControlFailure(message: string | undefined): boolean {
   if (!message) return false
-  return /request illegal/i.test(message)
+  if (/"code"\s*:\s*11128\b|\bcode\s+11128\b/.test(message)) return false
+  return /"code"\s*:\s*11140\b/.test(message)
+    || /request illegal/i.test(message)
     || message.includes('请求被拦截')
     || /安全审核|safety review/i.test(message)
+    // 上游明确对账号级停止/风控处置（与 channel-pack account-stop.ts 同口径）。
+    || /停止提供服务|停止服务|不再提供服务/.test(message)
+    || /账号(?:已被|被)?封禁|账号已封停|账号已被冻结|账号已被停用|违规使用|违反用户协议/.test(message)
+    || /账号异常|账号违规|账号存在风险|账号风险|账号存在异常行为|账号违规操作|账号已被限制|账号被限制/.test(message)
+    || /account suspended|account banned|account disabled|account terminated|abuse detected|account at risk|account under review|suspicious activity|unusual activity (?:detected )?on this account|terms of service violation|service has been stopped|stopped providing service/i.test(message)
 }
 
 /**

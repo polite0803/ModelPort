@@ -130,9 +130,10 @@ test('落库失败不能把上游错误替换成本地错误', async () => {
 
 test('接线齐备：每条带账号池的适配器都调用了共享判据', async () => {
   const adapters = [
-    'buddy-adapter.ts', 'cline-adapter.ts', 'gemini-adapter.ts', 'loomy-adapter.ts',
-    'minimax-adapter.ts', 'opencode-adapter.ts', 'qoder-adapter.ts', 'raccoon-adapter.ts',
-    'trae-adapter.ts', 'zcode-adapter.ts',
+    'buddy-adapter.ts', 'cline-adapter.ts', 'comate-adapter.ts', 'doubao-adapter.ts',
+    'gemini-adapter.ts', 'loomy-adapter.ts', 'mimo-adapter.ts', 'minimax-adapter.ts',
+    'nuwax-adapter.ts', 'opencode-adapter.ts', 'phanthy-adapter.ts', 'qoder-adapter.ts',
+    'qwenwork-llm.ts', 'raccoon-adapter.ts', 'trae-adapter.ts', 'zcode-adapter.ts',
   ]
   for (const file of adapters) {
     const source = readFileSync(join(VENDOR_SRC, file), 'utf8')

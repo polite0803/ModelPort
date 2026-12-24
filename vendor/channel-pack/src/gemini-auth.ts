@@ -13,6 +13,7 @@
  * 本方法**不看 `enabled`**：停用只应影响账号池的自动选号，不该让凭据烂掉。
  */
 
+import { isAccountIsolated } from './account-risk.js'
 import { Service } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { Context } from '@deepseek-ai/cordis'
@@ -254,6 +255,7 @@ export class GeminiAuth extends Service {
   async refreshAll(pool: AccountPool): Promise<void> {
     const accounts = await pool.listAccounts(this.product.id)
     for (const entry of accounts) {
+      if (isAccountIsolated(entry)) continue
       const ref = credentialRef(entry.credentialRef)
       let credential: GeminiCredential | undefined
       try {
@@ -373,6 +375,7 @@ export class GeminiAuth extends Service {
     }
 
     for (const entry of entries) {
+      if (isAccountIsolated(entry)) continue
       try {
         const ref = credentialRef(entry.credentialRef)
         const resolved = await this.ctx.credentials.resolve(ref)

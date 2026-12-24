@@ -738,6 +738,13 @@ export class RequestForwarder {
         break
       }
 
+      // 目录缺失 / 模型暂无可用推理服务是模型级确定性结论：换账号或原地重试
+      // 只会把同一行再打给上游（ModelScope 已因反复调用此类模型限制账号）。
+      // 不原地重试，交给 auto 换一家并记 (provider, model) 冷却。
+      if (isUpstreamCatalogMissError(result.error)) {
+        break
+      }
+
       // 凭据类 502 也不重试，理由与 429 那一段同构但更强：它不是「隔一会儿就
       // 好」，而是「要人来处理」（重新登录 / 补 Key / 换出口 IP）。重试等于把同一
       // 笔等待再付一遍 —— 宿主截止时间 60s 时，一次多余重试就是把 60s 变成 120s。
@@ -759,7 +766,7 @@ export class RequestForwarder {
     // 渠道包上报的 `providerRetryAfterMs` 已经在 bridge → forwardAccountChannel → ForwardResult.retryAfter
     // 里透下来了（秒字符串），这里解析成毫秒数喂进冷却，取「自己指数退避」与「上游时刻」更晚的那个。
     // 本地准入拒绝不是上游 429，不能给它记冷却。
-    if (lastStatus === 429 && !lastLocalAdmissionRejected) {
+    if (lastStatus === 429 && !lastLocalAdmissionRejected && !isUpstreamCatalogMissError(lastError)) {
       let retryAfterMs: number | undefined
       if (typeof lastRetryAfter === 'string') {
         const parsed = Number.parseInt(lastRetryAfter, 10)
@@ -777,6 +784,12 @@ export class RequestForwarder {
     }
 
     const error = lastError || 'Request failed after retries'
+    // 模型级不可用（目录缺失 / 暂无可用推理服务）也在请求出口记冷却：探测与读图器
+    // 直接调用 forwardChatCompletion，不经过 forwardFirstReachable 的那次记录。
+    // 这样批量探测、读图器和 auto 选路看到的是同一份冷却，不会各自重撞。
+    if (isUpstreamCatalogMissError(error)) {
+      recordCatalogMiss(provider.id, actualModel)
+    }
     // 客户端取消不是上游故障：Axios 的中止错误没有 response，status 会是
     // undefined，换家循环会把它当网络错误继续试、账号还会被记一次失败。
     // 统一落成 400（与账号渠道的客户端断开分支同义），让环立刻停手。

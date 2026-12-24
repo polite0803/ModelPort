@@ -1256,6 +1256,7 @@ router.post('/completions', async (ctx: Context) => {
             scope: stalePin.scope,
             source: stalePin.source,
             action: stalePin.action,
+            suggestedAction: 'unpin_or_switch',
           },
         },
       }
@@ -1295,6 +1296,7 @@ router.post('/completions', async (ctx: Context) => {
             scope: coolingPin.scope,
             source: coolingPin.source,
             retry_after_seconds: coolingPin.retryAfterSeconds,
+            suggestedAction: 'retry_after_wait',
           },
         },
       }

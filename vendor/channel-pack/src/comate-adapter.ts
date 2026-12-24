@@ -22,6 +22,7 @@ import {
   type PendingToolCall,
 } from './comate-bridge.js'
 import { COMATE } from './comate-product.js'
+import { isAccountStoppedMessage, parkStoppedAccount } from './account-stop.js'
 import {
   COMATE_FREE_MODEL,
   comateClientInfo,
@@ -447,6 +448,30 @@ export class ComateAdapter extends LlmAdapter {
     return `${COMATE.apiOrigin}${COMATE.apiPrefix}${path}`
   }
 
+  /** 上游明确说停止为该账号服务时：停用账号并给出不再重试的确定性错误。 */
+  private async parkIfAccountStopped(
+    text: string,
+    credential: ComateCredential,
+    status?: number,
+    cause?: unknown,
+  ): Promise<LlmError | undefined> {
+    if (!isAccountStoppedMessage(text)) return undefined
+    const accountId = await this.options.accountPool?.findAccountIdByIdentityField(
+      COMATE.id,
+      'license',
+      credential.license,
+    )
+    await parkStoppedAccount(this.options.accountPool, accountId, text)
+    return new LlmError(
+      `comate: 上游已停止为该账号服务（${text.slice(0, 200)}）`,
+      'AUTH',
+      {
+        status: status !== undefined && status >= 400 ? status : 403,
+        ...(cause instanceof Error ? { cause } : {}),
+      },
+    )
+  }
+
   private async postJson(
     path: string,
     credential: ComateCredential,
@@ -460,14 +485,19 @@ export class ComateAdapter extends LlmAdapter {
       signal,
     })
     const text = await response.text()
+    const stopped = await this.parkIfAccountStopped(text, credential, response.status)
+    if (stopped !== undefined) throw stopped
     let body: { code?: number; message?: string; data?: unknown }
     try {
       body = JSON.parse(text) as typeof body
     } catch {
       throw new LlmError(`comate: invalid JSON from ${path} (HTTP ${response.status})`, 'TRANSPORT')
     }
+    const detail = body.message ?? text
+    const stoppedDetail = await this.parkIfAccountStopped(detail, credential, response.status)
+    if (stoppedDetail !== undefined) throw stoppedDetail
     if (!response.ok) {
-      throw new LlmError(`comate: ${path} HTTP ${response.status}: ${body.message ?? text.slice(0, 200)}`, 'TRANSPORT')
+      throw new LlmError(`comate: ${path} HTTP ${response.status}: ${detail.slice(0, 200)}`, 'TRANSPORT')
     }
     if (body.code !== undefined && body.code !== 200) {
       const code = body.code === 401 ? 'MISSING_CREDENTIAL' : body.code === 429 ? 'QUOTA' : 'INVALID_REQUEST'
@@ -708,6 +738,10 @@ export class ComateAdapter extends LlmAdapter {
         try {
           round = yield* this.consumeExecution(payload, credential, options, streamState)
         } catch (error) {
+          if (error instanceof LlmError) {
+            const stopped = await this.parkIfAccountStopped(error.message, credential, error.status, error)
+            if (stopped !== undefined) throw stopped
+          }
           if (!(error instanceof ComateCompressionRequired) && !(error instanceof ComateContextLimitExceeded)) {
             throw error
           }
@@ -858,6 +892,8 @@ export class ComateAdapter extends LlmAdapter {
       } catch {
         // 非 JSON 错误体：保留原文片段
       }
+      const stopped = await this.parkIfAccountStopped(message, credential, response.status)
+      if (stopped !== undefined) throw stopped
       const code = response.status === 401 ? 'MISSING_CREDENTIAL' : response.status === 429 ? 'QUOTA' : 'INVALID_REQUEST'
       throw new LlmError(`comate: execute failed (HTTP ${response.status}): ${message}`, code, {
         status: response.status,

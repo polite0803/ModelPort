@@ -6,6 +6,7 @@ import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { AccountPool, providerCatalogVisible } from './account-pool.js'
+import { isAccountStoppedMessage, parkStoppedAccount } from './account-stop.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { registerAdapterIdempotent } from './llm-register-compat.js'
 import {
@@ -197,7 +198,15 @@ export class MimoAdapter extends LlmAdapter {
 
         let response = await send(cookieHeader)
         if (response.status === 401 || response.status === 403) {
-          await response.body?.cancel()
+          const authText = await response.text().catch(() => '')
+          if (isAccountStoppedMessage(authText)) {
+            await parkStoppedAccount(this.options.accountPool, accountId, authText)
+            throw new LlmError(
+              `mimo: 上游已停止为该账号服务（${authText.slice(0, 200)}）`,
+              'AUTH',
+              { status: response.status },
+            )
+          }
           session.clearServiceToken()
           await session.ensureSession(options.signal)
           const retryCookie = `${session.cookieHeader()}; serviceToken=${session.serviceToken() ?? ''}`
@@ -205,6 +214,14 @@ export class MimoAdapter extends LlmAdapter {
         }
         if (!response.ok) {
           const errorText = await response.text().catch(() => '')
+          if (isAccountStoppedMessage(errorText)) {
+            await parkStoppedAccount(this.options.accountPool, accountId, errorText)
+            throw new LlmError(
+              `mimo: 上游已停止为该账号服务（${errorText.slice(0, 200)}）`,
+              'AUTH',
+              { status: response.status },
+            )
+          }
           throw new LlmError(`mimo: ${errorDetail(errorText)}`, httpErrorCode(response.status), { status: response.status })
         }
         for await (const chunk of consume(response)) {
@@ -213,7 +230,20 @@ export class MimoAdapter extends LlmAdapter {
         }
         return
       } catch (error) {
-        if (options.signal?.aborted || !(error instanceof LlmError)) throw error
+        if (options.signal?.aborted) throw error
+        const message = error instanceof Error ? error.message : String(error)
+        if (isAccountStoppedMessage(message)) {
+          await parkStoppedAccount(this.options.accountPool, accountId, message)
+          throw new LlmError(
+            `mimo: 上游已停止为该账号服务（${message.slice(0, 200)}）`,
+            'AUTH',
+            {
+              status: error instanceof LlmError && error.status !== undefined ? error.status : 403,
+              ...(error instanceof Error ? { cause: error } : {}),
+            },
+          )
+        }
+        if (!(error instanceof LlmError)) throw error
         if (emitted || error.code !== 'QUOTA_EXCEEDED' || attempt === 2 || this.options.nextAccount === undefined) throw error
         const next = await this.options.nextAccount(options.model, tried)
         if (next === undefined || tried.has(next.accountId)) throw error

@@ -92,4 +92,7 @@ test('宿主分类：限流/余额文案不能被映射成 channel_relogin_requi
     isChannelRiskControlFailure('workbuddy: 全部账号均被服务端安全策略拦截 request illegal'),
     true,
   )
+  assert.equal(isChannelRiskControlFailure('workbuddy: 账号已停止提供服务'), true)
+  assert.equal(isChannelRiskControlFailure('workbuddy: {"code":11128,"message":"request illegal"}'), false)
+  assert.equal(isChannelRiskControlFailure('workbuddy: 403 Forbidden'), false)
 })
