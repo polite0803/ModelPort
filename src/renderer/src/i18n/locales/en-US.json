@@ -313,7 +313,11 @@
     "nearLimit": "Remaining quota is near its limit",
     "providerNameRequired": "Name is required",
     "apiEndpointRequired": "API endpoint is required",
-    "apiEndpointInvalid": "API endpoint is invalid"
+    "apiEndpointInvalid": "API endpoint is invalid",
+    "credit": "Credits",
+    "creditNotQueried": "Not queried",
+    "creditError": "Read failed",
+    "creditFree": "Free"
   },
   "proxy": {
     "title": "Proxy Settings",
@@ -2325,33 +2329,12 @@
     }
   },
   "credits": {
-    "title": "Credits Overview",
-    "description": "Read-only global view of account and aggregate quota. Refreshes on demand only; never polls.",
-    "refresh": "Refresh",
-    "unavailable": "The credits overview API is not available in this build.",
-    "loadFailed": "Failed to load the credits overview.",
-    "empty": "Nothing to show here yet.",
-    "footnote": "Figures are the last-reported snapshots of each provider; this view never queries on its own. Amounts keep their native units and are never converted between one another.",
-    "accounts": "{{count}} account",
-    "disabled": "disabled",
-    "notQueried": "never queried",
-    "asOf": "as of {{at}}",
-    "group_channel": "Account channels",
-    "group_aggregate": "Aggregate providers",
-    "window_fiveHour": "5-hour window",
-    "window_day": "Daily",
-    "window_week": "Weekly",
-    "window_month": "Monthly",
     "unit_credit": "credits",
-    "unit_token": "tokens",
-    "unit_percent": "%",
     "unit_cny": "CNY",
     "status_limited": "limited",
     "status_available": "available",
     "status_no-record": "no record",
-    "status_no-endpoint": "no endpoint",
-    "freeQuota": "Free quota",
-    "freeModelAvailable": "Free model available"
+    "status_no-endpoint": "no endpoint"
   },
   "connect": {
     "title": "Connect to ModelPort gateway",

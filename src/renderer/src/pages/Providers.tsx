@@ -20,10 +20,10 @@ import {
   AddAccountDialog,
   AccountDetail,
   ProviderFilter,
-  CreditsOverview,
 } from '@/components/providers'
 import { ModelEditor } from '@/components/models/ModelEditor'
-import type { 
+import type { ProviderCreditLine } from '@shared/creditsOverview'
+import type {
   Provider, 
   ProviderStatus, 
   BuiltinProviderConfig,
@@ -69,6 +69,21 @@ export function Providers() {
   const [modelEditorProvider, setModelEditorProvider] = useState<{ id: string; name: string } | null>(null)
 
   const [deleteProviderId, setDeleteProviderId] = useState<string | null>(null)
+
+  /**
+   * 卡片上的额度行（`providers:creditSummary`）：只读、零轮询。渠道侧读渠道包
+   * 的 10 分钟 TTL 缓存，聚合侧只读上次手点快照 —— 进页一次调用，没有定时器。
+   * 读不到就保持空表（各卡片显示「未查询」），不重试、不阻塞供应商列表。
+   */
+  const [creditLines, setCreditLines] = useState<Record<string, ProviderCreditLine>>({})
+  useEffect(() => {
+    if (!window.electronAPI?.providers?.creditSummary) return
+    let cancelled = false
+    void window.electronAPI.providers.creditSummary()
+      .then(result => { if (!cancelled) setCreditLines(result.lines) })
+      .catch(error => console.warn('Failed to load provider credit summary:', error))
+    return () => { cancelled = true }
+  }, [])
 
   /**
    * 先把本地表算出来写进 store —— 同步、瞬时，页面不必等渠道 Worker。
@@ -766,8 +781,6 @@ export function Providers() {
         stats={stats}
       />
 
-      <CreditsOverview />
-
       {filteredProviders.length === 0 ? (
         <div className="flex min-h-[320px] items-center justify-center">
           <div className="empty-state">
@@ -791,6 +804,7 @@ export function Providers() {
                 status={store.providerStatuses[provider.id]}
                 accountCount={store.accountCounts[provider.id]?.total || 0}
                 activeAccountCount={store.accountCounts[provider.id]?.active || 0}
+                credit={creditLines[provider.id]}
                 onToggle={handleToggleProvider}
                 onEdit={handleEditProvider}
                 onDelete={(id) => setDeleteProviderId(id)}

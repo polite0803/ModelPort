@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Provider, ProviderStatus } from '@/types/electron'
+import type { ProviderCreditLine } from '@shared/creditsOverview'
 import opencodeIcon from '@/assets/providers/opencode.svg'
 
 const providerIcons: Record<string, string> = {
@@ -35,6 +36,8 @@ interface ProviderCardProps {
   status?: ProviderStatus
   accountCount: number
   activeAccountCount: number
+  /** 卡片额度行（`providers:creditSummary` 的读数）；`undefined` = 该主体无额度概念（内置 / 自定义 Key）。 */
+  credit?: ProviderCreditLine
   onToggle: (id: string, enabled: boolean) => void
   onEdit: (id: string) => void
   onDelete: (id: string) => void
@@ -57,6 +60,7 @@ export function ProviderCard({
   status,
   accountCount,
   activeAccountCount,
+  credit,
   onToggle,
   onEdit,
   onDelete,
@@ -202,7 +206,7 @@ export function ProviderCard({
       </div>
 
       <div className="mt-4 flex items-end justify-between gap-3">
-        <div className="grid flex-1 grid-cols-3 gap-4 text-meta">
+        <div className="grid flex-1 grid-cols-2 gap-4 text-meta lg:grid-cols-4">
           <div className="flex flex-col gap-0.5">
             <span className="text-[var(--text-dim)]">{t('providers.accounts')}</span>
             <span className="font-medium tabular-nums">
@@ -218,6 +222,10 @@ export function ProviderCard({
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-[var(--text-dim)]">{t('providers.authType')}</span>
             <span className="truncate font-medium">{authLabel}</span>
+          </div>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-[var(--text-dim)]">{t('providers.credit')}</span>
+            <CreditValue credit={credit} providerType={provider.type} />
           </div>
         </div>
 
@@ -256,6 +264,64 @@ function getAuthTypeLabel(authType: string): string {
     tongyi_sso_ticket: 'SSO Ticket',
   }
   return labels[authType] || authType
+}
+
+/**
+ * 卡片第四格：额度读数。
+ *
+ * 硬规则：**单位永不换算、快照缺失不是 0**。有数字就带单位原样显示；没有数字
+ * 但有状态（available / limited / no-record / no-endpoint / unsupported）就说状态；
+ * 什么都没有显示「未查询」。`credit === undefined`（内置 / 自定义 Key 供应商，
+ * 无额度概念）整格显示「—」，不编造读数。
+ */
+function CreditValue({ credit, providerType }: { credit?: ProviderCreditLine; providerType: Provider['type'] }) {
+  const { t } = useTranslation()
+  if (credit === undefined) {
+    return (
+      <span className="truncate font-medium text-[var(--text-dim)]">
+        {providerType === 'account' || providerType === 'aggregate' ? t('providers.creditNotQueried') : '—'}
+      </span>
+    )
+  }
+  const unitLabels: Record<string, string> = {
+    credit: t('credits.unit_credit'),
+    token: 'token',
+    percent: '%',
+    cny: t('credits.unit_cny'),
+    USD: 'USD',
+    CNY: 'CNY',
+  }
+  let value: string
+  if (credit.remaining !== undefined) {
+    const unit = unitLabels[credit.unit ?? 'credit'] ?? credit.unit ?? ''
+    value = credit.unit === 'percent'
+      ? `${credit.remaining}${unit}`
+      : `${credit.remaining}${unit !== '' ? ` ${unit}` : ''}`
+  } else if (credit.status !== undefined) {
+    value = t(`credits.status_${credit.status}`, { defaultValue: credit.status })
+  } else if (credit.unsupported === true) {
+    value = t('channels.creditsUnsupported')
+  } else if (credit.error !== undefined) {
+    value = t('providers.creditError')
+  } else {
+    value = t('providers.creditNotQueried')
+  }
+  return (
+    <span
+      className={cn(
+        'truncate font-medium',
+        credit.error !== undefined && 'text-[var(--error)]',
+      )}
+      title={credit.error ?? (credit.mixedUnits === true ? t('channels.creditsMixedNote') : undefined)}
+    >
+      {value}
+      {credit.freeQuota === true && (
+        <span className="ml-1 rounded-full border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+          {t('providers.creditFree')}
+        </span>
+      )}
+    </span>
+  )
 }
 
 export default ProviderCard

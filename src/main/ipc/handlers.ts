@@ -36,11 +36,10 @@ import { ProviderChecker, checkAllProviderStatuses } from '../providers/checker'
 import { CustomProviderManager } from '../providers/custom'
 import { aggregateProviderManager } from '../providers/aggregate'
 import { accountChannelManager } from '../providers/accountChannels/manager'
-import { bareChannelModelId } from '../providers/accountChannels/modelCatalog'
+import { fetchProviderModels } from '../providers/modelCatalog'
 import type { AggregateNetworkErrorKind, AggregateSaveInput } from '../../shared/aggregate'
 import { getBuiltinProviders, getBuiltinProvider } from '../providers/builtin'
 import { oauthManager } from '../oauth/manager'
-import { fetchProviderModels } from '../providers/modelCatalog'
 import { getModelMetadataReport, getResolvedModelMetadata } from '../providers/modelMetadataService'
 import { runModelCapabilityProbe } from '../providers/modelProbeRunner'
 import { testProviderModel } from '../providers/modelTest'
@@ -65,8 +64,8 @@ import type { CatalogBatchSnapshot } from '../../shared/modelCatalogBatch'
 import type { ProbeJobSnapshot, ProbeProgressEvent, ProbeScope } from '../../shared/modelProbe.ts'
 import { PROBE_TOTAL_TIMEOUT_MS } from '../../shared/modelProbe.ts'
 import { schedulerStatus, triggerModelListRefreshNow, configureModelListRefresh } from '../scheduler/modelListRefresh'
-import { buildCreditsOverview } from '../providers/creditsOverview'
-import { channelAccountFreeQuota } from '../../shared/creditsOverview'
+import { assembleProviderCreditLines, channelFreeQuotaOf } from '../providers/creditsOverview'
+import { summarizeChannelCredits, type CreditsBalanceRow } from '../../shared/channels'
 import type { ChannelCredits } from '../../shared/channels'
 import { triggerChannelAccountHealthNow, configureChannelAccountHealth } from '../scheduler/channelAccountHealth'
 import { proxyServer } from '../proxy/server'
@@ -2632,52 +2631,50 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     return { ok: true }
   })
 
-  // 全局额度总览（只读、零轮询）：一次手点查一次聚合入口的快照。
-  // 渠道侧复用 creditsAll，聚合侧只读 store 里的上次手点快照。
-  // 无定时、无开页自动查 —— 「一次点击 = 每个 key 一次 GET」的不变量在聚合页保持不变。
-  registerMainHandler(IpcChannels.CREDITS_OVERVIEW, async () => {
-    // 渠道侧读取单独兜一层：整个 worker 读不到时记成 channelError（页面降级成一行
-    // 说明），单家失败仍在各行 error 里 —— 不把一家的异常升级成整组失败。
-    let channelCredits: Record<string, ChannelCredits> = {}
-    let channelError: string | undefined
-    let channelFreeQuota: Record<string, Record<string, boolean>> = {}
+  // 供应商卡片上的额度行（只读、零轮询）：进页一次调用画完整张表。
+  // 渠道读 `usage.badge` 的宿主 TTL 缓存（缓存冷才逐账号顺序打上游，10 分钟 TTL），
+  // 聚合只读 store 里的上次手点快照，绝不重发 GET —— 「一次点击 = 每个 key 一次 GET」。
+  // 无额度概念的主体（内置 / 自定义 Key）不进返回表：卡片不显示这一行，而不是编 0。
+  registerMainHandler(IpcChannels.PROVIDERS_CREDIT_SUMMARY, async () => {
+    const channelCredits: Record<string, ChannelCredits> = {}
+    const freeQuotaByChannel: Record<string, boolean> = {}
     try {
       const views = await accountChannelManager.list()
-      channelCredits = await accountChannelManager.creditsAll(views.map(view => view.id))
-      // 渠道免费模型（只读模型目录缓存，零上游请求）× 每账号的活跃限流表
-      // → 该账号「有免费模型且未被全封」的判定；缓存冷时 freeModelIds 为空，
-      // 按「无已知免费模型」处理，不附徽章、不猜。
-      for (const view of views) {
-        const freeModels = accountChannelManager.freeModelIds(view.id)
-        if (freeModels.length === 0) continue
-        const byAccount: Record<string, boolean> = {}
-        for (const account of view.accounts.list) {
-          // 限流键归一成裸模型名（包上报可能带 `<channel>/` 前缀），与目录的
-          // 裸 `freeModelIds` 同命名空间，否则查不到、徽章会误报「可用」。
-          const rateLimits = account.rateLimits === undefined
-            ? undefined
-            : Object.fromEntries(
-                Object.entries(account.rateLimits).map(([modelId, at]) => [
-                  bareChannelModelId(view.id, modelId),
-                  at,
-                ]),
-              )
-          const freeQuota = channelAccountFreeQuota(freeModels, rateLimits)
-          if (freeQuota !== undefined) byAccount[account.id] = freeQuota
+      await Promise.all(views.map(async view => {
+        try {
+          // `usage.badge` 在渠道包内有 10 分钟 TTL 缓存；行形状与 `credits.balances`
+          // 一致，直接复用同一折叠函数（单位不折算、百分比取最小、积分/token 分桶）。
+          const badge = await accountChannelManager.rpc('usage.badge', { provider: view.id })
+          if (!badge.ok) throw new Error(badge.error?.message ?? 'usage.badge 调用失败')
+          const value = badge.value as { accounts?: unknown; status?: unknown; note?: unknown }
+          channelCredits[view.id] = summarizeChannelCredits(
+            Array.isArray(value?.accounts) ? value.accounts as CreditsBalanceRow[] : [],
+            value,
+          )
+        } catch (error) {
+          // 单家失败收敛成该渠道的 error 行，不把一家的异常升级成整组失败。
+          channelCredits[view.id] = {
+            reported: 0,
+            accounts: [],
+            error: error instanceof Error ? error.message : '积分查询失败',
+          }
         }
-        if (Object.keys(byAccount).length > 0) channelFreeQuota[view.id] = byAccount
-      }
-    } catch (error) {
-      channelError = error instanceof Error ? error.message : '渠道读取失败'
+        // 免费徽章：渠道免费模型（只读模型目录缓存，零上游请求）× 启用账号的
+        // 活跃限流表；缓存冷时 freeModelIds 为空，按「无已知免费模型」处理，不猜。
+        const freeModels = accountChannelManager.freeModelIds(view.id)
+        if (freeModels.length > 0) {
+          const verdict = channelFreeQuotaOf(view.id, freeModels, view.accounts.list)
+          if (verdict === true) freeQuotaByChannel[view.id] = true
+        }
+      }))
+    } catch {
+      // 整个 worker 读不到：渠道行缺席（各卡片显示「未查询」），聚合行照常返回。
     }
     try {
-      return buildCreditsOverview(channelCredits, channelError, channelFreeQuota)
+      return { lines: assembleProviderCreditLines({ channelCredits, freeQuotaByChannel }) }
     } catch (error) {
-      console.error('[IPC] credits:overview handler error:', error)
-      return {
-        groups: [],
-        error: error instanceof Error ? error.message : '额度总览查询失败',
-      }
+      console.error('[IPC] providers:creditSummary handler error:', error)
+      return { lines: {} }
     }
   })
 

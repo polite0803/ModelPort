@@ -10,6 +10,9 @@
  *    `</｜DSML｜ invoke>` / `</｜DSML｜ calls>`。
  *    `｜` 是 U+FF5C 全角竖线；`DSML｜` 后可带空格；关键字有 `calls` 与 `tool_calls`
  *    两种写法（渠道包 CodeArts 用后者）。
+ *    **竖线数量按变体容忍（`｜+`，左右独立）**：2026-12-25 实测 Nuwax / DeepSeek
+ *    Flash 渠道把特殊 token 写成双侧双竖线 `<｜｜DSML｜｜ invoke …>`——上游对
+ *    token 的切分不保证单根，钉死数量会让整块调用以原文漏进客户端正文。
  *
  * 2. **`<tool_call>` JSON**（relayai 一类「模拟工具」网关的约定格式，实测空工具集
  *    时出现）：`<tool_call>{"name":"…","arguments":{…}}</tool_call>`，也接受
@@ -21,15 +24,16 @@
  */
 
 const BAR = '\uFF5C'
-const HEAD = `<${BAR}DSML${BAR}`
+/** 竖线段：一根以上（上游变体两侧可各多一根，见头注），左右独立计数。 */
+const BARS = `${BAR}+`
 const CALLS_KEYWORD = '(?:tool_calls|calls)'
-const OPEN_AT_START = new RegExp(`^<${BAR}DSML${BAR}\\s*${CALLS_KEYWORD}>`)
-const CLOSE_ANYWHERE = new RegExp(`</${BAR}DSML${BAR}\\s*${CALLS_KEYWORD}>`)
-const CLOSE_AT_START = new RegExp(`^</${BAR}DSML${BAR}\\s*${CALLS_KEYWORD}>`)
-const INVOKE_OPEN = new RegExp(`<${BAR}DSML${BAR}\\s*invoke\\b[^>]*>`, 'g')
-const INVOKE_CLOSE = new RegExp(`</${BAR}DSML${BAR}\\s*invoke>`)
-const PARAM_OPEN = new RegExp(`<${BAR}DSML${BAR}\\s*parameter\\b[^>]*>`, 'g')
-const PARAM_CLOSE = new RegExp(`</${BAR}DSML${BAR}\\s*parameter>`)
+const OPEN_AT_START = new RegExp(`^<${BARS}DSML${BARS}\\s*${CALLS_KEYWORD}>`)
+const CLOSE_ANYWHERE = new RegExp(`</${BARS}DSML${BARS}\\s*${CALLS_KEYWORD}>`)
+const CLOSE_AT_START = new RegExp(`^</${BARS}DSML${BARS}\\s*${CALLS_KEYWORD}>`)
+const INVOKE_OPEN = new RegExp(`<${BARS}DSML${BARS}\\s*invoke\\b[^>]*>`, 'g')
+const INVOKE_CLOSE = new RegExp(`</${BARS}DSML${BARS}\\s*invoke>`)
+const PARAM_OPEN = new RegExp(`<${BARS}DSML${BARS}\\s*parameter\\b[^>]*>`, 'g')
+const PARAM_CLOSE = new RegExp(`</${BARS}DSML${BARS}\\s*parameter>`)
 
 /** `<tool_call>` JSON 形态：开标签与闭标签。 */
 const TOOL_CALL_OPEN = '<tool_call>'
@@ -49,9 +53,26 @@ export function dsmlOpenTokenLength(text: string): number | undefined {
 /** 文本是否可能是 DSML 开标签的前缀（流式判定要按前缀保持缓冲）。 */
 export function isDsmlOpenPrefix(text: string): boolean {
   if (text === '') return true
-  if (HEAD.startsWith(text)) return true
-  if (!text.startsWith(HEAD)) return false
-  const rest = text.slice(HEAD.length).replace(/^\s+/, '')
+  let index = 0
+  if (text[index] !== '<') return false
+  index += 1
+  while (index < text.length && text[index] === BAR) index += 1
+  if (index >= text.length) return true
+  if (index === 1) return false // '<' 后面没有竖线：不是 DSML 形态
+  for (const char of 'DSML') {
+    if (index >= text.length) return true
+    if (text[index] !== char) return false
+    index += 1
+  }
+  let trailingBars = 0
+  while (index < text.length && text[index] === BAR) {
+    trailingBars += 1
+    index += 1
+  }
+  if (index >= text.length) return true
+  if (trailingBars === 0) return false
+  const rest = text.slice(index).replace(/^\s+/, '')
+  if (rest === '') return true
   return ['tool_calls>', 'calls>'].some(keyword => keyword.startsWith(rest))
 }
 
@@ -366,7 +387,7 @@ export const TOOL_CALL_TAGS = { open: TOOL_CALL_OPEN, close: TOOL_CALL_CLOSE }
  * 避免误伤正文里偶尔提到的单个词。
  */
 const DANGLING_CLOSERS = new RegExp(
-  `(?:\\s*</${BAR}DSML${BAR}\\s*parameter>\\s*</${BAR}DSML${BAR}\\s*invoke>\\s*</${BAR}DSML${BAR}\\s*${CALLS_KEYWORD}>)+\\s*$`,
+  `(?:\\s*</${BARS}DSML${BARS}\\s*parameter>\\s*</${BARS}DSML${BARS}\\s*invoke>\\s*</${BARS}DSML${BARS}\\s*${CALLS_KEYWORD}>)+\\s*$`,
 )
 
 /** 尾部是否挂着残缺的闭合标签组。 */

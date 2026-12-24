@@ -214,3 +214,71 @@ test('流式：DSML 与 <tool_call> 连续出现，两种都能还原', () => {
   assert.equal(event.text, '')
   assert.deepEqual(event.calls.map(call => call.name), ['exec_command', 'second'])
 })
+
+/* ------------------------------------------------------------------ *
+ * 双竖线变体（2026-12-25 实测 Nuwax / DeepSeek Flash 渠道）：         *
+ * 两侧各两根 U+FF5C：`<｜｜DSML｜｜ invoke …>`。上游对特殊 token 的   *
+ * 切分不保证单根，竖线数量必须按变体容忍。                            *
+ * ------------------------------------------------------------------ */
+
+const DOUBLE_BAR_BLOCK = [
+  '<｜｜DSML｜｜ calls>',
+  '<｜｜DSML｜｜ invoke name="ToolSearch">',
+  '<｜｜DSML｜｜ parameter name="query" string="true">select:mcp__agents__retry_thread</｜｜DSML｜｜ parameter>',
+  '</｜｜DSML｜｜ invoke>',
+  '</｜｜DSML｜｜ calls>',
+].join('\n')
+
+test('双竖线变体：解析真实泄漏形状', () => {
+  const calls = parseDsmlToolCalls(DOUBLE_BAR_BLOCK)
+  assert.ok(calls)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].name, 'ToolSearch')
+  assert.deepEqual(JSON.parse(calls[0].arguments), { query: 'select:mcp__agents__retry_thread' })
+})
+
+test('双竖线变体：流式整体还原成调用，正文不泄漏标记', () => {
+  const filter = createDsmlContentFilter()
+  let text = ''
+  const names: string[] = []
+  for (let i = 0; i < DOUBLE_BAR_BLOCK.length; i += 5) {
+    const event = filter.push(DOUBLE_BAR_BLOCK.slice(i, i + 5))
+    text += event.text
+    names.push(...event.calls.map(call => call.name))
+  }
+  assert.equal(text, '')
+  assert.deepEqual(names, ['ToolSearch'])
+})
+
+test('双竖线变体：连续两个块各出一条调用', () => {
+  const filter = createDsmlContentFilter()
+  const second = DOUBLE_BAR_BLOCK.replace('select:mcp__agents__retry_thread', 'select:mcp__agents__coordinate_bots')
+  const event = filter.push(`${DOUBLE_BAR_BLOCK}\n\n${second}`)
+  assert.equal(event.text, '')
+  assert.deepEqual(event.calls.map(call => JSON.parse(call.arguments).query), [
+    'select:mcp__agents__retry_thread',
+    'select:mcp__agents__coordinate_bots',
+  ])
+})
+
+test('双竖线变体：单双竖线混排的块内标签都能解析', () => {
+  const mixed = [
+    '<｜｜DSML｜｜ calls>',
+    '<｜DSML｜ invoke name="read_file">',
+    '<｜｜DSML｜ parameter name="path" string="true">a.ts</｜DSML｜ parameter>',
+    '</｜｜DSML｜｜ invoke>',
+    '</｜DSML｜ calls>',
+  ].join('\n')
+  const calls = parseDsmlToolCalls(mixed)
+  assert.ok(calls)
+  assert.deepEqual(calls.map(call => JSON.parse(call.arguments).path), ['a.ts'])
+})
+
+test('双竖线变体：带前言的回合仍锁存纯文本，不解析', () => {
+  const filter = createDsmlContentFilter()
+  const first = filter.push('示例语法如下：')
+  assert.equal(first.text, '示例语法如下：')
+  const rest = filter.push(DOUBLE_BAR_BLOCK)
+  assert.equal(rest.text, DOUBLE_BAR_BLOCK)
+  assert.equal(rest.calls.length, 0)
+})

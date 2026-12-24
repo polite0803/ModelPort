@@ -63,7 +63,7 @@ ModelPort：OpenAI 兼容代理网关的桌面控制台（本地 / WSL / 远程�
   地 `cancel()` 并发 `response.failed`。**先看字符量再看行数**：单行滚到 `REPETITION_RUN_CHARS_LIMIT` 即判。第八类退化
   `output-cap-cutoff`：`length` + 客户端**没**点上限 + 带工具却零调用 ⇒ 残文。§Degenerate Stream Detection。
 - **模型用文本写出的工具调用必须还原成 `tool_calls`，不得进客户端正文。** 两种格式：DSML 标记（`invoke` / `parameter`，根标签
-  `<｜DSML｜ calls>`，关键字 `calls` / `tool_calls`，`｜` 为 U+FF5C）与 `<tool_call>{"name":…,"arguments":…}</tool_call>` JSON
+  `<｜DSML｜ calls>`，关键字 `calls` / `tool_calls`，`｜` 为 U+FF5C 且数量按变体容忍（上游可写双竖线 `<｜｜DSML｜｜ …>`））与 `<tool_call>{"name":…,"arguments":…}</tool_call>` JSON
   （另认 `input` / `tool`+`parameters`）。`dsmlToolCallTap` 只看响应形态：正文在首个非空白前就是调用块、块后再无正文；带前言的
   按纯文本放行。**还原不看调用名是否在声明集合里**（丢掉等于作废模型的决策，由越界审计报）。上游已给结构化调用时正文那份丢弃；
   给完 `[DONE]` 却无 `finish_reason` 时补结束帧。**尾部只有闭合标签的残片要剥掉**，正文保留、整轮按退化记

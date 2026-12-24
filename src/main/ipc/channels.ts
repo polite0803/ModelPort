@@ -275,8 +275,9 @@ export const IpcChannels = {
   // 手动探一次走 triggerNow（逐个启用账号串行 account.test，不查额度）。
   CHANNEL_HEALTH_TRIGGER_NOW: 'channelHealth:triggerNow',
 
-  // 全局额度总览（只读、零轮询）：渠道侧复用 creditsAll，聚合侧只读上次快照。
-  CREDITS_OVERVIEW: 'credits:overview',
+  // 供应商卡片上的额度行（只读、零轮询）：渠道读 usage.badge 的宿主 TTL 缓存，
+  // 聚合只读上次手点快照。进页一次调用，无定时器。
+  PROVIDERS_CREDIT_SUMMARY: 'providers:creditSummary',
 } as const
 
 export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]

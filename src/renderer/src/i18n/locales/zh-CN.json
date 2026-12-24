@@ -313,7 +313,11 @@
     "nearLimit": "剩余额度接近上限",
     "providerNameRequired": "请输入名称",
     "apiEndpointRequired": "请输入 API 地址",
-    "apiEndpointInvalid": "API 地址无效"
+    "apiEndpointInvalid": "API 地址无效",
+    "credit": "额度",
+    "creditNotQueried": "未查询",
+    "creditError": "读取失败",
+    "creditFree": "免费"
   },
   "proxy": {
     "title": "代理设置",
@@ -2325,33 +2329,12 @@
     }
   },
   "credits": {
-    "title": "额度总览",
-    "description": "只读的全局额度视图：账号渠道与聚合供应商的剩余额度。仅在点击时刷新，不做轮询。",
-    "refresh": "刷新",
-    "unavailable": "当前构建未提供额度总览 API。",
-    "loadFailed": "加载额度总览失败。",
-    "empty": "暂无可展示的内容。",
-    "footnote": "以上为各家最近上报的额度快照；不会自行发起查询。金额保持各自原生单位展示，彼此之间不做换算。",
-    "accounts": "{{count}} 个账号",
-    "disabled": "已停用",
-    "notQueried": "从未查询",
-    "asOf": "截至 {{at}}",
-    "group_channel": "账号渠道",
-    "group_aggregate": "聚合供应商",
-    "window_fiveHour": "5 小时窗口",
-    "window_day": "每日",
-    "window_week": "每周",
-    "window_month": "每月",
     "unit_credit": "积分",
-    "unit_token": "token",
-    "unit_percent": "%",
     "unit_cny": "元",
     "status_limited": "受限",
     "status_available": "可用",
     "status_no-record": "无记录",
-    "status_no-endpoint": "无查询端点",
-    "freeQuota": "免费额度",
-    "freeModelAvailable": "免费模型可用"
+    "status_no-endpoint": "无查询端点"
   },
   "connect": {
     "title": "连接到 ModelPort 网关",

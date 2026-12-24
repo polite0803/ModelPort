@@ -58,7 +58,7 @@ import type {
   AggregateSaveInput,
 } from '../../../shared/aggregate'
 import type { AggregateCreditQueryResult } from '../../../shared/aggregateCredit'
-import type { CreditOverviewResult } from '../../../shared/creditsOverview'
+import type { ProviderCreditSummary } from '../../../shared/creditsOverview'
 import type { DeclaredQuotaLimit } from '../../../shared/declaredQuota'
 import type { DockerUpdateCheck, DockerUpdateStatus } from '../../../shared/dockerUpdate'
 import type { DoubaoLoginProgress, MimoLoginProgress, PhanthyLoginProgress } from '../../../shared/api'
@@ -216,6 +216,8 @@ interface ProvidersAPI {
   delete: (id: string) => Promise<boolean>
   checkStatus: (providerId: string) => Promise<ProviderCheckResult>
   checkAllStatus: () => Promise<Record<string, ProviderCheckResult>>
+  /** 供应商卡片上的额度行（只读、零轮询）：渠道读 usage.badge 的宿主 TTL 缓存，聚合只读上次手点快照。 */
+  creditSummary: () => Promise<ProviderCreditSummary>
   duplicate: (id: string) => Promise<Provider>
   export: (id: string) => Promise<string>
   import: (jsonData: string) => Promise<Provider>
@@ -875,8 +877,6 @@ interface ElectronAPI {
   tray: TrayAPI
   modelRefresh: ModelRefreshAPI
   channelHealth: ChannelHealthAPI
-  /** 全局额度总览（只读、零轮询）：渠道侧复用 creditsAll，聚合侧只读上次手点快照。 */
-  creditsOverview: () => Promise<CreditOverviewResult>
 }
 
 declare global {

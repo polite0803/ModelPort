@@ -9,20 +9,25 @@ import {
 /** 尾部暂留上限：够覆盖一组残缺闭合标签（三个标签约 60–80 字），再多就发。 */
 const TAIL_HOLD_LIMIT = 120
 
-/** 残缺闭合标签的开头；只有出现它的前缀才值得暂留，避免暂留正常正文里的 `<`。 */
-const CLOSER_ANCHOR = '</\uFF5CDSML\uFF5C'
-/** 开标签开头：正文里若正在形成完整调用块，同样要暂留（那一支由过滤器处理）。 */
-const OPENER_ANCHOR = '<\uFF5CDSML\uFF5C'
+const BAR = '\uFF5C'
+/**
+ * 尾部「可能是」DSML 标签开头：必须是 `</`? + 竖线段 + `DSML` + 竖线段
+ * 这条形态的**前缀**（各段都允许残缺），竖线数量按变体容忍——上游会把特殊
+ * token 写成双竖线（`</｜｜DSML｜｜ …>`）。正文里 `<div`、`a < b` 这类不匹配。
+ */
+const TAIL_MAYBE_TAG = /^<\/?(?:\uFF5C+)?(?:D(?:S(?:M(?:L(?:\uFF5C+)?)?)?)?)?$/
+/** 已确认越过标签名：`<`/`</` + 竖线段 + `DSML`，后面挂的任意内容都要暂留。 */
+const TAIL_SURE_TAG = new RegExp(`^</?${BAR}+DSML`)
 
 /** 文本尾部可能是标记开头的最长长度；0 表示不需要暂留。 */
 function holdPointOf(text: string): number {
-  const max = Math.min(Math.max(CLOSER_ANCHOR.length, OPENER_ANCHOR.length) + 60, text.length)
+  const max = Math.min(TAIL_HOLD_LIMIT, text.length)
   for (let length = max; length >= 1; length -= 1) {
     // 尾巴里的空白算在标记前面：残片真实形态是 `\n</｜DSML｜ parameter>`。
     const tail = text.slice(text.length - length).replace(/^\s+/, '')
     if (tail === '') continue
-    if (CLOSER_ANCHOR.startsWith(tail) || OPENER_ANCHOR.startsWith(tail)) return length
-    if (tail.startsWith(CLOSER_ANCHOR)) return Math.min(length, TAIL_HOLD_LIMIT)
+    if (TAIL_MAYBE_TAG.test(tail)) return length
+    if (TAIL_SURE_TAG.test(tail)) return Math.min(length, TAIL_HOLD_LIMIT)
   }
   return 0
 }

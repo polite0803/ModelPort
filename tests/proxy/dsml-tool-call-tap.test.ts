@@ -224,3 +224,56 @@ test('正文里出现不完整的单个闭合词不算残片，不被剥', async
   const content = dataFrames(text).map(entry => entry.choices[0].delta.content ?? '').join('')
   assert.equal(content, '文档里提到 parameter 与 invoke 这两个词。', '普通文本逐字保留')
 })
+/* ---------- 双竖线变体（2026-12-25 实测 Nuwax / DeepSeek Flash） ---------- */
+
+const DOUBLE_BAR_DSML = [
+  '',
+  '<｜｜DSML｜｜ calls>',
+  '<｜｜DSML｜｜ invoke name="ToolSearch">',
+  '<｜｜DSML｜｜ parameter name="query" string="true">select:mcp__agents__retry_thread</｜｜DSML｜｜ parameter>',
+  '</｜｜DSML｜｜ invoke>',
+  '</｜｜DSML｜｜ calls>',
+  '',
+].join('\n')
+
+const DOUBLE_BAR_DANGLING = '\n</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>'
+
+test('双竖线变体：正文整体是调用块时还原成 tool_call', async () => {
+  const reports: DsmlTapReport[] = []
+  const tap = createDsmlToolCallTap({ declared: new Set(), onReport: report => reports.push(report) })
+  const done = collect(tap)
+  for (let i = 0; i < DOUBLE_BAR_DSML.length; i += 6) {
+    tap.write(frame({ content: DOUBLE_BAR_DSML.slice(i, i + 6) }))
+  }
+  tap.write(frame({}, 'stop'))
+  tap.write('data: [DONE]\n\n')
+  tap.end()
+
+  const text = await done
+  assert.equal(text.includes('｜｜DSML'), false, '双竖线标记不能进客户端')
+  const content = dataFrames(text).map(entry => entry.choices[0].delta.content ?? '').join('')
+  assert.equal(content, '')
+  const toolCalls = dataFrames(text)
+    .flatMap(entry => entry.choices[0].delta.tool_calls ?? [])
+  assert.equal(toolCalls.length, 1)
+  assert.equal(toolCalls[0].function.name, 'ToolSearch')
+  assert.deepEqual(JSON.parse(toolCalls[0].function.arguments), { query: 'select:mcp__agents__retry_thread' })
+  assert.equal(reports.some(r => r.convertedCalls === 1), true)
+})
+
+test('双竖线变体：残缺闭合标签同样被剥掉，正文保留', async () => {
+  const tap = createDsmlToolCallTap({ declared: new Set() })
+  const done = collect(tap)
+  const full = `正文一段。${DOUBLE_BAR_DANGLING}`
+  for (let i = 0; i < full.length; i += 7) {
+    tap.write(frame({ content: full.slice(i, i + 7) }))
+  }
+  tap.write(frame({}, 'stop'))
+  tap.write('data: [DONE]\n\n')
+  tap.end()
+
+  const text = await done
+  assert.equal(text.includes('｜｜DSML'), false, '残片不能进客户端')
+  const content = dataFrames(text).map(entry => entry.choices[0].delta.content ?? '').join('')
+  assert.equal(content, '正文一段。')
+})

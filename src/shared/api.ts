@@ -112,7 +112,7 @@ import type {
 } from './channels'
 import type { DayTokenBucket, DayTokenSummary } from './tokenAccounting'
 import type { DockerUpdateCheck, DockerUpdateStatus } from './dockerUpdate'
-import type { CreditOverviewResult } from './creditsOverview'
+import type { ProviderCreditSummary } from './creditsOverview'
 
 /** 只含登录状态与官方二维码图片，绝不携带 Cookie。 */
 export interface DoubaoLoginProgress {
@@ -292,10 +292,15 @@ const providersAPI = {
   checkStatus: (providerId: string): Promise<ProviderCheckResult> => 
     wire.invoke(IpcChannels.PROVIDERS_CHECK_STATUS, providerId),
   
-  checkAllStatus: (): Promise<Record<string, ProviderCheckResult>> => 
+  checkAllStatus: (): Promise<Record<string, ProviderCheckResult>> =>
     wire.invoke(IpcChannels.PROVIDERS_CHECK_ALL_STATUS),
-  
-  duplicate: (id: string): Promise<Provider> => 
+
+  // 供应商卡片上的额度行（只读、零轮询）：渠道读 usage.badge 的宿主 TTL 缓存，
+  // 聚合只读上次手点快照。进页一次调用，无定时器；handler 不 reject，失败返回空表。
+  creditSummary: (): Promise<ProviderCreditSummary> =>
+    wire.invoke(IpcChannels.PROVIDERS_CREDIT_SUMMARY),
+
+  duplicate: (id: string): Promise<Provider> =>
     wire.invoke(IpcChannels.PROVIDERS_DUPLICATE, id),
   
   export: (id: string): Promise<string> => 
@@ -1346,13 +1351,6 @@ const electronAPI = {
   tray: trayAPI,
   modelRefresh: modelRefreshAPI,
   channelHealth: channelHealthAPI,
-
-  // 全局额度总览（只读、零轮询）：渠道侧复用 creditsAll，聚合侧只读 store 里的上次
-  // 手点快照。页面不轮询 —— 「一次点击 = 每个 key 一次 GET」的不变量在总览页保持不变。
-  // handler 在渠道 worker 整体不可用/抛错时返回 `{ groups: [], error }`，不 reject，
-  // 让页面把降级说明画成一行而不是整页崩掉。
-  creditsOverview: (): Promise<CreditOverviewResult> =>
-    wire.invoke(IpcChannels.CREDITS_OVERVIEW),
 
   // 这里刻意**没有**通用的 `invoke` / `send` / `on`。曾经有，等于把整个 `ipcRenderer`
   // 原样交给渲染进程：任何在渲染层执行的 JS 都能调用全部通道，包括
