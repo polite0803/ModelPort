@@ -121,7 +121,7 @@ export interface FailoverBudget {
 import { attemptTraceOf } from './attemptTrace.ts'
 import { accountRuntime } from './accountRuntime'
 import { dispatchLedger } from './dispatchLedger.ts'
-import { FIRST_ATTEMPT_CAP_MS, MIN_REMAINING_FOR_NEXT_ATTEMPT_MS, planAttemptDeadline, planFirstEventWait, planForwardRetries, planRecoveryWaitMs, SINGLE_CANDIDATE_FIRST_EVENT_CAP_MS, sleep } from './retryPolicy'
+import { FIRST_ATTEMPT_CAP_MS, MIN_REMAINING_FOR_NEXT_ATTEMPT_MS, planAttemptDeadline, planFirstEventWait, planForwardRetries, planInboundGrace, planRecoveryWaitMs, SINGLE_CANDIDATE_FIRST_EVENT_CAP_MS, sleep } from './retryPolicy'
 import { stripUnsupportedForBuiltin } from './parameterPolicy'
 import { ensureAnthropicOutputCap, outputCapFallbackOf } from './utils/outputCap.ts'
 import { opencodeAffinityHeaders } from './utils/opencodeAffinity.ts'
@@ -1249,6 +1249,9 @@ export class RequestForwarder {
       signal: _signal,
       originalModel: _originalModel,
       attemptDeadlineMs: _internalDeadline,
+      // 入口的等待宽限只在宿主侧生效，不能混进发往上游的请求体：严格上游会把
+      // 不认识的字段整条 400（`unknown_parameter`）。
+      upstreamGraceMs: _internalGrace,
       ...rest
     } = inbound
     const openAi = { ...rest, model: channelModel } as Record<string, unknown>
@@ -1303,11 +1306,13 @@ export class RequestForwarder {
         runtime.ewmaFirstTokenMs ?? 0,
         runtime.slowFirstTokenMs ?? 0,
       ) || undefined
+      const inboundGraceMs = planInboundGrace(request.upstreamGraceMs)
       const firstEventPlan = planFirstEventWait({
         firstEventMs: requestDeadlines().firstEventMs,
         deadlineMs,
         attemptDeadlineMs: request.attemptDeadlineMs,
         ...(measuredFirstTokenMs === undefined ? {} : { measuredFirstTokenMs }),
+        ...(inboundGraceMs === undefined ? {} : { graceMs: inboundGraceMs }),
       })
       const first = await firstStreamEvent(upstream, firstEventPlan.waitMs)
       if (first.kind === 'timeout') {
@@ -1335,7 +1340,9 @@ export class RequestForwarder {
             ? measuredFirstTokenMs === undefined
               ? '；该模型没有可换的下家，等更久只会被客户端自己的超时截断'
               : `；该模型没有可换的下家，已按该账号实测首字 ${Math.round(measuredFirstTokenMs / 1000)}s 放宽到 ${waitedSec}s（出厂 ${SINGLE_CANDIDATE_FIRST_EVENT_CAP_MS / 1000}s）`
-            : ''
+            : firstEventPlan.clampedBy === 'inbound-grace'
+              ? `；${waitedSec}s 是入向协议入口给的宽限（agent 长回合，出厂上限 ${Math.round(factoryFirstEventMs / 1000)}s）`
+              : ''
         const timeoutMessage = `渠道 ${waitedSec}s 内未产出任何首块（疑似假死），已中止${explained}`
         return {
           success: false,
@@ -1472,13 +1479,13 @@ export class RequestForwarder {
    * 很短的窗口：窗口内读到错误帧就按失败返回并换家；没数据就照常放行，不把
    * 慢模型的 prefill 拖长。
    */
-  private async probeAndWrapStream(source: Readable): Promise<
+  private async probeAndWrapStream(source: Readable, idleGraceMs?: number): Promise<
     | { ok: true; stream: Readable }
     | { ok: false; status: number; message: string; details: UpstreamErrorDetails }
   > {
     const first = await firstStreamEvent(source, STREAM_HEAD_PROBE_MS)
     if (first.kind === 'timeout') {
-      return { ok: true, stream: this.withIdleWatchdog(source) }
+      return { ok: true, stream: this.withIdleWatchdog(source, idleGraceMs) }
     }
     if (first.kind === 'error') {
       const failure = first.error as { message?: string; status?: number; code?: string }
@@ -1520,12 +1527,16 @@ export class RequestForwarder {
       if (!source.destroyed && !source.readableEnded) source.destroy()
     })
     source.pipe(replay)
-    return { ok: true, stream: this.withIdleWatchdog(replay) }
+    return { ok: true, stream: this.withIdleWatchdog(replay, idleGraceMs) }
   }
 
   /** 首块之后的块间静默看门狗：与账号渠道共用同一判据。 */
-  private withIdleWatchdog(source: Readable): Readable {
-    const idleMs = requestDeadlines().idleMs
+  private withIdleWatchdog(source: Readable, idleGraceMs?: number): Readable {
+    // 入口给的宽限只放宽不收紧：它是「这笔是 agent 长回合」的显式指令，出厂 60s
+    // 按的是普通聊天的节奏；配置若已经把 idleMs 抬得更高，以配置为准。
+    const idleMs = idleGraceMs !== undefined && idleGraceMs > requestDeadlines().idleMs
+      ? idleGraceMs
+      : requestDeadlines().idleMs
     if (!(idleMs > 0)) return source
     const out = new PassThrough()
     out.on('error', () => {})
@@ -1650,7 +1661,7 @@ export class RequestForwarder {
 
       if (request.stream) {
         const headers = this.extractHeaders(response.headers)
-        const probed = await this.probeAndWrapStream(response.data as Readable)
+        const probed = await this.probeAndWrapStream(response.data as Readable, request.upstreamGraceMs)
         if (!probed.ok) {
           const retryAfter = retryAfterOf(response.headers)
           return {

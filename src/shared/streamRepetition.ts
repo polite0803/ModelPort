@@ -264,6 +264,113 @@ interface AssistantDeltaTally {
   contentChars: number
   toolCallDeltas: number
   lastChar?: string
+  /** 正文前若干字符，只给「像不像一句承诺」用；超出上限后不再累积。 */
+  textHead: string
+}
+
+/** 「像一句承诺」的正文上限：更长的正文按正常答复处理，不进这一判。 */
+export const ANNOUNCEMENT_MAX_CHARS = 400
+
+/** 否定说法：出现就退出这一判 —— 宁可漏判，也不能把「我不会执行」判成承诺。 */
+const ANNOUNCEMENT_NEGATION = /(不会|不要|不用|不必|不打算|不需要|没有|暂不|先不|won't|will not|not going to)/i
+
+/** 中文：前瞻词 + 具体动作动词（80 字以内），两段都要命中。 */
+const ANNOUNCEMENT_ZH =
+  /(我将|我会|我要|我先|我来|我现在|现在来|现在开始|下面我|接着我|随后我|然后我|我马上|我这就|让我|我打算|我准备|接下来|下一步|首先)[^。！？]{0,80}(执行|运行|调用|修改|创建|删除|检查|查看|读取|写入|打开|搜索|安装|卸载|构建|编译|测试|修复|跑一下|动手)/
+
+/** 英文：同样的两段式，`I'll ... run/edit/...`。 */
+const ANNOUNCEMENT_EN =
+  /(I'll|I will|I'm going to|let me|next[,:]|first[,:]|now I)[^.!?]{0,80}(run|call|edit|create|delete|check|read|write|open|search|install|build|test|fix|execute)/i
+
+/**
+ * 「这句话像不像在宣布下一步」—— 2026-12-25 放宽、同时收紧后的判据。
+ *
+ * 原判据只认冒号收尾（「现在我将修改 X：」）。实测同一类退化常用句号收尾：
+ * `mp-auto` 回「我下一步打算执行 shell 命令查看 /tmp 目录下的文件。」，零工具调用、
+ * `finish_reason=stop`，客户端读到的仍是「说了一句就没下文」。所以判据改成两条并列：
+ *
+ * 1. 冒号收尾（原判据）—— 但句中有否定说法就不算（「我不会执行，原因如下：」）；
+ * 2. 短正文 + 前瞻词 + 具体动作动词，且不含否定说法。
+ *
+ * 第二段为什么必须带动作动词：只认「接下来 / 我将」会把正常答复也卷进来 ——
+ * 实测「我接下来不会执行任何 shell 命令，只在你确认后按你的具体需求行动。」同样
+ * 零工具调用、句号收尾，但它是一句**拒绝**，重发一次只会多花一次上游额度。
+ * 误判的代价在 responses 那条路上是「多发一轮」，比漏判更贵。
+ */
+export function looksLikeAnnouncement(text: string): boolean {
+  const body = text.trim()
+  if (body === '' || body.length > ANNOUNCEMENT_MAX_CHARS) return false
+  const negated = ANNOUNCEMENT_NEGATION.test(body)
+  if (body.endsWith(':') || body.endsWith('：')) return !negated
+  if (!/[。！？.!?]/.test(body)) return false
+  if (negated) return false
+  return ANNOUNCEMENT_ZH.test(body) || ANNOUNCEMENT_EN.test(body)
+}
+
+/**
+ * 收尾标记 —— 出现就按「这轮真干完了」处理，不重发。
+ * 这些词是最终答复的语言特征，模型说计划时不会带。
+ */
+const FINAL_REPORT_MARKERS =
+  /(已完成|完成了|已修复|已改好|已生效|已上线|已部署|全部通过|测试通过|修复完毕|改造完成|搞定|就绪|总结如下|结论如下|如下[:：]|done|completed|finished|all tests pass)/i
+
+/** 建议口吻：模型在给用户出主意，不是宣布自己下一步 —— 不算可续写的计划句。 */
+const ADVICE_MARKERS =
+  /(建议|可以考虑|你可以|如需|如果需要|或者你|也可以|you can|you could|suggest)/i
+
+/**
+ * 裸动作收尾（2026-12-25 第三个现网样本）。模型省掉了「我来 / 接下来」这类前瞻词，
+ * 直接在逗号后甩一个动词短语就结束：
+ *
+ * 「zx-ai.js 是独立文件，看 3D 编辑器 `index.html` 尾部怎么挂脚本。」
+ *
+ * 49 字、零工具调用、`finish_reason=stop`、上游正常 `[DONE]`（`chatcmpl-my2hprkp-ccnfsw`）。
+ * 旧判据要「前瞻词 + 动作动词」两段都命中，这一句一个前瞻词都没有，整轮漏判。
+ *
+ * 判据只认「从某个分隔符起，整段都是一句动词短语」—— 起头不是动词的结论句
+ * （「读取配置后写缓存，链路已经闭环。」）进不来。
+ */
+const BARE_ACTION_VERBS =
+  '看|看看|看一下|查看|查|查一下|确认|核实|定位|找|找出|读|读取|翻|翻看|比对|对比|跑|跑一下|运行|改|修改|补|补齐|添加|加上|写|写好|验证|测|测试|搜|搜索|梳理|理清|搞清楚|摸清'
+
+/** 动作短语只许占**一个**小句的尾巴：「改完了，构建通过。」不能因为「改」开头就判成没干完。 */
+const BARE_ACTION_CLAUSE = `[^，。；！？,;!?]{1,40}[。！？.!?]?$`
+
+/** 「先 / 再 / 顺便」这类副词前缀不改变「这是在说下一步」的性质。 */
+const BARE_ACTION_PREFIX = '(?:先|再|顺便|同时|还要|还需要|需要|得)?'
+
+const BARE_ACTION_TAIL = new RegExp(
+  `(?:^|[，、；,;。！？.!?])\\s*${BARE_ACTION_PREFIX}(?:${BARE_ACTION_VERBS})${BARE_ACTION_CLAUSE}`,
+)
+
+/** 这一判的正文上限：再长就按正常答复处理。 */
+export const UNFINISHED_STEP_MAX_CHARS = 120
+
+/**
+ * 「这一轮是不是没干完就停了」—— announcedStop 的判据全集（2026-12-25 第三次放宽）。
+ *
+ * 演进：冒号收尾 → 前瞻词 + 动作动词 → 现在再补「裸动作短语收尾」。三版都由现网
+ * 实例推翻前一版，模型的退化说法在换，判据只能跟着长。
+ *
+ * 误判代价按「多发一轮上游」估，所以这里叠了四道闸：正文 ≤ 120 字、含否定说法不算、
+ * 带完成收尾词不算、带建议口吻不算。真干完的回合会写「已完成 / 全部通过 / 建议你」，
+ * 都挡在门外。
+ */
+export function looksLikeUnfinishedStep(text: string): boolean {
+  const body = text.trim()
+  if (body === '') return false
+  if (body.length > UNFINISHED_STEP_MAX_CHARS) return false
+  if (ANNOUNCEMENT_NEGATION.test(body)) return false
+  if (looksLikeAnnouncement(body)) return true
+  if (FINAL_REPORT_MARKERS.test(body)) return false
+  if (ADVICE_MARKERS.test(body)) return false
+  return BARE_ACTION_TAIL.test(body)
+}
+
+/** 正文头部累积（到判据上限就停，长回合不白攒内存）。 */
+function appendTextHead(tally: AssistantDeltaTally, chunk: string): void {
+  if (tally.textHead.length >= ANNOUNCEMENT_MAX_CHARS) return
+  tally.textHead += chunk
 }
 
 /**
@@ -276,17 +383,20 @@ function accumulateAssistantDelta(tally: AssistantDeltaTally, delta: Record<stri
     tally.contentChars += content.length
     const trimmed = content.trimEnd()
     if (trimmed !== '') tally.lastChar = trimmed.slice(-1)
+    appendTextHead(tally, content)
   } else if (Array.isArray(content)) {
     for (const part of content) {
       if (typeof part === 'string') {
         tally.contentChars += part.length
         const trimmedPart = part.trimEnd()
         if (trimmedPart !== '') tally.lastChar = trimmedPart.slice(-1)
+        appendTextHead(tally, part)
       }
       else if (typeof (part as { text?: unknown })?.text === 'string') {
         tally.contentChars += (part as { text: string }).text.length
         const trimmedText = (part as { text: string }).text.trimEnd()
         if (trimmedText !== '') tally.lastChar = trimmedText.slice(-1)
+        appendTextHead(tally, (part as { text: string }).text)
       }
     }
   }
@@ -294,7 +404,7 @@ function accumulateAssistantDelta(tally: AssistantDeltaTally, delta: Record<stri
 }
 
 export function measureStreamEmptyTurn(sse: string, toolsOffered: boolean): StreamEmptyTurnReading {
-  const tally: AssistantDeltaTally = { contentChars: 0, toolCallDeltas: 0 }
+  const tally: AssistantDeltaTally = { contentChars: 0, toolCallDeltas: 0, textHead: '' }
   for (const delta of chatDeltasInSse(sse)) accumulateAssistantDelta(tally, delta)
   const { contentChars, toolCallDeltas, lastChar } = tally
   return {
@@ -303,12 +413,14 @@ export function measureStreamEmptyTurn(sse: string, toolsOffered: boolean): Stre
     toolsOffered,
     empty: toolsOffered && contentChars === 0 && toolCallDeltas === 0,
     ...(lastChar === undefined ? {} : { lastChar }),
-    // 半角 `:` 与全角 `：` 都算。判据要求「有工具、零调用、有正文、冒号收尾」四条同时
-    // 成立，少任何一条都不判 —— 那可能是合法的最终答复。
+    // 判据要求「有工具、零调用、有正文、像一句承诺」四条同时成立，少任何一条都不判
+    // —— 那可能是合法的最终答复。收尾标点与意图词的细则见 looksLikeAnnouncement：
+    // 2026-12-25 实测模型常常用句号收尾（「我下一步打算执行 shell 命令查看 /tmp 目录
+    // 下的文件。」），只认冒号会把这类整轮漏判。
     announcedStop: toolsOffered
       && toolCallDeltas === 0
       && contentChars > 0
-      && (lastChar === ':' || lastChar === '：'),
+      && looksLikeUnfinishedStep(tally.textHead),
   }
 }
 
@@ -327,7 +439,7 @@ export interface ChatStreamProbe {
 
 export function createChatStreamProbe(): ChatStreamProbe {
   let carry = ''
-  const tally: AssistantDeltaTally = { contentChars: 0, toolCallDeltas: 0 }
+  const tally: AssistantDeltaTally = { contentChars: 0, toolCallDeltas: 0, textHead: '' }
   return {
     push(chunk: string): void {
       carry += chunk

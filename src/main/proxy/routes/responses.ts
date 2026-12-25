@@ -35,10 +35,12 @@ import {
   readUpstreamError,
   setSseHeaders,
 } from '../utils/inboundLoopback'
+import { outputCapFallbackOf } from '../utils/outputCap.ts'
 import { clientSessionKey } from '../../../shared/clientSessionKey.ts'
 import { CLIENT_HEADER, clientStatsKey, identifyClient } from '../../../shared/clientProfile'
 import { describeTransportError, mapForwardFailure, withRequestId } from '../errorMapping'
 import { startSseHeartbeat } from '../utils/sseHeartbeat'
+import { readStreamOutcome } from '../utils/streamOutcome'
 import {
   chatResponseToResponseBody,
   createResponsesStreamTranslator,
@@ -57,11 +59,39 @@ import {
   extractStreamText,
   judgeRunawayText,
   judgeRunawayTurn,
+  looksLikeUnfinishedStep,
   measureTextRepetition,
   type RunawayTurnReading,
 } from '../../../shared/streamRepetition'
 
 type Payload = Record<string, any>
+
+/**
+ * 「宣布即停」的判据 —— 细则在 `shared/streamRepetition.ts` 的 `looksLikeUnfinishedStep`。
+ *
+ * Codex 的 agent 循环靠 output 里的 `function_call` 推进：拿到 `response.completed`
+ * 且没有任何调用，它就把整轮判成做完了，界面停在最后一句上 —— 用户读到的就是
+ * 「说了一句，然后没有下文」。Claude Desktop 走 `/v1/messages`，同样一句正文只是
+ * 「答得短」，所以同一路由、同一模型在那边不复现。
+ *
+ * 判据取三种特征同时成立：这一轮带了工具、零调用、正文短到只够一句承诺，且
+ * 句尾在宣布下一步（冒号收尾，或前瞻词 + 句末标点）。2026-12-25 前只认冒号，
+ * 实测漏判了「我下一步打算执行 shell 命令查看 /tmp 目录下的文件。」这种句号收尾。
+ */
+
+/** 重发时补进 `messages` 的一句指令：把「说」变成「做」。 */
+const CONTINUE_INSTRUCTION =
+  '继续执行，不要只说明计划：直接调用工具完成当前这一步，完成后简要汇报结果。'
+
+/**
+ * 客户端算出来的输出上限，低于这个数就按算错处理。
+ *
+ * Codex 会按自己申报的上下文窗口反推这一轮还能输出多少，长会话跑到后面那个残值会
+ * 掉到几十、几百 token。把残值当真转给上游，正文就会在说到一半时被截断，网关照实
+ * 回 response.incomplete，客户端读成整轮失败：Incomplete response returned,
+ * reason: max_output_tokens。残值不是「用户只要一小段」，按它截断没有一方受益。
+ */
+const MIN_HONORED_OUTPUT_CAP = 4096
 
 const router = new Router({ prefix: '/v1' })
 
@@ -176,6 +206,18 @@ const RUNAWAY_ABORT_MESSAGE =
   'Upstream turn degenerated into a repetition loop and was aborted by the gateway; '
   + 'the text above is incomplete and should be retried.'
 
+/**
+ * 回环那笔 chat 请求的首块/静默宽限。
+ *
+ * Codex 的 `model_reasoning_effort=high` 回合里，上游先安静思考几十秒再开口是常态：
+ * 2026-12-25 05:14:21 现网在 60s 判了「上游流在 60s 内没有新数据，已中止」，Codex
+ * 拿到 stream error 后 `responses_retry`，把 9.4 万 token 的历史重发了一遍 —— 换来
+ * 的是同一次推理从头再想。这条链路的静默不是渠道假死，等它比换家重来便宜。
+ * 180s 覆盖实测最长的思考静默（含 Codex 单回合 3 分多钟的推理），仍小于客户端的
+ * 请求超时口径，真挂死时客户端会先放弃，信号联动已经会把上游一起停掉。
+ */
+const RESPONSES_INBOUND_GRACE_MS = 180_000
+
 router.post('/responses', async (ctx: Context) => {
   const requestId = randomUUID()
   const started = Date.now()
@@ -217,6 +259,28 @@ router.post('/responses', async (ctx: Context) => {
   const wantsStream = body.stream === true
   const config = storeManager.getConfig()
   const chatRequest = responsesToChatRequest(body, { model: requestedModel, stream: wantsStream })
+  const requestedCap = typeof chatRequest.max_tokens === 'number' ? chatRequest.max_tokens : undefined
+  /**
+   * 本入口替客户端补齐的输出上限下限。
+   *
+   * 只在「客户端给了个太小的残值」时抬到 4096 是不够的：长会话里更常见的是客户端
+   * **根本没给**这一格，上游于是按自己的默认值（实测 4096）截断，正文说到一半停住，
+   * 网关照实回 incomplete —— 客户端读成整轮失败。兜底口径与 anthropic wire 一致：
+   * 取设置里的 defaultMaxOutputTokens（设置缺失时才是代码里的 4096）。
+   */
+  const outputCapFloor = Math.max(MIN_HONORED_OUTPUT_CAP, outputCapFallbackOf(config.defaultMaxOutputTokens))
+  let capSynthesized = false
+  if (requestedCap === undefined || requestedCap <= 0) {
+    chatRequest.max_tokens = outputCapFloor
+    capSynthesized = true
+    ctx.set('X-ModelPort-Output-Cap-Defaulted', String(outputCapFloor))
+    storeManager.addLog('warn', `Responses output cap defaulted: none -> ${outputCapFloor}`, { requestId })
+  } else if (requestedCap < outputCapFloor) {
+    chatRequest.max_tokens = outputCapFloor
+    capSynthesized = true
+    ctx.set('X-ModelPort-Output-Cap-Raised', `${requestedCap}->${outputCapFloor}`)
+    storeManager.addLog('warn', `Responses output cap raised: ${requestedCap} -> ${outputCapFloor}`, { requestId })
+  }
   // 自由文本工具（Codex 的 apply_patch）的名字要一路带到出向：回来的调用项得是
   // `custom_tool_call`，客户端才会真的执行它。
   const freeformTools = freeformToolNamesOf(body)
@@ -267,6 +331,8 @@ router.post('/responses', async (ctx: Context) => {
   // 每次重发换一个 controller，但「断开」是粘的 —— 断开之后不再发起新的一发。
   let clientGone = false
   let attemptAbort = new AbortController()
+  /** 上一发被判定为「只承诺不动手」时的正文：重发前补进 messages 当上下文。 */
+  let continuationHint: string | undefined
   ctx.res.once('close', () => {
     if (ctx.res.writableEnded) return
     clientGone = true
@@ -283,6 +349,8 @@ router.post('/responses', async (ctx: Context) => {
         xApiKey: ctx.get('x-api-key'),
         userAgent: ctx.get('User-Agent'),
         trace: ctx.get('x-modelport-trace'),
+        capSynthesized,
+        upstreamGraceMs: RESPONSES_INBOUND_GRACE_MS,
         // 客户端给的会话标识（Responses 的 prompt_cache_key / user，Anthropic 的
         // metadata.user_id）—— chat 侧拿它当粘性键，摘要改历史就不会中途换家
         ...(() => {
@@ -564,9 +632,38 @@ router.post('/responses', async (ctx: Context) => {
         }
       }
     }
+    if (readStreamOutcome(raw).finishReason === 'length') {
+      storeManager.addLog('warn', `Responses upstream truncated by output cap (attempt ${attempt})`, { requestId: relayRequestId })
+    }
     if (holding) {
       const verdict = judgeRunawayTurn(raw, toolsOffered, repetitionGuard)
       if (verdict.degenerate && attempt < maxAttempts) return { kind: 'retry', held, verdict }
+      /**
+       * 宣布即停：本轮带了工具、零工具调用、正文短到只够一句承诺且以冒号收尾。
+       * 这一发还在 holding（客户端一个字节都没看到），整发押下重发最划算 ——
+       * 交出去就是「说一句然后没有下文」。
+       */
+      if (toolsOffered && attempt < maxAttempts) {
+        const reading = probe.reading()
+        const said = extractStreamText(raw).trim()
+        if (
+          reading.toolCallDeltas === 0
+          && reading.contentChars > 0
+          && looksLikeUnfinishedStep(said)
+        ) {
+          continuationHint = said
+          return {
+            kind: 'retry',
+            held,
+            verdict: {
+              degenerate: true,
+              contentChars: reading.contentChars,
+              toolCallDeltas: 0,
+              repetition: null,
+            },
+          }
+        }
+      }
       flush()
     }
     const tail = translator.end()
@@ -581,12 +678,28 @@ router.post('/responses', async (ctx: Context) => {
       if (result.kind === 'delivered') return
       // 交付后掐断：错误帧已经写出去了，这里既不能重发（正文已在客户端）也不能
       // 再补 `response.completed`（会把这次失败读成一次短回答）。
-      if (result.kind === 'aborted') return
+      if (result.kind === 'aborted') {
+        // 终态帧在 runAttempt 里已经写进 out（`translator.fail`），这里只补流尾：
+        // 直接 return 会让 `finally` 之外的路径留下一条悬着的流，客户端侧就是
+        // 「聊到一半凭空断掉」。
+        if (!out.destroyed) out.end()
+        return
+      }
       if (result.kind === 'end') {
         finishHeld(result.held)
         return
       }
       logRunawayRetry(relayRequestId, requestedModel, attempt, result.verdict)
+      // 「只承诺不动手」的续写上下文：把上一发的正文接进对话，再明示「直接动手」。
+      // 不这样做，重发只会拿到同一句计划 —— 模型看不出自己刚才什么都没做。
+      if (continuationHint !== undefined) {
+        const messages = chatRequest.messages
+        if (Array.isArray(messages)) {
+          messages.push({ role: 'assistant', content: continuationHint })
+          messages.push({ role: 'user', content: CONTINUE_INSTRUCTION })
+        }
+        continuationHint = undefined
+      }
       let next: Response | undefined
       try {
         next = await requestChat()
@@ -616,13 +729,6 @@ router.post('/responses', async (ctx: Context) => {
   out.once('close', stopPing)
   ctx.res.once('close', () => {
     stopPing()
-    if (!out.destroyed) out.destroy()
-  })
-  // 先把响应头发出去：客户端对「响应头超时」有自己的计时，上游首个 token 可能
-  // 远晚于此，等数据再发头会被判超时。
-  ctx.res.flushHeaders()
-
-  ctx.res.once('close', () => {
     if (!out.destroyed) out.destroy()
   })
 })

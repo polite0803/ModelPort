@@ -19,6 +19,9 @@ import {
   PLAN_ENTRY_MAX_RETRIES,
   planAttemptDeadline,
   planFirstEventWait,
+  planInboundGrace,
+  INBOUND_GRACE_MAX_MS,
+  INBOUND_GRACE_MIN_MS,
   planRecoveryWaitMs,
   planForwardRetries,
   planRequestDeadlines,
@@ -275,4 +278,45 @@ test('剩余预算低于下限时不再新开尝试（避免一发注定假超�
   assert.equal(planAttemptDeadline({ completeMs: 90_000, elapsedMs: 85_000, budgetMs: 90_000 }), 5_000)
   assert.equal(90_000 - 85_000 < MIN_REMAINING_FOR_NEXT_ATTEMPT_MS, false, '刚好等于下限时边界归循环自己判')
   assert.equal(90_000 - 86_000 < MIN_REMAINING_FOR_NEXT_ATTEMPT_MS, true)
+})
+
+test('入向协议入口的宽限：只放宽首块等待，不吃换家的 attempt 切片', () => {
+  // Responses/Anthropic 回环链路：Codex high 推理档思考几十秒是常态，
+  // 20s 首轮切片会把一次正常思考判成「首块超时」并换家（换家要重发整段历史）。
+  assert.deepEqual(
+    planFirstEventWait({
+      firstEventMs: 60_000,
+      deadlineMs: 120_000,
+      attemptDeadlineMs: 20_000,
+      graceMs: 180_000,
+    }),
+    { waitMs: 180_000, clampedBy: 'inbound-grace' },
+  )
+  // 宽限只放宽不收紧：比出厂计划更小的宽限不该把等待压短
+  assert.deepEqual(
+    planFirstEventWait({
+      firstEventMs: 60_000,
+      deadlineMs: 120_000,
+      attemptDeadlineMs: 20_000,
+      graceMs: 5_000,
+    }),
+    { waitMs: 20_000, clampedBy: 'attempt-budget' },
+  )
+  // 宽限超过上限时按上限收口（300s），不能无限等
+  assert.deepEqual(
+    planFirstEventWait({ firstEventMs: 60_000, deadlineMs: 120_000, graceMs: 900_000 }),
+    { waitMs: INBOUND_GRACE_MAX_MS, clampedBy: 'inbound-grace' },
+  )
+})
+
+test('宽限值夹在 1s–300s：坏值当没给', () => {
+  assert.equal(planInboundGrace(undefined), undefined)
+  // 头里写了 `abc` → parseInt 给 NaN：当没给，不能变成「取消首块等待」
+  assert.equal(planInboundGrace(Number.NaN), undefined)
+  assert.equal(planInboundGrace(Number.POSITIVE_INFINITY), undefined)
+  assert.equal(planInboundGrace(0), INBOUND_GRACE_MIN_MS)
+  assert.equal(planInboundGrace(180_000), 180_000)
+  assert.equal(planInboundGrace(900_000), INBOUND_GRACE_MAX_MS)
+  // 小数毫秒没有意义，截断而不是四舍五入（等待宁可短 1ms 也不要多等）
+  assert.equal(planInboundGrace(1_500.9), 1_500)
 })

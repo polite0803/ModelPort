@@ -1087,13 +1087,42 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
    * `index` 的分片必须续在同一个项上。arguments 逐段发：拼完再发会让客户端从
    * 「逐段渲染」退化成「最后一次性出现」。
    */
+  /**
+   * 已经收到、但**名字还没到**的调用分片（`index` → id + 参数片段）。
+   *
+   * 有些上游把一次调用拆成「首片只带 id/arguments、次片才带 name」。首片当场丢弃
+   * 就是整次调用消失 —— Codex 收不到 `function_call` 会把这一轮判成「说完就结束」，
+   * 界面上只剩一句话。攒到 name 到齐再宣布，参数补发。
+   */
+  const pendingCalls = new Map<number, { callId: string; args: string }>()
+
   function useTool(toolIndex: number, callId: string, name: string): string {
     if (openCalls.has(toolIndex)) return ''
-    // 续片（不带 id/name）落在一个从没宣布过的 index 上：造一个空 call_id / 空 name
-    // 的项正是上面那条 400 的成因。宁可不显示这次调用，也不能污染下一轮历史。
+    // 名字仍未知：此时连项名都没有，宣布出去只会污染下一轮历史，先攒着。
     if (name === '') return ''
-    const resolved = callId !== '' ? callId : `call_${idTail(responseId, String(toolIndex))}`
-    return openTool(toolIndex, resolved, name)
+    const pending = pendingCalls.get(toolIndex)
+    pendingCalls.delete(toolIndex)
+    const bufferedId = pending === undefined ? '' : pending.callId
+    const resolved = callId !== ''
+      ? callId
+      : bufferedId !== ''
+        ? bufferedId
+        : `call_${idTail(responseId, String(toolIndex))}`
+    let opened = openTool(toolIndex, resolved, name)
+    const buffered = pending === undefined ? '' : pending.args
+    const item = openCalls.get(toolIndex)
+    if (buffered !== '' && item !== undefined) {
+      item.text += buffered
+      if (item.kind === 'function_call') {
+        opened += event('response.function_call_arguments.delta', {
+          item_id: item.itemId,
+          output_index: item.outputIndex,
+          call_id: item.callId ?? '',
+          delta: buffered,
+        })
+      }
+    }
+    return opened
   }
 
   function handleChunk(payload: Payload): string {
@@ -1152,11 +1181,20 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
       if (!call) continue
       const fn = asRecord(call.function) ?? {}
       const toolIndex = typeof call.index === 'number' ? call.index : 0
-      out.push(startResponse())
-      out.push(useTool(toolIndex, stringOf(call.id), stringOf(fn.name)))
-      const item = openCalls.get(toolIndex)
-      if (item === undefined) continue
+      const rawCallId = stringOf(call.id)
+      const callName = stringOf(fn.name)
       const args = stringOf(fn.arguments)
+      out.push(startResponse())
+      out.push(useTool(toolIndex, rawCallId, callName))
+      const item = openCalls.get(toolIndex)
+      if (item === undefined) {
+        // 名字还没到：把 id 与参数片段攒在 index 上，等 name 到齐再宣布。
+        const pending = pendingCalls.get(toolIndex) ?? { callId: '', args: '' }
+        if (rawCallId !== '') pending.callId = rawCallId
+        pending.args += args
+        pendingCalls.set(toolIndex, pending)
+        continue
+      }
       if (args !== '') {
         item.text += args
         // 自由文本项不逐段转发 arguments：那段是半截 JSON（`{"input":"*** Begin…`），

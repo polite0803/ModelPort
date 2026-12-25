@@ -637,3 +637,41 @@ test('非流式：零工具调用的跑飞正文同样重发一次', async () =>
   assert.equal(response.json.output[0].content[0].text, 'hello from upstream')
   assert.equal(seenBodies.length, 2)
 })
+
+/**
+ * 输出上限兜底（2026-12-25 现网形状）：客户端**没点**这一格时不能什么都不发 ——
+ * 上游按自己的默认值（实测 4096）截断，正文说到一半停住，客户端把 incomplete
+ * 读成整轮失败。给了太小的残值也同理：抬到的下限是设置里的 defaultMaxOutputTokens，
+ * 不是代码里的 4096。
+ */
+function outputCapFloor(): number {
+  const config = sm.getConfig() as Payload
+  const configured = typeof config.defaultMaxOutputTokens === 'number' && config.defaultMaxOutputTokens > 0
+    ? config.defaultMaxOutputTokens
+    : 4096
+  return Math.max(4096, configured)
+}
+
+test('客户端没带输出上限：入口补上默认下限，不留给上游按 4096 截断', async () => {
+  upstreamMode = 'ok'
+  const floor = outputCapFloor()
+  const before = seenBodies.length
+  const response = await proxy.request('POST', '/v1/responses', { body: responsesBody('auto') })
+
+  assert.equal(response.status, 200)
+  assert.equal(response.headers['x-modelport-output-cap-defaulted'], String(floor))
+  assert.equal(seenBodies[before]?.max_tokens, floor, '回环请求体里必须带上补出来的上限')
+})
+
+test('客户端给的残值上限被抬到默认下限，而不是只抬到 4096', async () => {
+  upstreamMode = 'ok'
+  const floor = outputCapFloor()
+  const before = seenBodies.length
+  const response = await proxy.request('POST', '/v1/responses', {
+    body: responsesBody('auto', { max_output_tokens: 300 }),
+  })
+
+  assert.equal(response.status, 200)
+  assert.equal(response.headers['x-modelport-output-cap-raised'], `300->${floor}`)
+  assert.equal(seenBodies[before]?.max_tokens, floor)
+})

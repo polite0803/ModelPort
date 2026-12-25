@@ -79,6 +79,12 @@ export interface ChatCompletionRequest {
    * 等不到检查点 —— 预算要生效，必须传到单次等待里。未给 = 用出厂计划值。
    */
   attemptDeadlineMs?: number
+  /**
+   * 入向协议入口（`/v1/responses`、`/v1/messages`）给的等待宽限（毫秒）：只放宽
+   * 这笔请求的「首块等待」与「块间静默」，不改变出厂判据本身（见 `retryPolicy.ts`）。
+   * 未给 = 按出厂计划值走，普通 `/v1/chat/completions` 请求永远不带这个键。
+   */
+  upstreamGraceMs?: number
   /** Original model name before mapping (used for feature detection like web search, thinking mode) */
   originalModel?: string
   messages: ChatMessage[]

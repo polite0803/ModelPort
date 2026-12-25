@@ -44,6 +44,17 @@ export function loopbackRequestHeaders(input: {
    */
   sessionId?: string
   sessionSource?: string
+  /**
+   * 回环那笔 chat 请求的  是入口替客户端补的（客户端没给，或给的
+   * 残值太小）。chat 侧据此把「撞上限」判成异常截断，而不是「客户端只想要一
+   * 小段」—— 后者不撤粘性、不报失败，前者必须撤。
+   */
+  capSynthesized?: boolean
+  /**
+   * 入口替这笔 chat 请求申请的等待宽限（毫秒）。只放宽「首块」与「块间静默」两格，
+   * chat 侧把它夹进区间后写入 `ChatCompletionRequest.upstreamGraceMs`。
+   */
+  upstreamGraceMs?: number
 }): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   const authorization = (input.authorization ?? '').trim()
@@ -58,6 +69,10 @@ export function loopbackRequestHeaders(input: {
   if (sessionId !== '') headers['X-ModelPort-Session-Id'] = sessionId
   const sessionSource = toHeaderValue(input.sessionSource ?? '').trim()
   if (sessionSource !== '') headers['X-ModelPort-Session-Source'] = sessionSource
+  if (input.capSynthesized === true) headers['X-ModelPort-Cap-Synthesized'] = '1'
+  if (input.upstreamGraceMs !== undefined && Number.isFinite(input.upstreamGraceMs)) {
+    headers['X-ModelPort-Upstream-Grace-Ms'] = String(Math.trunc(input.upstreamGraceMs))
+  }
   return headers
 }
 

@@ -10,6 +10,7 @@ import { ChatCompletionRequest, ChatCompletionResponse, ProxyContext } from '../
 import type { AccountSelection, ForwardResult } from '../types'
 import { loadBalancer } from '../loadbalancer'
 import { requestForwarder } from '../forwarder'
+import { planInboundGrace } from '../retryPolicy'
 import type { ForwardChainOutcome } from '../forwarder'
 import { isAccountFault, isSameProviderRotationStatus, isContextOverflowError, SILENT_CHANNEL_SKIP_CODE } from '../failover'
 import { isAccountArrearsError, isRecoverableChannelFailure } from '../failover'
@@ -677,6 +678,10 @@ router.post('/completions', async (ctx: Context) => {
   // the capture was accepted so the caller knows it can reproduce the issue.
   const traceHeader = ctx.headers['x-modelport-trace']
   const traceRequested = String(Array.isArray(traceHeader) ? traceHeader[0] : traceHeader ?? '').trim() === '1'
+  // 上限是入向协议入口替客户端补的（没给，或给的残值太小）。此时「撞上限」不是
+  // 「客户端只想要一小段」，而是这一轮本该继续写却被截断 —— 粘性要撤、失败要报。
+  const capSynthHeader = ctx.headers['x-modelport-cap-synthesized']
+  const capSynthesized = String(Array.isArray(capSynthHeader) ? capSynthHeader[0] : capSynthHeader ?? '').trim() === '1'
   if (traceRequested) ctx.set('X-ModelPort-Trace', 'captured')
   // 给调用方定名：只用于日志与响应头（Trae / WorkBuddy / Qoder / dsh …），
   // 不参与选路。识别失败不报错，落到 other + 原始产品名。
@@ -767,6 +772,17 @@ router.post('/completions', async (ctx: Context) => {
 
   // 客户端请求的输出上限；入口已把 max_completion_tokens 折进 max_tokens，这里只读一个字段。
   const requestedMaxTokens = typeof request.max_tokens === 'number' ? request.max_tokens : undefined
+
+  // 入向协议入口（`/v1/responses`、`/v1/messages`）通过回环头给这笔 chat 请求一个
+  // 更宽的首块等待：那条链路是 agent 长回合，60s 静默就中止会把整轮任务判死。
+  // 头名带 `x-modelport-` 前缀，客户端自己也能显式传（值被 `planInboundGrace`
+  // 夹在 1s–300s，坏值当没给，不会把等待变成 0 或无限）。
+  const graceHeaderRaw = ctx.headers['x-modelport-upstream-grace-ms']
+  const graceHeaderText = String(Array.isArray(graceHeaderRaw) ? graceHeaderRaw[0] ?? '' : graceHeaderRaw ?? '').trim()
+  const inboundGraceMs = graceHeaderText === ''
+    ? undefined
+    : planInboundGrace(Number.parseInt(graceHeaderText, 10))
+  if (inboundGraceMs !== undefined) request.upstreamGraceMs = inboundGraceMs
 
   request.requestId = requestId
 
@@ -2460,7 +2476,8 @@ router.post('/completions', async (ctx: Context) => {
           }
           const trace = streamTraceOf(endReason, elapsed)
           // 客户端没给上限、上游却按自己的默认值截断：这一轮末尾是断的，锚点必须撤。
-          const truncated = outcome.finishReason === 'length' && requestedMaxTokens === undefined
+          const truncated =
+            outcome.finishReason === 'length' && (requestedMaxTokens === undefined || capSynthesized)
           // 渠道包合成的 incomplete（工具批被丢/连接被掐断…）走错误帧，码在这里读。
           // 它是模型级缺陷：上熔断票，但不按账号拥塞失败降 AIMD。
           const errorCode = streamError && typeof streamError.code === 'string' ? streamError.code : undefined
@@ -2593,7 +2610,8 @@ router.post('/completions', async (ctx: Context) => {
           }
           const trace = streamTraceOf(endReason, elapsed)
           // 与直通路径同口径：客户端没点上限而上游截断，锚点必须撤。
-          const truncated = delivered.finishReason === 'length' && requestedMaxTokens === undefined
+          const truncated =
+            delivered.finishReason === 'length' && (requestedMaxTokens === undefined || capSynthesized)
           settleSticky(trace, truncated)
           reportStreamOutcome(
             endReason,

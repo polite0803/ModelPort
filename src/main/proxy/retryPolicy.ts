@@ -255,7 +255,30 @@ export const SINGLE_CANDIDATE_FIRST_EVENT_CAP_MS = 30_000
 export const SINGLE_CANDIDATE_SLOW_FACTOR = 2
 
 /** 首块等待被谁截断：超时文案按它归因，不能一律写成「剩余墙钟预算」。 */
-export type FirstEventClamp = 'none' | 'attempt-budget' | 'single-candidate'
+/**
+ * 入向协议入口（`/v1/responses`、`/v1/messages`）能申请的等待宽限区间。
+ *
+ * 这两条链路的请求方是 agent（Codex、Claude Code），一个回合里上游先安静地思考
+ * 几十秒再开口是常态，不是渠道假死；判死的代价也比普通聊天高得多 —— 客户端重试
+ * 要把整段历史重发一遍（2026-12-25 05:14:21 现网 9.4 万 token）。
+ *
+ * 上限 300s 与 `COMPLETE_FLOOR_MS` 的 120s 不冲突：那是「整笔完成」的地板，这里是
+ * 「首块/块间」的等待上限，两者各自独立判定，宽限值必须由入口显式给出（不读配置）。
+ */
+export const INBOUND_GRACE_MIN_MS = 1_000
+export const INBOUND_GRACE_MAX_MS = 300_000
+
+/**
+ * 把入口申请的宽限夹进合法区间。非有限值（头里写了 `abc`、`NaN`）一律当没给，
+ * 免得一个坏头把等待变成 0 或 Infinity —— 前者等于取消首块等待，后者永不超时。
+ */
+export function planInboundGrace(requestedMs: number | undefined): number | undefined {
+  if (requestedMs === undefined) return undefined
+  if (!Number.isFinite(requestedMs)) return undefined
+  return Math.min(INBOUND_GRACE_MAX_MS, Math.max(INBOUND_GRACE_MIN_MS, Math.trunc(requestedMs)))
+}
+
+export type FirstEventClamp = 'none' | 'attempt-budget' | 'single-candidate' | 'inbound-grace'
 
 export interface FirstEventWaitPlan {
   /** 实际等待上限（毫秒） */
@@ -280,13 +303,26 @@ export function planFirstEventWait(input: {
   attemptDeadlineMs?: number
   /** 该 (账号, 模型) 的首字实测（毫秒）；无读数时不给这个键。 */
   measuredFirstTokenMs?: number
+  /**
+   * 入向协议入口申请的宽限（已由 `planInboundGrace` 夹过）：给了就表示「这笔是
+   * agent 长回合，宁可等也不要把一次慢思考判成首块超时」。
+   */
+  graceMs?: number
 }): FirstEventWaitPlan {
   const measuredCeiling = input.measuredFirstTokenMs === undefined
     ? 0
     : Math.round(input.measuredFirstTokenMs * SINGLE_CANDIDATE_SLOW_FACTOR)
   const ceiling = input.attemptDeadlineMs
     ?? Math.max(SINGLE_CANDIDATE_FIRST_EVENT_CAP_MS, measuredCeiling)
-  const waitMs = Math.min(input.firstEventMs, input.deadlineMs, ceiling)
+  const base = Math.min(input.firstEventMs, input.deadlineMs, ceiling)
+  // 宽限不吃换家的 attempt 切片：切片压到 `FIRST_ATTEMPT_CAP_MS`（20s）是给「池里
+  // 还有别家可换」的普通聊天用的，而这条链路上换家的代价是重发整段历史。宽限由
+  // 入口显式给出时（只可能是 Responses/Anthropic 回环链路），等它比换家便宜。
+  if (input.graceMs !== undefined) {
+    const grace = Math.min(input.graceMs, INBOUND_GRACE_MAX_MS)
+    if (grace > base) return { waitMs: grace, clampedBy: 'inbound-grace' }
+  }
+  const waitMs = base
   if (waitMs >= input.firstEventMs) return { waitMs, clampedBy: 'none' }
   return {
     waitMs,

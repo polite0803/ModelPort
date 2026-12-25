@@ -10,6 +10,7 @@ import {
   extractStreamText,
   judgeRunawayText,
   judgeRunawayTurn,
+  looksLikeUnfinishedStep,
   measureStreamEmptyTurn,
   measureStreamRepetition,
   measureTextRepetition,
@@ -359,4 +360,77 @@ test('短文本里的成对括号仍不判（runChars 门槛不误伤代码块�
   assert.ok(reading)
   assert.equal(reading.degraded, false)
   assert.equal(reading.notJudged, 'too_short')
+})
+// 2026-12-25 「宣布即停」判据放宽 + 收紧
+// 现场：`mp-auto` 回「我下一步打算执行 shell 命令查看 /tmp 目录下的文件。」，带工具、
+// 零调用、`finish_reason=stop`。旧判据只认冒号，这一轮整轮漏判，客户端读到的就是
+// 「说了一句，然后没有下文」。放宽后必须同时收紧，别把「我不会执行」这种拒绝也判成
+// 承诺 —— responses 那条路误判一次就多发一轮上游。
+
+function announcedStopOf(text: string): boolean {
+  return measureStreamEmptyTurn(sse([text]), true).announcedStop === true
+}
+
+test('句号收尾的承诺句也判宣布即停：前瞻词 + 动作动词', () => {
+  assert.equal(announcedStopOf('我下一步打算执行 shell 命令查看 /tmp 目录下的文件。'), true)
+  assert.equal(announcedStopOf('接下来我会修改 draftEditor 的工具栏，然后再跑一遍测试。'), true)
+})
+
+test('拒绝执行、否定说法不判：这句话不是承诺，重发只会白花一次额度', () => {
+  assert.equal(announcedStopOf('我接下来不会执行任何 shell 命令，只在你确认后按你的具体需求行动。'), false)
+  assert.equal(announcedStopOf('我没有下一步计划，因为当前没有接收到需要执行的任务。'), false)
+  assert.equal(announcedStopOf('我不会执行，原因如下：'), false)
+})
+
+test('只有前瞻词、没有动作动词不判：正常收尾总结不该被卷进来', () => {
+  assert.equal(announcedStopOf('后端改造已完成，测试全部通过。'), false)
+  assert.equal(announcedStopOf('接下来还有两个文件要改。'), false)
+})
+
+test('冒号收尾仍是判据：正文以冒号+否定也不算', () => {
+  assert.equal(announcedStopOf('现在我将修改 UiModeSelector.kt：'), true)
+  assert.equal(announcedStopOf('我不会执行：'), false)
+})
+
+// 2026-12-25 现场漏判：`mp-auto` 在 Codex 长回合里只回了一段两句的计划句，
+// 「我理解了场景结构和注入方式。现在我来查看 p-home3d 面板的 DOM……确定前端注入点。」
+// 当时前瞻词表只有「现在开始」，「我来 / 现在来」都不在，整轮漏判，客户端把这一发
+// 当成最终答复收尾 —— 现象就是「话讲了一半就没有下文」。
+test('「现在我来查看…」这类计划句也判宣布即停', () => {
+  assert.equal(
+    announcedStopOf(
+      '我理解了场景结构和注入方式。现在我来查看 p-home3d 面板的 DOM、home3d-config.js 的生成位置，以及 index-bgfix.js 与 zx-ai.js 的关系，确定前端注入点。',
+    ),
+    true,
+  )
+  assert.equal(announcedStopOf('现在我来读取配置文件，然后把注入点补上。'), true)
+})
+
+test('句中出现「现在」但不是在宣布下一步，不判', () => {
+  assert.equal(announcedStopOf('现在的实现读取配置后写缓存，链路已经闭环。'), false)
+})
+
+// 2026-12-25 第三个现网漏判样本：模型连前瞻词都省了，只甩一句裸动作短语。
+// `chatcmpl-my2hprkp-ccnfsw`：正文 49 字、零工具调用、`finish_reason=stop`、
+// 上游正常 `[DONE]` —— 客户端读到的就是「说一句然后没有下文」。
+test('裸动作短语收尾也判未完成：不靠「我来 / 接下来」', () => {
+  assert.equal(
+    announcedStopOf('zx-ai.js 是独立文件，看 3D 编辑器 `index.html` 尾部怎么挂脚本。'),
+    true,
+  )
+  assert.equal(announcedStopOf('这个面板由 home3d-config.js 生成，确认注入点的挂载顺序。'), true)
+  assert.equal(announcedStopOf('先看 index.html 尾部的脚本顺序。'), true)
+})
+
+test('说完结论再补一句建议，不判：那是给用户的建议，不是自己在宣布下一步', () => {
+  assert.equal(announcedStopOf('注入点就在 index.html 尾部，你可以先看下脚本顺序。'), false)
+  assert.equal(announcedStopOf('已修复 zx-ai.js 的挂载问题，测试全部通过。'), false)
+})
+
+test('looksLikeUnfinishedStep 与 announcedStop 同一把尺子', () => {
+  const sample = 'zx-ai.js 是独立文件，看 3D 编辑器 `index.html` 尾部怎么挂脚本。'
+  assert.equal(looksLikeUnfinishedStep(sample), announcedStopOf(sample))
+  assert.equal(looksLikeUnfinishedStep(''), false)
+  assert.equal(looksLikeUnfinishedStep('不会执行。'), false)
+  assert.equal(looksLikeUnfinishedStep('已完成全部改动，测试通过。'), false)
 })
