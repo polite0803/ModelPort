@@ -42,6 +42,7 @@ import type {
 import type { RepetitionGuardSettings } from '../../shared/streamRepetition.ts'
 import type { VisionRelaySettings } from '../../shared/visionRelayConfig.ts'
 import type { DeclaredQuotaLimit, DeclaredQuotaTemplate } from '../../shared/declaredQuota.ts'
+import type { AmdTokenFactoryDailyConfig } from '../../shared/amdTokenFactory.ts'
 
 /**
  * 实时额度快照的落盘键。类型只在 `shared/aggregateCredit.ts` 声明一次，这里同步
@@ -434,6 +435,11 @@ export interface AppConfig {
    * 缺席即默认（关、6h），见 `DEFAULT_CHANNEL_ACCOUNT_HEALTH`。
    */
   channelAccountHealth?: ChannelAccountHealthConfig
+  /**
+   * AMD Token Factory 的可选「每日首调激活」开关与本地防重台账。
+   * 与 `src/shared/types.ts` 同一字段，两处都要写；缺席即默认（关、空台账）。
+   */
+  amdTokenFactoryDaily?: AmdTokenFactoryDailyConfig
   /**
    * 按渠道的「走系统代理」开关（`shared/types.ts` 同一字段，两处都要写）。
    *

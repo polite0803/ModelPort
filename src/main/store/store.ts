@@ -58,6 +58,7 @@ import { normalizeSanHostList } from '../../shared/httpsConfig'
 import { normalizeStreamRepetitionGuard } from '../../shared/streamRepetition'
 import { normalizeVisionRelay } from '../../shared/visionRelayConfig.ts'
 import { normalizeDeclaredQuotaTemplates } from '../../shared/declaredQuota.ts'
+import { normalizeAmdTokenFactoryDaily } from '../../shared/amdTokenFactory.ts'
 import {
   accumulateDayBucket,
   normalizeDayBucket,
@@ -811,6 +812,8 @@ class StoreManager {
       modelListRefresh: normalizeModelListRefresh(rawConfig.modelListRefresh),
       // 渠道账号健康探测：缺省（键不存在）= 关、6h；畸形档位回落到 6h。
       channelAccountHealth: normalizeChannelAccountHealth(rawConfig.channelAccountHealth),
+      // AMD Token Factory 每日首调：缺省（键不存在）= 关、空台账；畸形条目在归一里丢掉。
+      amdTokenFactoryDaily: normalizeAmdTokenFactoryDaily(rawConfig.amdTokenFactoryDaily),
       // 读取侧只丢弃坏条目：缺省（含键不存在）读成「走系统代理」，与升级前的
       // 行为一致（见 `shared/channelProxy.ts` 的模块头）。
       channelSystemProxy: sanitizeChannelSystemProxyMap(rawConfig.channelSystemProxy),

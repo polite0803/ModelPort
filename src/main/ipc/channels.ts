@@ -153,6 +153,11 @@ export const IpcChannels = {
   AGGREGATE_TEST_MODEL: 'aggregate:testModel',
   // 用户在详情页点一次才发一次：没有周期轮询，也没有开页自动查。
   AGGREGATE_QUERY_CREDITS: 'aggregate:queryCredits',
+  // AMD Token Factory 今日用量：详情页点一次读一次 GET /v1/usage，结果不落盘、不参与选路。
+  AGGREGATE_QUERY_AMD_USAGE: 'aggregate:queryAmdUsage',
+  // AMD Token Factory 每日首调激活：开关写配置（并重排调度），手动触发走一轮检查。
+  AGGREGATE_SET_AMD_DAILY_ACTIVATION: 'aggregate:setAmdDailyActivation',
+  AGGREGATE_TRIGGER_AMD_DAILY_ACTIVATION: 'aggregate:triggerAmdDailyActivation',
   // 用户此刻确认"额度回来了"：只清这一家的上游拒绝记录，成功清除仍由路由自己完成。
   AGGREGATE_CLEAR_QUOTA_EXHAUSTIONS: 'aggregate:clearQuotaExhaustions',
 

@@ -90,8 +90,15 @@ function toolChoiceOf(value: unknown): unknown {
   return undefined
 }
 
-/** `[{name, description, input_schema}]` → chat 的 function tools。 */
-function toolsOf(value: unknown): Payload[] {
+/**
+ * `[{name, description, input_schema}]` → chat 的 function tools。
+ *
+ * Anthropic 的服务端工具（`web_search_20250305`、`code_execution_*` 等）同样带 `name`，
+ * 但没有 `input_schema`；若按 name 一律当成函数工具发出，客户端会收到它从未声明过的
+ * `tool_use` 且无法执行。只把自定义工具（`type` 缺省或为 `custom`）交给 chat 上游，
+ * 其余服务端工具丢弃并记入 `dropped`。
+ */
+function toolsOf(value: unknown, dropped: string[]): Payload[] {
   if (!Array.isArray(value)) return []
   const tools: Payload[] = []
   for (const raw of value) {
@@ -99,6 +106,11 @@ function toolsOf(value: unknown): Payload[] {
     if (!tool) continue
     const name = stringOf(tool.name)
     if (name === '') continue
+    const type = stringOf(tool.type)
+    if (type !== '' && type !== 'custom') {
+      dropped.push(`body:tools.${type}:${name}`)
+      continue
+    }
     const fn: Payload = {
       name,
       // `input_schema` 缺省要补成空对象：chat 的 function.parameters 不能是 undefined，
@@ -206,6 +218,8 @@ const TRANSLATED_BODY_KEYS: ReadonlySet<string> = new Set([
   'stream',
   'tools',
   'tool_choice',
+  'service_tier',
+  'cache_control',
 ])
 
 /** Chat 侧唯一现成的思考开关（见 `ChatCompletionRequest.reasoning_effort`）。 */
@@ -545,7 +559,27 @@ export function anthropicToChatRequest(body: unknown, options: AnthropicToChatOp
   const stopSequences = source.stop_sequences
   if (Array.isArray(stopSequences) && stopSequences.length > 0) request.stop = stopSequences
 
-  const tools = toolsOf(source.tools)
+  if (source.service_tier !== undefined) {
+    const tier = stringOf(source.service_tier)
+    if (tier === 'auto') request.service_tier = 'auto'
+    else if (tier === 'standard_only') request.service_tier = 'default'
+    else dropped.push('body:service_tier')
+  }
+  if (source.cache_control !== undefined && source.cache_control !== null) {
+    const cacheControl = asRecord(source.cache_control)
+    const ttl = cacheControl?.ttl
+    if (
+      cacheControl !== null
+      && stringOf(cacheControl.type) === 'ephemeral'
+      && (ttl === undefined || ttl === '5m' || ttl === '1h')
+    ) {
+      request.cache_control = { type: 'ephemeral', ...(ttl !== undefined ? { ttl } : {}) }
+    } else {
+      dropped.push('body:cache_control')
+    }
+  }
+
+  const tools = toolsOf(source.tools, dropped)
   if (tools.length > 0) request.tools = tools
   const toolChoice = toolChoiceOf(source.tool_choice)
   if (toolChoice !== undefined) {
@@ -555,6 +589,10 @@ export function anthropicToChatRequest(body: unknown, options: AnthropicToChatOp
     // 静默当「没要求」会让它以为工具被禁了，所以这里也进清单。
     dropped.push('body:tool_choice')
   }
+  // Anthropic 把 `disable_parallel_tool_use` 放在 `tool_choice` 里，chat 有对应的
+  // 顶层 `parallel_tool_calls`：true 等价于禁止并行，必须翻译过去，不能静默当没写。
+  const toolChoiceRecord = asRecord(source.tool_choice)
+  if (toolChoiceRecord?.disable_parallel_tool_use === true) request.parallel_tool_calls = false
 
   return { request, dropped }
 }
@@ -574,17 +612,148 @@ export function stopReasonOf(finishReason: unknown): string {
   }
 }
 
-interface ChatUsageShape {
+interface ChatUsage {
   prompt_tokens?: unknown
   completion_tokens?: unknown
   prompt_tokens_details?: {
     cached_tokens?: unknown
     cache_creation_tokens?: unknown
+    cache_creation?: unknown
+    ephemeral_1h_input_tokens?: unknown
+    ephemeral_5m_input_tokens?: unknown
   } | null
+  completion_tokens_details?: {
+    reasoning_tokens?: unknown
+  } | null
+  cache_creation?: unknown
+  service_tier?: unknown
+  speed?: unknown
+  inference_geo?: unknown
+  server_tool_use?: unknown
 }
 
-function usageOf(value: unknown): ChatUsageShape | null {
-  return asRecord(value) as ChatUsageShape | null
+interface AnthropicUsageExtras {
+  service_tier?: unknown
+  speed?: unknown
+  inference_geo?: unknown
+  server_tool_use?: unknown
+}
+
+type AnthropicServiceTier = 'standard' | 'priority' | 'batch'
+type AnthropicSpeed = 'standard' | 'fast'
+
+function anthropicServiceTierOf(value: unknown): AnthropicServiceTier | null {
+  switch (stringOf(value)) {
+    case 'standard':
+    case 'standard_only':
+    case 'default':
+      return 'standard'
+    case 'priority':
+      return 'priority'
+    case 'batch':
+      return 'batch'
+    default:
+      return null
+  }
+}
+
+function anthropicSpeedOf(value: unknown): AnthropicSpeed | null {
+  const speed = stringOf(value)
+  return speed === 'standard' || speed === 'fast' ? speed : null
+}
+
+function cacheCreationOf(usage: ChatUsage | null): {
+  ephemeral_1h_input_tokens: number
+  ephemeral_5m_input_tokens: number
+} | null {
+  const candidates: unknown[] = [
+    usage?.cache_creation,
+    usage?.prompt_tokens_details?.cache_creation,
+    usage?.prompt_tokens_details,
+  ]
+  for (const candidate of candidates) {
+    const record = asRecord(candidate)
+    if (!record) continue
+    const oneHour = record.ephemeral_1h_input_tokens
+    const fiveMinutes = record.ephemeral_5m_input_tokens
+    if (
+      typeof oneHour === 'number' && Number.isFinite(oneHour) && oneHour >= 0
+      && typeof fiveMinutes === 'number' && Number.isFinite(fiveMinutes) && fiveMinutes >= 0
+    ) {
+      return {
+        ephemeral_1h_input_tokens: oneHour,
+        ephemeral_5m_input_tokens: fiveMinutes,
+      }
+    }
+  }
+  return null
+}
+
+function serverToolUseOf(usage: ChatUsage | null, extras: AnthropicUsageExtras): Payload | null {
+  const usageRecord = asRecord(usage?.server_tool_use)
+  if (usageRecord) return usageRecord
+  const extraRecord = asRecord(extras.server_tool_use)
+  return extraRecord ?? null
+}
+
+/**
+ * 官方 `Usage` 的十个字段全部必填（其中五个可空）。缺的写 `null`，绝不写 0 或猜一个
+ * 档位——0 等于申报「没有消耗」，猜档位会让客户端的费用与限流估算失真。
+ */
+function fullAnthropicUsage(
+  usage: ChatUsage | null,
+  inputTokens: number,
+  outputTokens: number,
+  thinkingTokens: number,
+  extras: AnthropicUsageExtras = {}
+): Payload {
+  const usageSource = usage ?? null
+  const { cached, created } = cacheTokensOf(usageSource)
+  const thinking = Math.min(outputTokens, thinkingTokens)
+  const rawTier = extras.service_tier !== undefined ? extras.service_tier : usageSource?.service_tier
+  const tier = anthropicServiceTierOf(rawTier)
+  const rawSpeed = extras.speed !== undefined ? extras.speed : usageSource?.speed
+  const speed = anthropicSpeedOf(rawSpeed) ?? (stringOf(rawTier) === 'fast' ? 'fast' : null)
+  const rawGeo = extras.inference_geo !== undefined ? extras.inference_geo : usageSource?.inference_geo
+  const geo = stringOf(rawGeo)
+  return {
+    cache_creation: cacheCreationOf(usageSource),
+    cache_creation_input_tokens: created > 0 ? created : null,
+    cache_read_input_tokens: cached > 0 ? cached : null,
+    inference_geo: geo !== '' ? geo : null,
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    output_tokens_details: thinking > 0 ? { thinking_tokens: thinking } : null,
+    server_tool_use: serverToolUseOf(usageSource, extras),
+    service_tier: tier,
+    speed,
+  }
+}
+
+/** 流式 `message_delta.usage`（官方 MessageDeltaUsage）：同样带全部必填可空键。 */
+function messageDeltaUsageOf(
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens: number,
+  cacheCreationTokens: number,
+  thinkingTokens: number,
+  extras: AnthropicUsageExtras
+): Payload {
+  const thinking = Math.min(outputTokens, thinkingTokens)
+  return {
+    cache_creation_input_tokens: cacheCreationTokens > 0 ? cacheCreationTokens : null,
+    cache_read_input_tokens: cachedTokens > 0 ? cachedTokens : null,
+    input_tokens: inputTokens > 0
+      ? Math.max(0, inputTokens - cachedTokens - cacheCreationTokens)
+      : null,
+    output_tokens: outputTokens,
+    output_tokens_details: thinking > 0 ? { thinking_tokens: thinking } : null,
+    server_tool_use: serverToolUseOf(null, extras),
+  }
+}
+
+function usageOf(value: unknown): ChatUsage | null {
+  return asRecord(value) as ChatUsage | null
 }
 
 function tokenCountOf(value: unknown): number {
@@ -592,7 +761,7 @@ function tokenCountOf(value: unknown): number {
 }
 
 /** OpenAI 把缓存命中放在 `prompt_tokens_details`；Anthropic 用两个独立的顶层字段。 */
-function cacheTokensOf(usage: ChatUsageShape | null): { cached: number; created: number } {
+function cacheTokensOf(usage: ChatUsage | null): { cached: number; created: number } {
   const details = asRecord(usage?.prompt_tokens_details)
   return {
     cached: tokenCountOf(details?.cached_tokens),
@@ -686,12 +855,15 @@ export function chatResponseToAnthropicMessage(
     role: 'assistant',
     model: options.model,
     content,
+    container: null,
+    diagnostics: null,
     // 所有调用都没有名字时不能报 `tool_use`：客户端会等一个不存在的工具块。
     stop_reason: toolUses.length > 0
       ? 'tool_use'
       : choice.finish_reason === 'tool_calls' || choice.finish_reason === 'function_call'
         ? 'end_turn'
         : stopReasonOf(choice.finish_reason),
+    stop_details: null,
     stop_sequence: null,
   }
   // 服务端审核判决表：出站适配器把它挂在 chat 响应顶层，这里挪回 anthropic 的顶层
@@ -703,14 +875,22 @@ export function chatResponseToAnthropicMessage(
   if (usage) {
     const { cached, created } = cacheTokensOf(usage)
     const prompt = tokenCountOf(usage.prompt_tokens)
-    result.usage = {
+    const output = tokenCountOf(usage.completion_tokens)
+    const thinking = tokenCountOf(asRecord(usage.completion_tokens_details)?.reasoning_tokens)
+    result.usage = fullAnthropicUsage(
+      usage,
       // Anthropic 的 input_tokens 不含缓存读写；OpenAI 的 prompt_tokens 含它们。
       // 不拆开的话，客户端会把缓存命中算成普通输入，费用与上下文余量都偏高。
-      input_tokens: Math.max(0, prompt - cached - created),
-      output_tokens: tokenCountOf(usage.completion_tokens),
-      ...(cached > 0 ? { cache_read_input_tokens: cached } : {}),
-      ...(created > 0 ? { cache_creation_input_tokens: created } : {}),
-    }
+      Math.max(0, prompt - cached - created),
+      output,
+      thinking,
+      {
+        service_tier: response.service_tier,
+        speed: response.speed,
+        inference_geo: response.inference_geo,
+        server_tool_use: response.server_tool_use,
+      }
+    )
   }
   return result
 }
@@ -787,6 +967,11 @@ export function createAnthropicStreamTranslator(options: ChatToAnthropicOptions)
   let outputTokens = 0
   let cachedTokens = 0
   let cacheCreationTokens = 0
+  let thinkingTokens = 0
+  let responseServiceTier: unknown = undefined
+  let responseSpeed: unknown = undefined
+  let responseInferenceGeo: unknown = undefined
+  let serverToolUse: unknown = undefined
   /**
    * 上游给的服务端审核判决表（Auto mode）。原样存放、绝不解构：它的 schema 归
    * Anthropic，网关在这里逐字段理解它就会在下一个版本上丢一次。
@@ -813,9 +998,23 @@ export function createAnthropicStreamTranslator(options: ChatToAnthropicOptions)
         role: 'assistant',
         model: options.model,
         content: [],
+        container: null,
+        diagnostics: null,
         stop_reason: null,
+        stop_details: null,
         stop_sequence: null,
-        usage: { input_tokens: inputTokens || options.estimatedInputTokens || 0, output_tokens: 0 },
+        usage: fullAnthropicUsage(
+          null,
+          inputTokens || options.estimatedInputTokens || 0,
+          0,
+          0,
+          {
+            service_tier: responseServiceTier,
+            speed: responseSpeed,
+            inference_geo: responseInferenceGeo,
+            server_tool_use: serverToolUse,
+          }
+        ),
       },
     })
   }
@@ -896,7 +1095,23 @@ export function createAnthropicStreamTranslator(options: ChatToAnthropicOptions)
       const cache = cacheTokensOf(usage)
       cachedTokens = cache.cached || cachedTokens
       cacheCreationTokens = cache.created || cacheCreationTokens
+      const reasoning = tokenCountOf(asRecord(usage.completion_tokens_details)?.reasoning_tokens)
+      if (reasoning > 0) thinkingTokens = reasoning
+      if (payload.service_tier === undefined && usage.service_tier !== undefined) {
+        responseServiceTier = usage.service_tier
+      }
+      if (payload.speed === undefined && usage.speed !== undefined) responseSpeed = usage.speed
+      if (payload.inference_geo === undefined && usage.inference_geo !== undefined) {
+        responseInferenceGeo = usage.inference_geo
+      }
+      if (payload.server_tool_use === undefined && usage.server_tool_use !== undefined) {
+        serverToolUse = usage.server_tool_use
+      }
     }
+    if (payload.service_tier !== undefined) responseServiceTier = payload.service_tier
+    if (payload.speed !== undefined) responseSpeed = payload.speed
+    if (payload.inference_geo !== undefined) responseInferenceGeo = payload.inference_geo
+    if (payload.server_tool_use !== undefined) serverToolUse = payload.server_tool_use
 
     // 同时兼容 delta 与 chunk 顶层两种 reasoning_content 形状；同一帧里两处都有
     // 时只发一份，避免把思考写出两遍。
@@ -1007,6 +1222,8 @@ export function createAnthropicStreamTranslator(options: ChatToAnthropicOptions)
       sseEvent('message_delta', {
         type: 'message_delta',
         delta: {
+          container: null,
+          stop_details: null,
           stop_reason: stopReasonOf(finishReason),
           stop_sequence: null,
           // 上游的判决表原样放回 `message_delta.delta`，与 Anthropic 原生位置一致。
@@ -1016,14 +1233,14 @@ export function createAnthropicStreamTranslator(options: ChatToAnthropicOptions)
         },
         // 真数一旦到达就在这里覆盖 `message_start` 的那格估算（anthropic 自己也用
         // `message_delta.usage` 增量更新用量，多带一个 `input_tokens` 是合规的）。
-        usage: {
-          output_tokens: outputTokens,
-          ...(inputTokens > 0
-            ? { input_tokens: Math.max(0, inputTokens - cachedTokens - cacheCreationTokens) }
-            : {}),
-          ...(cachedTokens > 0 ? { cache_read_input_tokens: cachedTokens } : {}),
-          ...(cacheCreationTokens > 0 ? { cache_creation_input_tokens: cacheCreationTokens } : {}),
-        },
+        usage: messageDeltaUsageOf(
+          inputTokens,
+          outputTokens,
+          cachedTokens,
+          cacheCreationTokens,
+          thinkingTokens,
+          { server_tool_use: serverToolUse }
+        ),
       })
     )
     out.push(sseEvent('message_stop', { type: 'message_stop' }))

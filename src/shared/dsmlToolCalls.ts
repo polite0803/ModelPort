@@ -1,8 +1,8 @@
 /**
- * 模型「自己发明」的工具调用文本：两种已知格式，都还原成标准调用。
+ * 模型「自己发明」的工具调用文本：三种已知格式，都还原成标准调用。
  *
  * 成因：上游没有拿到可用的 `tools` 声明（或宿主解析失败）时，DeepSeek 系模型会把
- * 调用写成可读文本而不是结构化 `tool_calls`。实测两种：
+ * 调用写成可读文本而不是结构化 `tool_calls`。实测三种：
  *
  * 1. **DSML**（DeepSeek 原生特殊 token，OpenCode Go 2026-11-19 18:02 泄漏原文）：
  *    `<｜DSML｜ calls>` / `<｜DSML｜ invoke name="exec_command">` /
@@ -17,6 +17,13 @@
  * 2. **`<tool_call>` JSON**（relayai 一类「模拟工具」网关的约定格式，实测空工具集
  *    时出现）：`<tool_call>{"name":"…","arguments":{…}}</tool_call>`，也接受
  *    Anthropic 风格的 `{"name":…,"input":{…}}`。
+ *
+ * 3. **方括号族**（ChatGPT/Codex 侧模型仿写工具调用，2026-12-25 实测原文）：
+ *    `[tool-call write_stdin: {"chars": "", "session_id": 23141, "yield_time_ms": 30000}]`
+ *    后面还跟一个 `[/tool-call]`。变体：`[tool_call …]` / `[tool-calls …]`、参数写成
+ *    `NAME({…})`、闭合标签缺失；工具名实测出现过命名空间写法（`mcp__shellbox__sb_run`）
+ *    与大小写混写（`Bash`）。这条正文交出去等于客户端读到一段「像调用但不是调用」的
+ *    文字，然后整轮停在那句上 —— 模型以为自己在用工具。
  *
  * 处置是**还原**不是丢弃：两种格式都携带完整意图（工具名 + 参数），丢掉等于把
  * 模型已经做出的决定作废，客户端只会看到空回复。调用方负责判断这段正文是不是
@@ -38,6 +45,18 @@ const PARAM_CLOSE = new RegExp(`</${BARS}DSML${BARS}\\s*parameter>`)
 /** `<tool_call>` JSON 形态：开标签与闭标签。 */
 const TOOL_CALL_OPEN = '<tool_call>'
 const TOOL_CALL_CLOSE = '</tool_call>'
+
+/**
+ * 方括号族：`[tool-call …]` / `[tool_call …]` / `[tool-calls …]`。
+ *
+ * 尾部 `\b` 挡住 `[tool-calling` 一类正文；`-`/`_` 与复数 `s` 都是实测变体
+ * （不同宿主把同一段的调用语法写成不同拼法）。大小写不敏感：`[Tool-Call …]` 同样认。
+ */
+const BRACKET_HEAD = /^\[tool[_-]calls?\b/i
+/** 可选的闭合标签：`[/tool-call]` / `[/tool_call]`。 */
+const BRACKET_CLOSE_TAG = /^\[\/tool[_-]calls?\s*\]/i
+/** 工具名：允许命名空间写法（`mcp__shellbox__sb_run`）、点号与大小写。 */
+const BRACKET_NAME = /^[A-Za-z_$][\w.$-]*/
 
 export interface DsmlToolCall {
   name: string
@@ -223,6 +242,97 @@ function normalizeArguments(raw: unknown): string {
   return JSON.stringify({ input: String(raw) })
 }
 
+/** 文本是否以方括号族开标签开头；是则返回开标签长度。 */
+export function bracketOpenTokenLength(text: string): number | undefined {
+  const match = BRACKET_HEAD.exec(text)
+  return match === null ? undefined : match[0].length
+}
+
+/**
+ * 文本是否可能是方括号族开标签的前缀。
+ *
+ * 流式下 `[tool-c` / `[tool-call` 都可能是在长成一条调用，判定阶段必须挂起等后续；
+ * 判早了就会把调用头当正文交出去，剩下的 `write_stdin: {…}]` 变成半截垃圾。
+ */
+export function isBracketOpenPrefix(text: string): boolean {
+  if (text === '') return true
+  const lower = text.toLowerCase()
+  return ['[tool-call', '[tool_call', '[tool-calls', '[tool_calls']
+    .some(head => head.startsWith(lower))
+}
+
+/**
+ * 文本是否可能是块外闭合标签 `[/tool-call]` 的前缀。
+ *
+ * SSE 分块会切在标签中间（`[/tool-` + `call]`）：这种半截既不是正文也不是完整标签，
+ * 只能挂起等下一块 —— 否则整段调用已经还原干净，尾巴上仍会漏出一行 `[/tool-call]`。
+ */
+function isBracketClosePrefix(text: string): boolean {
+  if (text === '') return true
+  const lower = text.toLowerCase()
+  return ['[/tool-call]', '[/tool_call]', '[/tool-calls]', '[/tool_calls]']
+    .some(tag => tag.startsWith(lower))
+}
+
+/**
+ * 从开标签之后的内容里找方括号块的结束位置（返回块末偏移；未闭合返回 -1）。
+ *
+ * 结束判据是「括号已经配平后遇到的第一个 `]`」：`{}` / `()` 计入嵌套深度，
+ * JSON 字符串内的括号与转义引号跳过。参数里若出现数组字面量，那个 `]` 会被当成
+ * 块末、解析随即失败并整块按纯文本放行 —— 宁可漏还原，不拿半个参数去执行。
+ */
+function bracketBlockEnd(body: string): number {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') { inString = true; continue }
+    if (char === '{' || char === '(') { depth += 1; continue }
+    if (char === '}' || char === ')') { if (depth > 0) depth -= 1; continue }
+    if (char === ']' && depth === 0) return index + 1
+  }
+  return -1
+}
+
+/**
+ * 解析一段方括号调用：`[tool-call NAME: {…}]`，尾部的 `[/tool-call]` 可有可无。
+ *
+ * 参数三种写法都认：`NAME: {…}`、`NAME({…})`、`NAME {…}`；完全不带参数按 `{}`。
+ * 参数解析不出来就返回 undefined —— 调用方回退为纯文本，不猜。
+ */
+export function parseBracketToolCalls(block: string): DsmlToolCall[] | undefined {
+  const head = BRACKET_HEAD.exec(block)
+  if (head === null) return undefined
+  let inner = block.slice(head[0].length).trim()
+  inner = inner.replace(/\s*\[\/tool[_-]calls?\s*\]\s*$/i, '').trim()
+  if (inner.endsWith(']')) inner = inner.slice(0, -1).trim()
+  if (inner === '') return undefined
+  const name = BRACKET_NAME.exec(inner)?.[0]
+  if (name === undefined) return undefined
+  let rest = inner.slice(name.length).trim()
+  if (rest.startsWith(':')) {
+    rest = rest.slice(1).trim()
+  } else if (rest.startsWith('(')) {
+    if (!rest.endsWith(')')) return undefined
+    rest = rest.slice(1, -1).trim()
+  }
+  if (rest === '') return [{ name, arguments: '{}' }]
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rest)
+  } catch {
+    return undefined
+  }
+  return [{ name, arguments: normalizeArguments(parsed) }]
+}
+
 export interface DsmlContentEvent {
   text: string
   calls: DsmlToolCall[]
@@ -231,7 +341,7 @@ export interface DsmlContentEvent {
 export interface DsmlContentFilter {
   push(chunk: string): DsmlContentEvent
   flush(): DsmlContentEvent
-  readonly mode: 'probe' | 'dsml' | 'toolcall' | 'text'
+  readonly mode: 'probe' | 'dsml' | 'toolcall' | 'bracket' | 'text'
 }
 
 /** 判定阶段的空白缓冲上限；超过就按纯文本放行，绝不无限攒正文。 */
@@ -242,10 +352,12 @@ const BLOCK_CAP = 1_048_576
 /**
  * 流式过滤器：把「整体就是一个调用块」的正文切成标准调用。
  *
- * 四态：
- * - `probe`：还没放行任何正文。缓冲以 DSML 开标签或 `<tool_call>` 开头（允许前导
- *   空白）则进对应块态；一旦出现非空白正文（或空白超上限）就锁存 `text`，此后逐字放行。
- * - `dsml` / `toolcall`：找对应闭标签；闭合且可解析才产出调用，否则整块按文本放行并锁存。
+ * 四态（`dsml` / `toolcall` / `bracket` 三选一，其余同）：
+ * - `probe`：还没放行任何正文。缓冲以 DSML 开标签、`<tool_call>` 或方括号族开标签
+ *   开头（允许前导空白）则进对应块态；一旦出现非空白正文（或空白超上限）就锁存
+ *   `text`，此后逐字放行。
+ * - `dsml` / `toolcall` / `bracket`：找对应闭合；闭合且可解析才产出调用，否则整块
+ *   按文本放行并锁存。
  * - `text`：纯文本模式，一个字节都不再改。
  *
  * 因此「模型在讲解这些语法」的回合（前面有正文）永远不受影响。
@@ -254,7 +366,7 @@ export function createDsmlContentFilter(
   accept: (call: DsmlToolCall) => boolean = () => true,
 ): DsmlContentFilter {
   let buffer = ''
-  let mode: 'probe' | 'dsml' | 'toolcall' | 'text' = 'probe'
+  let mode: 'probe' | 'dsml' | 'toolcall' | 'bracket' | 'text' = 'probe'
   /** 已吞掉的开标签原文；回吐时必须补回，保证纯文本路径字节完整。 */
   let consumedHead = ''
 
@@ -297,16 +409,37 @@ export function createDsmlContentFilter(
             mode = 'toolcall'
             continue
           }
-          if (isDsmlOpenPrefix(trimmed) || isToolCallOpenPrefix(trimmed)) break
+          const bracketLength = bracketOpenTokenLength(trimmed)
+          if (bracketLength !== undefined) {
+            // 与上面两族不同：方括号块的开标签不单列（`[tool-call ` 后面紧跟工具名），
+            // 整段留在 buffer 里交给解析器切，`consumedHead` 不参与。
+            mode = 'bracket'
+            continue
+          }
+          // 块外闭合标签的整只 / 半截：调用已经还原过，这半截不能再当正文交出去。
+          const closer = BRACKET_CLOSE_TAG.exec(trimmed)
+          if (closer !== null) {
+            buffer = trimmed.slice(closer[0].length)
+            continue
+          }
+          if (isBracketClosePrefix(trimmed)) break
+          if (isDsmlOpenPrefix(trimmed) || isToolCallOpenPrefix(trimmed) || isBracketOpenPrefix(trimmed)) break
           const event = toText()
           text += event.text
           break
         }
-        // mode === 'dsml' | 'toolcall'
-        const close = mode === 'dsml' ? CLOSE_ANYWHERE.exec(buffer) : (() => {
-          const index = buffer.indexOf(TOOL_CALL_CLOSE)
-          return index === -1 ? null : { index, 0: TOOL_CALL_CLOSE } as unknown as RegExpExecArray
-        })()
+        // mode === 'dsml' | 'toolcall' | 'bracket'
+        const close = mode === 'dsml'
+          ? CLOSE_ANYWHERE.exec(buffer)
+          : mode === 'toolcall'
+            ? (() => {
+                const index = buffer.indexOf(TOOL_CALL_CLOSE)
+                return index === -1 ? null : { index, 0: TOOL_CALL_CLOSE } as unknown as RegExpExecArray
+              })()
+            : (() => {
+                const end = bracketBlockEnd(buffer)
+                return end === -1 ? null : { index: end - 1, 0: ']' } as unknown as RegExpExecArray
+              })()
         if (close === null) {
           if (buffer.length > BLOCK_CAP) {
             const event = toText()
@@ -316,7 +449,11 @@ export function createDsmlContentFilter(
         }
         const rest = buffer.slice(close.index + close[0].length)
         const block = `${consumedHead}${buffer.slice(0, close.index + close[0].length)}`
-        const parsed = mode === 'dsml' ? parseDsmlToolCalls(block) : parseToolCallBlock(block)
+        const parsed = mode === 'dsml'
+          ? parseDsmlToolCalls(block)
+          : mode === 'toolcall'
+            ? parseToolCallBlock(block)
+            : parseBracketToolCalls(block)
         const usable = parsed !== undefined && parsed.length > 0 && parsed.every(call => call.name !== '')
         if (!usable || !parsed!.every(accept)) {
           // 解析不了 / 空块 / 名字不在声明集合：整块按原文放行，不猜。
@@ -330,13 +467,23 @@ export function createDsmlContentFilter(
         calls.push(...parsed!)
         consumedHead = ''
         buffer = rest.replace(/^\s+/, '')
+        // 方括号族的闭合标签写在块外（`[…] [/tool-call]`）且可有可无：它属于刚还原的
+        // 那条调用，留着就会作为正文漏进客户端。剥掉后照常往下找下一个块。
+        const bracketCloser = BRACKET_CLOSE_TAG.exec(buffer)
+        if (bracketCloser !== null) buffer = buffer.slice(bracketCloser[0].length).replace(/^\s+/, '')
         if (buffer === '') {
+          mode = 'probe'
+          break
+        }
+        // 闭合标签被切在中间（`[/tool-` 已到、`call]` 还在路上）：回 probe 态等下一块。
+        if (isBracketClosePrefix(buffer)) {
           mode = 'probe'
           break
         }
         if (dsmlOpenTokenLength(buffer) !== undefined) { mode = 'dsml'; continue }
         if (toolCallOpenTokenLength(buffer) !== undefined) { mode = 'toolcall'; continue }
-        if (isDsmlOpenPrefix(buffer) || isToolCallOpenPrefix(buffer)) {
+        if (bracketOpenTokenLength(buffer) !== undefined) { mode = 'bracket'; continue }
+        if (isDsmlOpenPrefix(buffer) || isToolCallOpenPrefix(buffer) || isBracketOpenPrefix(buffer)) {
           mode = 'probe'
           break
         }

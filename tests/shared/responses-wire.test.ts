@@ -167,3 +167,97 @@ test('an upstream error event becomes an error frame, never assistant text', () 
     'the failure text must not be emitted as assistant content'
   )
 })
+
+/* ------------------------------------------- P1/P2 Responses wire 往返字段 */
+
+test('chat 请求的 P1/P2 字段映射为 Responses 请求体', () => {
+  const body = chatToResponsesRequest({
+    model: 'gpt-5',
+    messages: MESSAGES,
+    metadata: { trace: 't1' },
+    store: true,
+    service_tier: 'auto',
+    safety_identifier: 's1',
+    moderation: { model: 'omni-moderation-latest' },
+    prompt_cache_retention: '24h',
+    prompt_cache_options: { mode: 'explicit', ttl: '12h' },
+    max_tool_calls: 3,
+    truncation: 'disabled',
+    verbosity: 'low',
+    logprobs: true,
+    top_logprobs: 2,
+    include: ['file_search_call.results'],
+  })
+
+  assert.deepEqual(body.metadata, { trace: 't1' })
+  assert.equal(body.store, true)
+  assert.equal(body.service_tier, 'auto')
+  assert.equal(body.safety_identifier, 's1')
+  assert.deepEqual(body.moderation, { model: 'omni-moderation-latest' })
+  assert.equal(body.prompt_cache_retention, '24h')
+  assert.deepEqual(body.prompt_cache_options, { mode: 'explicit', ttl: '12h' })
+  assert.equal(body.max_tool_calls, 3)
+  assert.equal(body.truncation, 'disabled')
+  assert.deepEqual(body.text, { verbosity: 'low' })
+  assert.equal(body.top_logprobs, 2)
+  assert.deepEqual(body.include, ['file_search_call.results', 'message.output_text.logprobs'])
+})
+
+test('Responses 响应 logprobs 与 service_tier 回译为 chat', () => {
+  const chat = responsesBodyToChat({
+    id: 'resp_lp',
+    service_tier: 'priority',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{
+        type: 'output_text',
+        text: 'hi',
+        logprobs: [{
+          token: 'hi',
+          bytes: [104, 105],
+          logprob: -0.25,
+          top_logprobs: [{ token: 'hey', bytes: [104, 101, 121], logprob: -1 }],
+        }],
+      }],
+    }],
+  }, 'gpt-5')
+
+  assert.equal(chat.service_tier, 'priority')
+  assert.deepEqual(chat.choices[0].logprobs, {
+    content: [{
+      token: 'hi',
+      bytes: [104, 105],
+      logprob: -0.25,
+      top_logprobs: [{ token: 'hey', bytes: [104, 101, 121], logprob: -1 }],
+    }],
+  })
+})
+
+test('Responses 流事件的 logprobs 与 service_tier 进入 chat chunk', () => {
+  const chunks = responsesEventToChatChunks([
+    { type: 'response.created', response: { id: 'resp_s', service_tier: 'priority' } },
+    {
+      type: 'response.output_text.delta',
+ delta: 'hi',
+      logprobs: [{ token: 'hi', logprob: -0.25, top_logprobs: [{ token: 'hey', logprob: -1 }] }],
+    },
+    { type: 'response.completed', response: { service_tier: 'priority', usage: { input_tokens: 1, output_tokens: 1 } } },
+  ], 'gpt-5', 'req-s')
+
+  const parsed = chunks
+    .filter(line => line.startsWith('data: ') && !line.includes('[DONE]'))
+    .map(line => JSON.parse(line.slice(6)))
+  const first = parsed[0]
+  const text = parsed.find(chunk => chunk.choices?.[0]?.delta?.content === 'hi')
+  const finish = parsed.find(chunk => chunk.choices?.[0]?.finish_reason)
+
+  assert.equal(first.service_tier, 'priority')
+  assert.deepEqual(text.logprobs.content, [{
+    token: 'hi',
+    bytes: [104, 105],
+    logprob: -0.25,
+    top_logprobs: [{ token: 'hey', bytes: [104, 101, 121], logprob: -1 }],
+  }])
+  assert.equal(finish.service_tier, 'priority')
+})

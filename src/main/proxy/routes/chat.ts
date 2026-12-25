@@ -45,7 +45,13 @@ import type {
 import { buildStreamErrorFrame, mapForwardFailure, retryAfterHeader, withRequestId } from '../errorMapping'
 import { nextDailyUsage } from '../../../shared/dailyUsage.ts'
 import { startSseHeartbeat, type SseHeartbeat } from '../utils/sseHeartbeat'
-import { findUnsupportedParameter, unsupportedParameterError } from '../parameterPolicy'
+import {
+  findUnsupportedParameter,
+  paramsDroppedHeaderValue,
+  PARAMS_DROPPED_HEADER,
+  unsupportedParameterError,
+} from '../parameterPolicy'
+import { TOOL_CALL_LEAK_HEADER } from '../../../shared/toolCallIntegrity.ts'
 import { createToolViolationTap } from '../utils/toolViolationTap'
 import { createDsmlToolCallTap } from '../utils/dsmlToolCallTap'
 import { createToolNameRestoreTap, restoreToolNamesInBody } from '../utils/toolNameRestoreTap'
@@ -64,6 +70,7 @@ import { normalizeMessageRoles } from '../utils/messageRoles'
 import { normalizeToolCallArguments } from '../utils/toolArguments'
 import { normalizeToolCallNames } from '../utils/toolCallNames'
 import { normalizeOutputCap } from '../utils/outputCap'
+import { normalizeLegacyChatTools } from '../../../shared/chatLegacyTools.ts'
 import { toHeaderValue, routeHeaderValue } from '../utils/headerValue'
 import { readStreamOutcome } from '../utils/streamOutcome'
 import { accountChannelManager } from '../../providers/accountChannels/manager'
@@ -754,6 +761,14 @@ router.post('/completions', async (ctx: Context) => {
     }
   }
   request = normalizeOutputCap({ ...request, messages: argNormalized.messages })
+
+  // legacy Chat Completions `functions` / `function_call` 折成现代 tools/tool_choice；
+  // 现代字段已给时以现代字段为准，legacy 键本身不再出站。
+  const legacyTools = normalizeLegacyChatTools(request)
+  if (legacyTools.translated.length > 0) {
+    ctx.set('X-ModelPort-Legacy-Tools', legacyTools.translated.join(','))
+    request = legacyTools.request
+  }
 
   // 没有名字的 tool_calls 同样会让严格上游拒掉整段历史，而客户端每轮都会把
   // 同一份历史发回来（判据与降级口径见 toolCallNames.ts）。
@@ -1806,6 +1821,25 @@ router.post('/completions', async (ctx: Context) => {
 
     const latency = Date.now() - startTime
 
+    // 被剥离参数的唯一落点：三条分支（auto / 跨家链 / 单发 + 同家换 Key）都汇到
+    // 这里的 `provider` —— 只有它才是这一轮真正服务的那一家，剥离判据也只有
+    // 按它算才准（内置供应商剥、自定义原样透传）。头设在分支汇合之后，不是设
+    // 在请求入口：入口那一刻的 provider 只是首个候选，auto 换家后会说谎。
+    const paramsDropped = paramsDroppedHeaderValue(request, provider)
+    if (paramsDropped !== undefined) {
+      ctx.set(PARAMS_DROPPED_HEADER, paramsDropped)
+    }
+
+    // 结构化完整性门槛的对外出口：声明了工具、非流式、却拿回一段写着调用标记的
+    // 正文时，`result` 上带着形态（判据见 forwarder 的 `textualToolCallLeakOf`，
+    // 这里是它在候选全泄漏后作为最终交付物出现的那一次）。写头而不改体：正文是
+    // 模型的原话，改它等于代模型说话；但「这一轮没有结构化调用」必须让客户端和
+    // 运维都看得见，否则下一次投诉还是要从日志倒推。
+    const textualCallLeak = result.textualCallLeak
+    if (textualCallLeak !== undefined) {
+      ctx.set(TOOL_CALL_LEAK_HEADER, textualCallLeak.kind)
+    }
+
     // 配额不足标记的唯一落点：三条分支（auto / 跨家链 / 单发+同家换 Key）都汇到
     // `attemptTrace` 上，所以记录与清除都在这里发生一次，不散进各分支。
     // 解禁时刻优先用客户端最终读到的那一发 Retry-After（上游给了就用它，没给退回 TTL）。
@@ -1952,6 +1986,13 @@ router.post('/completions', async (ctx: Context) => {
         duplication,
         conversationTurn,
         webSearch: request.web_search,
+        // 被剥的参数与响应头同源落盘：事后查「为什么这个 JSON 请求回来是自由文本」
+        // 时，日志里能直接看到 `response_format` 被剥过，不用再翻代码猜。
+        ...(paramsDropped === undefined ? {} : { paramsDropped: paramsDropped.split(',') }),
+        // 结构化泄漏与响应头同源落盘：这是「模型想调工具但调用没进结构化通道」
+        // 唯一能事后统计的字段，退化统计（streamOutcomePolicy 的 textual-call-leak）
+        // 只有流式那一半，非流式这一半就靠这里。
+        ...(textualCallLeak === undefined ? {} : { toolCallLeak: textualCallLeak.kind }),
         reasoningEffort: request.reasoning_effort,
         maxTokens: requestedMaxTokens,
         responseStatus: mapped.status,
@@ -2056,6 +2097,13 @@ router.post('/completions', async (ctx: Context) => {
         duplication,
         conversationTurn,
         webSearch: request.web_search,
+        // 被剥的参数与响应头同源落盘：事后查「为什么这个 JSON 请求回来是自由文本」
+        // 时，日志里能直接看到 `response_format` 被剥过，不用再翻代码猜。
+        ...(paramsDropped === undefined ? {} : { paramsDropped: paramsDropped.split(',') }),
+        // 结构化泄漏与响应头同源落盘：这是「模型想调工具但调用没进结构化通道」
+        // 唯一能事后统计的字段，退化统计（streamOutcomePolicy 的 textual-call-leak）
+        // 只有流式那一半，非流式这一半就靠这里。
+        ...(textualCallLeak === undefined ? {} : { toolCallLeak: textualCallLeak.kind }),
         reasoningEffort: request.reasoning_effort,
         maxTokens: requestedMaxTokens,
         responseStatus: 200,
@@ -2094,6 +2142,13 @@ router.post('/completions', async (ctx: Context) => {
         duplication,
         conversationTurn,
         webSearch: request.web_search,
+        // 被剥的参数与响应头同源落盘：事后查「为什么这个 JSON 请求回来是自由文本」
+        // 时，日志里能直接看到 `response_format` 被剥过，不用再翻代码猜。
+        ...(paramsDropped === undefined ? {} : { paramsDropped: paramsDropped.split(',') }),
+        // 结构化泄漏与响应头同源落盘：这是「模型想调工具但调用没进结构化通道」
+        // 唯一能事后统计的字段，退化统计（streamOutcomePolicy 的 textual-call-leak）
+        // 只有流式那一半，非流式这一半就靠这里。
+        ...(textualCallLeak === undefined ? {} : { toolCallLeak: textualCallLeak.kind }),
         reasoningEffort: request.reasoning_effort,
         maxTokens: requestedMaxTokens,
         responseStatus: 200,

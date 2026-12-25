@@ -1,0 +1,1236 @@
+{
+  "version": 1,
+  "purpose": "官方协议字段的处置登记表：每个官方字段有且仅有 map / pass / reject / drop 之一。新增字段无处置结论时 tests/protocol/field-disposition.test.ts 直接失败，禁止「发现问题再补补丁」。",
+  "contracts": {
+    "openai_responses.d.ts": "openai SDK responses 类型快照",
+    "openai_chat_completions.d.ts": "openai SDK chat completions 类型快照",
+    "anthropic_messages.d.ts": "anthropic SDK messages 类型快照",
+    "anthropic_errors.d.ts": "anthropic SDK 错误类型快照（仅存档，字段未登记）",
+    "capturedAt": "2026-12-25",
+    "note": "快照原样固化，SDK 升版后重新抓取并跑契约测试，差值即为要处置的新字段"
+  },
+  "surfaces": {
+    "openai.chat.ChatCompletionCreateParamsBase": {
+      "direction": "inbound",
+      "contract": "openai_chat_completions.d.ts",
+      "interface": "ChatCompletionCreateParamsBase",
+      "entry": "POST /v1/chat/completions",
+      "fields": {
+        "messages": {
+          "disposition": "map",
+          "to": "body.messages"
+        },
+        "model": {
+          "disposition": "map",
+          "to": "body.model"
+        },
+        "stream": {
+          "disposition": "map",
+          "to": "body.stream"
+        },
+        "max_completion_tokens": {
+          "disposition": "map",
+          "to": "body.max_tokens（normalizeOutputCap 折算，max_completion_tokens 优先）"
+        },
+        "temperature": {
+          "disposition": "pass",
+          "to": "body.temperature"
+        },
+        "user": {
+          "disposition": "pass",
+          "to": "body.user"
+        },
+        "tools": {
+          "disposition": "pass",
+          "to": "body.tools"
+        },
+        "tool_choice": {
+          "disposition": "pass",
+          "to": "body.tool_choice"
+        },
+        "parallel_tool_calls": {
+          "disposition": "pass",
+          "to": "body.parallel_tool_calls"
+        },
+        "reasoning_effort": {
+          "disposition": "pass",
+          "to": "body.reasoning_effort"
+        },
+        "n": {
+          "disposition": "map",
+          "to": "body.n",
+          "builtin": {
+            "disposition": "reject",
+            "note": "内置适配器无法产出 n>1，parameterPolicy.findUnsupportedParameter 返回 400 unsupported_parameter"
+          },
+          "note": "自定义/聚合供应商原样透传；内置供应商 n>1 在 parameterPolicy.findUnsupportedParameter 返回 400"
+        },
+        "functions": {
+          "disposition": "map",
+          "to": "body.tools",
+          "note": "传统函数调用在现代 tools/tool_choice 缺席时归一为 function 工具；经 X-ModelPort-Legacy-Tools 报出"
+        },
+        "function_call": {
+          "disposition": "map",
+          "to": "body.tool_choice",
+          "note": "none/auto/name 归一为 chat 的 tool_choice；现代字段优先；经 X-ModelPort-Legacy-Tools 报出"
+        },
+        "metadata": {
+          "disposition": "pass",
+          "note": "进入 forwarder 出站白名单，原样转发给自定义/聚合上游",
+          "to": "body.metadata",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "store": {
+          "disposition": "pass",
+          "note": "网关不保存 response，但字段按原样转发给自定义/聚合上游",
+          "to": "body.store",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "verbosity": {
+          "disposition": "pass",
+          "note": "进入 forwarder 出站白名单，原样转发给自定义/聚合上游",
+          "to": "body.verbosity",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "web_search_options": {
+          "disposition": "pass",
+          "note": "联网搜索由上游执行，字段原样转发",
+          "to": "body.web_search_options",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "safety_identifier": {
+          "disposition": "pass",
+          "note": "进入 forwarder 出站白名单，原样转发给自定义/聚合上游",
+          "to": "body.safety_identifier",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "moderation": {
+          "disposition": "pass",
+          "note": "进入 forwarder 出站白名单，原样转发给自定义/聚合上游",
+          "to": "body.moderation",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "prompt_cache_options": {
+          "disposition": "pass",
+          "note": "进入 forwarder 出站白名单，原样转发给自定义/聚合上游",
+          "to": "body.prompt_cache_options",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "prompt_cache_retention": {
+          "disposition": "pass",
+          "note": "进入 forwarder 出站白名单，原样转发给自定义/聚合上游",
+          "to": "body.prompt_cache_retention",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "prompt_cache_key": {
+          "disposition": "pass",
+          "to": "body.prompt_cache_key",
+          "note": "同时参与客户端的会话粘性键（clientSessionKey）"
+        },
+        "top_p": {
+          "disposition": "pass",
+          "to": "body.top_p",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "stop": {
+          "disposition": "pass",
+          "to": "body.stop",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "frequency_penalty": {
+          "disposition": "pass",
+          "to": "body.frequency_penalty",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "presence_penalty": {
+          "disposition": "pass",
+          "to": "body.presence_penalty",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "max_tokens": {
+          "disposition": "pass",
+          "to": "body.max_tokens",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          },
+          "note": "经 normalizeOutputCap 与 max_completion_tokens 归一"
+        },
+        "seed": {
+          "disposition": "pass",
+          "to": "body.seed",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "logit_bias": {
+          "disposition": "pass",
+          "to": "body.logit_bias",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "logprobs": {
+          "disposition": "pass",
+          "to": "body.logprobs",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "top_logprobs": {
+          "disposition": "pass",
+          "to": "body.top_logprobs",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "prediction": {
+          "disposition": "pass",
+          "to": "body.prediction",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "modalities": {
+          "disposition": "pass",
+          "to": "body.modalities",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "audio": {
+          "disposition": "pass",
+          "to": "body.audio",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "service_tier": {
+          "disposition": "pass",
+          "to": "body.service_tier",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "response_format": {
+          "disposition": "pass",
+          "to": "body.response_format",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        },
+        "stream_options": {
+          "disposition": "pass",
+          "to": "body.stream_options",
+          "builtin": {
+            "disposition": "drop",
+            "observed": "X-ModelPort-Params-Dropped",
+            "note": "内置适配器不生效；剥离后经 X-ModelPort-Params-Dropped 与请求日志 paramsDropped 对外可见"
+          }
+        }
+      }
+    },
+    "openai.responses.ResponseCreateParamsBase": {
+      "direction": "inbound",
+      "contract": "openai_responses.d.ts",
+      "interface": "ResponseCreateParamsBase",
+      "entry": "POST /v1/responses",
+      "fields": {
+        "input": {
+          "disposition": "map",
+          "to": "messages",
+          "note": "input[] 逐项翻译为 chat messages；item_reference 类有状态项 400"
+        },
+        "instructions": {
+          "disposition": "map",
+          "to": "messages[0] system"
+        },
+        "model": {
+          "disposition": "map",
+          "to": "model"
+        },
+        "max_output_tokens": {
+          "disposition": "map",
+          "to": "max_tokens",
+          "note": "经 outputCap 归一；未给或过小按 defaultMaxOutputTokens 抬到下限（响应头 X-ModelPort-Output-Cap-*）"
+        },
+        "stream": {
+          "disposition": "map",
+          "to": "stream"
+        },
+        "tools": {
+          "disposition": "map",
+          "to": "tools"
+        },
+        "tool_choice": {
+          "disposition": "map",
+          "to": "tool_choice"
+        },
+        "parallel_tool_calls": {
+          "disposition": "map",
+          "to": "parallel_tool_calls"
+        },
+        "temperature": {
+          "disposition": "map",
+          "to": "temperature"
+        },
+        "top_p": {
+          "disposition": "map",
+          "to": "top_p"
+        },
+        "reasoning": {
+          "disposition": "map",
+          "to": "body.reasoning_effort",
+          "note": "只搬 effort（low/medium/high）；auto 丢弃，summary / generate_summary 等子字段不转发"
+        },
+        "top_logprobs": {
+          "disposition": "map",
+          "to": "chatRequest.top_logprobs",
+          "note": "设置 logprobs=true 并透传 top_logprobs；出向 response.top_logprobs 回声"
+        },
+        "prompt_cache_key": {
+          "disposition": "pass",
+          "to": "body.prompt_cache_key"
+        },
+        "user": {
+          "disposition": "pass",
+          "to": "body.user"
+        },
+        "text": {
+          "disposition": "map",
+          "to": "body.response_format",
+          "note": "text.format → response_format（text / json_object / json_schema）；text.verbosity → chatRequest.verbosity"
+        },
+        "include": {
+          "disposition": "map",
+          "to": "chatRequest.include",
+          "note": "存入请求并识别 message.output_text.logprobs 启用文本 logprobs；出向 response.include 不回显"
+        },
+        "metadata": {
+          "disposition": "map",
+          "to": "chatRequest.metadata",
+          "note": "原样转发上游，出向 response.metadata 回声"
+        },
+        "store": {
+          "disposition": "map",
+          "to": "chatRequest.store",
+          "note": "原样转发上游；网关自身不保存 response，出向响应头声明 not-retained"
+        },
+        "service_tier": {
+          "disposition": "map",
+          "to": "chatRequest.service_tier",
+          "note": "原样转发上游；出向 response.service_tier 优先取上游实际值"
+        },
+        "safety_identifier": {
+          "disposition": "map",
+          "to": "chatRequest.safety_identifier",
+          "note": "原样转发上游，出向 response.safety_identifier 回声"
+        },
+        "truncation": {
+          "disposition": "map",
+          "to": "chatRequest.truncation",
+          "note": "存入请求并转发 Responses wire 上游；disabled 时跳过网关本地上下文裁剪"
+        },
+        "max_tool_calls": {
+          "disposition": "map",
+          "to": "chatRequest.max_tool_calls",
+          "note": "存入请求并转发 Responses wire 上游，出向 response.max_tool_calls 回声"
+        },
+        "moderation": {
+          "disposition": "map",
+          "to": "chatRequest.moderation",
+          "note": "原样转发上游；出向 response.moderation 为 null（网关不产生审核结果）"
+        },
+        "prompt_cache_retention": {
+          "disposition": "map",
+          "to": "chatRequest.prompt_cache_retention",
+          "note": "原样转发上游，出向 response.prompt_cache_retention 回声"
+        },
+        "stream_options": {
+          "disposition": "drop",
+          "outOfScope": true,
+          "note": "流式时网关内部恒设 include_usage 并直接转发上游 chat SSE，不生成 obfuscation padding；该开关无效果"
+        },
+        "background": {
+          "disposition": "reject",
+          "note": "后台任务没有对应实现，明确 400 好过静默降级为同步"
+        },
+        "background_options": {
+          "disposition": "reject",
+          "note": "本代理只做同步，不做后台任务，即使单独出现也明确 400"
+        },
+        "conversation": {
+          "disposition": "reject",
+          "note": "字符串或 { id } 对象都拒绝：本代理不存储 response/conversation"
+        },
+        "previous_response_id": {
+          "disposition": "reject",
+          "note": "有状态续写未实现，明确 400"
+        },
+        "prompt": {
+          "disposition": "reject",
+          "note": "prompt 依赖服务端模板库，网关不保存/解析模板；非空即 400 unsupported_parameter"
+        },
+        "prompt_cache_options": {
+          "disposition": "map",
+          "to": "chatRequest.prompt_cache_options",
+          "note": "原样转发上游；出向 response.prompt_cache_options 缺省为 implicit + 30m"
+        },
+        "access_programs": {
+          "disposition": "drop",
+          "note": "官方新增能力位，网关无对应语义",
+          "plannedIn": "P3"
+        },
+        "context_management": {
+          "disposition": "drop",
+          "note": "上下文管理由网关自理",
+          "plannedIn": "P3"
+        },
+        "image": {
+          "disposition": "drop",
+          "note": "非 chat 语义的图像输入参数，未映射",
+          "plannedIn": "P3"
+        },
+        "storage_routing": {
+          "disposition": "drop",
+          "note": "官方新增能力位，网关无对应语义",
+          "plannedIn": "P3"
+        }
+      }
+    },
+    "openai.responses.Response": {
+      "direction": "outbound",
+      "contract": "openai_responses.d.ts",
+      "interface": "Response",
+      "entry": "POST /v1/responses 的 response 对象",
+      "fields": {
+        "id": {
+          "disposition": "map",
+          "to": "response.id"
+        },
+        "object": {
+          "disposition": "map",
+          "to": "response.object"
+        },
+        "created_at": {
+          "disposition": "map",
+          "to": "response.created_at"
+        },
+        "status": {
+          "disposition": "map",
+          "to": "response.status"
+        },
+        "error": {
+          "disposition": "map",
+          "to": "response.error",
+          "note": "仅 status=failed 时给出；其余状态为 null"
+        },
+        "incomplete_details": {
+          "disposition": "map",
+          "to": "response.incomplete_details",
+          "note": "仅 status=incomplete 时给出（max_output_tokens / content_filter）；否则 null"
+        },
+        "model": {
+          "disposition": "map",
+          "to": "response.model"
+        },
+        "output": {
+          "disposition": "map",
+          "to": "response.output"
+        },
+        "usage": {
+          "disposition": "map",
+          "to": "response.usage",
+          "note": "上游未报 usage 时为 null（绝不编造）；只回 input/output/total 与 reasoning/cached 细项"
+        },
+        "access_programs": {
+          "disposition": "drop",
+          "note": "官方内部/访问控制字段，本代理无对应概念",
+          "permanent": true,
+          "outOfScope": true
+        },
+        "output_text": {
+          "disposition": "drop",
+          "note": "SDK 从 output 现算的便捷属性，API 本身不回传",
+          "permanent": true,
+          "outOfScope": true
+        },
+        "instructions": {
+          "disposition": "map",
+          "to": "response.instructions",
+          "note": "请求 instructions 的原样回声（数组形态拼成文本）；未提供为 null"
+        },
+        "metadata": {
+          "disposition": "map",
+          "to": "response.metadata",
+          "note": "请求 metadata 原样回声；未提供为 null"
+        },
+        "parallel_tool_calls": {
+          "disposition": "map",
+          "to": "response.parallel_tool_calls",
+          "note": "请求值；未提供按官方默认 true（官方类型非空）"
+        },
+        "temperature": {
+          "disposition": "map",
+          "to": "response.temperature",
+          "note": "请求 temperature 原样回声；未提供为 null"
+        },
+        "tool_choice": {
+          "disposition": "map",
+          "to": "response.tool_choice",
+          "note": "请求 tool_choice 原样回声；未提供为 \"auto\""
+        },
+        "tools": {
+          "disposition": "map",
+          "to": "response.tools",
+          "note": "回显实际送上上游的工具清单（chat 形状译回 Responses 形状，custom 工具仍标 type:custom）；未声明为 []"
+        },
+        "top_p": {
+          "disposition": "map",
+          "to": "response.top_p",
+          "note": "请求 top_p 原样回声；未提供为 null"
+        },
+        "background": {
+          "disposition": "map",
+          "to": "response.background",
+          "note": "恒 false：本代理只做同步，background:true 已 400"
+        },
+        "completed_at": {
+          "disposition": "map",
+          "to": "response.completed_at",
+          "note": "仅 status=completed 时给 Unix 秒；incomplete / failed 不给，给了等于宣称跑完了"
+        },
+        "conversation": {
+          "disposition": "map",
+          "to": "response.conversation",
+          "note": "恒 null：本代理不存 response（conversation 入向已 400）"
+        },
+        "image": {
+          "disposition": "drop",
+          "note": "图像生成专用字段，本代理不做图像生成",
+          "permanent": true,
+          "outOfScope": true
+        },
+        "input_transformations": {
+          "disposition": "drop",
+          "note": "官方内部字段（被裁剪掉的推理输入记录），本代理不记录",
+          "permanent": true,
+          "outOfScope": true
+        },
+        "max_output_tokens": {
+          "disposition": "map",
+          "to": "response.max_output_tokens",
+          "note": "回显生效值：取送上上游 chat 请求的 max_tokens（被抬到下限也是真的抬了）"
+        },
+        "max_tool_calls": {
+          "disposition": "map",
+          "to": "response.max_tool_calls",
+          "note": "回声请求的 max_tool_calls，非请求值时为 null"
+        },
+        "moderation": {
+          "disposition": "map",
+          "to": "response.moderation",
+          "note": "响应中的审核结果，网关不产生审核结果，恒为 null"
+        },
+        "previous_response_id": {
+          "disposition": "map",
+          "to": "response.previous_response_id",
+          "note": "恒 null：同上，本代理不存 response"
+        },
+        "prompt": {
+          "disposition": "map",
+          "to": "response.prompt",
+          "note": "prompt 入向已拒绝；响应恒为 null"
+        },
+        "prompt_cache_diagnostics": {
+          "disposition": "drop",
+          "note": "官方缓存诊断内部字段",
+          "permanent": true,
+          "outOfScope": true
+        },
+        "prompt_cache_key": {
+          "disposition": "map",
+          "to": "response.prompt_cache_key",
+          "note": "请求 prompt_cache_key 原样回声；未提供为 null"
+        },
+        "prompt_cache_options": {
+          "disposition": "map",
+          "to": "response.prompt_cache_options",
+          "note": "完整回声 { mode, ttl, comparison_response_id? }，缺省 implicit + 30m"
+        },
+        "prompt_cache_retention": {
+          "disposition": "map",
+          "to": "response.prompt_cache_retention",
+          "note": "回声请求值，未指定时为 null"
+        },
+        "reasoning": {
+          "disposition": "map",
+          "to": "response.reasoning",
+          "note": "请求 reasoning 原样回声（effort 已转 reasoning_effort；summary 本代理不产出）"
+        },
+        "safety_identifier": {
+          "disposition": "map",
+          "to": "response.safety_identifier",
+          "note": "回声请求值，未指定时为 null"
+        },
+        "service_tier": {
+          "disposition": "map",
+          "to": "response.service_tier",
+          "note": "优先上游实际返回的 service_tier，否则回声请求值"
+        },
+        "text": {
+          "disposition": "map",
+          "to": "response.text",
+          "note": "请求 text 原样回声（format 已映射为 response_format；verbosity 未转发）"
+        },
+        "tool_usage": {
+          "disposition": "drop",
+          "note": "官方托管工具用量内部字段，本代理不代跑托管工具",
+          "permanent": true,
+          "outOfScope": true
+        },
+        "top_logprobs": {
+          "disposition": "map",
+          "to": "response.top_logprobs",
+          "note": "回声请求的 top_logprobs，未指定时为 null"
+        },
+        "truncation": {
+          "disposition": "map",
+          "to": "response.truncation",
+          "note": "回声请求的 truncation（auto/disabled），未指定时为 null"
+        },
+        "user": {
+          "disposition": "map",
+          "to": "response.user",
+          "note": "请求 user 原样回声；未提供为 null"
+        }
+      }
+    },
+    "anthropic.messages.MessageCreateParamsBase": {
+      "direction": "inbound",
+      "contract": "anthropic_messages.d.ts",
+      "interface": "MessageCreateParamsBase",
+      "entry": "POST /v1/messages",
+      "fields": {
+        "max_tokens": {
+          "disposition": "map",
+          "to": "max_tokens"
+        },
+        "messages": {
+          "disposition": "map",
+          "to": "messages"
+        },
+        "model": {
+          "disposition": "map",
+          "to": "model",
+          "note": "网关解析后的模型名（未知名字按路由/默认值兜底，响应头 X-ModelPort-Anthropic-Resolved）"
+        },
+        "system": {
+          "disposition": "map",
+          "to": "messages[0] system",
+          "note": "system 文本块拼接进首条 system 消息（块内 cache_control 不转发）"
+        },
+        "stream": {
+          "disposition": "map",
+          "to": "stream"
+        },
+        "tools": {
+          "disposition": "map",
+          "to": "tools",
+          "note": "只把自定义工具（type 缺省或 custom，带 name）折成 chat function 工具，input_schema 折成 function.parameters（缺失补空 object schema）；Anthropic 服务端工具（web_search_* / code_execution_* 等）丢弃并记入 X-ModelPort-Anthropic-Dropped，无名条目静默跳过"
+        },
+        "tool_choice": {
+          "disposition": "map",
+          "to": "body.tool_choice",
+          "note": "auto/none 直通，any → required，tool{name} → {type:function}；disable_parallel_tool_use:true 翻译成顶层 parallel_tool_calls:false；未知形态进 dropped 头"
+        },
+        "stop_sequences": {
+          "disposition": "map",
+          "to": "stop"
+        },
+        "thinking": {
+          "disposition": "map",
+          "to": "body.reasoning_effort",
+          "note": "enabled / adaptive → high；disabled → 不设 reasoning_effort；budget_tokens 等子字段进 X-ModelPort-Anthropic-Dropped"
+        },
+        "metadata": {
+          "disposition": "drop",
+          "note": "不转发上游；metadata.user_id 仅用作会话粘性键（X-ModelPort-Session-Id），并计入 dropped 头"
+        },
+        "service_tier": {
+          "disposition": "map",
+          "to": "body.service_tier",
+          "note": "auto -> auto；standard_only -> chat default；其他值进 X-ModelPort-Anthropic-Dropped"
+        },
+        "speed": {
+          "disposition": "drop",
+          "note": "官方输出速度偏好，网关无对应语义；进 dropped 头",
+          "plannedIn": "P3"
+        },
+        "cache_control": {
+          "disposition": "map",
+          "to": "body.cache_control",
+          "note": "合法 ephemeral（ttl 5m/1h）顶层对象透传到 Anthropic wire 上游；非法值进 dropped"
+        },
+        "container": {
+          "disposition": "drop",
+          "note": "代码执行容器未实现；进 dropped 头",
+          "plannedIn": "P3"
+        },
+        "diagnostics": {
+          "disposition": "drop",
+          "note": "诊断位未实现；进 dropped 头",
+          "plannedIn": "P3"
+        },
+        "inference_geo": {
+          "disposition": "drop",
+          "note": "地域控制未实现；进 dropped 头",
+          "plannedIn": "P3"
+        },
+        "output_config": {
+          "disposition": "map",
+          "to": "body.reasoning_effort",
+          "note": "effort low/medium/high 映射 reasoning_effort，none 表示关闭；其余子字段进 dropped 头"
+        },
+        "user_profile_id": {
+          "disposition": "drop",
+          "note": "账号画像未实现；进 dropped 头",
+          "plannedIn": "P3"
+        },
+        "workspace_id": {
+          "disposition": "drop",
+          "note": "工作区隔离未实现；进 dropped 头",
+          "plannedIn": "P3"
+        }
+      }
+    },
+    "anthropic.messages.Message": {
+      "direction": "outbound",
+      "contract": "anthropic_messages.d.ts",
+      "interface": "Message",
+      "entry": "POST /v1/messages 的 message 对象",
+      "fields": {
+        "id": {
+          "disposition": "map",
+          "to": "message.id"
+        },
+        "content": {
+          "disposition": "map",
+          "to": "message.content"
+        },
+        "model": {
+          "disposition": "map",
+          "to": "message.model"
+        },
+        "role": {
+          "disposition": "map",
+          "to": "message.role"
+        },
+        "stop_reason": {
+          "disposition": "map",
+          "to": "message.stop_reason"
+        },
+        "stop_sequence": {
+          "disposition": "map",
+          "to": "message.stop_sequence",
+          "note": "chat 上游不回报命中的停止序列，恒为 null"
+        },
+        "type": {
+          "disposition": "map",
+          "to": "message.type"
+        },
+        "usage": {
+          "disposition": "map",
+          "to": "message.usage",
+          "note": "上游未报 usage 时不回该键（不编 0）；流式 message_start 用估算值并标 X-ModelPort-Usage-Estimated"
+        },
+        "container": {
+          "disposition": "map",
+          "to": "message.container",
+          "note": "官方必填可空字段；网关与 chat 上游无对应信息时输出 null"
+        },
+        "diagnostics": {
+          "disposition": "map",
+          "to": "message.diagnostics",
+          "note": "官方必填可空字段；网关与 chat 上游无对应信息时输出 null"
+        },
+        "stop_details": {
+          "disposition": "map",
+          "to": "message.stop_details",
+          "note": "官方必填可空字段；网关与 chat 上游无对应信息时输出 null"
+        }
+      }
+    },
+    "anthropic.messages.Usage": {
+      "direction": "outbound",
+      "contract": "anthropic_messages.d.ts",
+      "interface": "Usage",
+      "entry": "POST /v1/messages 的 usage",
+      "fields": {
+        "input_tokens": {
+          "disposition": "map",
+          "to": "usage.input_tokens",
+          "note": "prompt_tokens - cached - created；流式 message_delta 覆盖 message_start 的估算值"
+        },
+        "output_tokens": {
+          "disposition": "map",
+          "to": "usage.output_tokens",
+          "note": "completion_tokens"
+        },
+        "cache_creation_input_tokens": {
+          "disposition": "map",
+          "to": "usage.cache_creation_input_tokens",
+          "note": "来自 prompt_tokens_details.cache_creation_tokens；>0 输出数，否则 null"
+        },
+        "cache_read_input_tokens": {
+          "disposition": "map",
+          "to": "usage.cache_read_input_tokens",
+          "note": "来自 prompt_tokens_details.cached_tokens；仅 >0 时回显"
+        },
+        "cache_creation": {
+          "disposition": "map",
+          "to": "usage.cache_creation",
+          "note": "从上游 TTL 明细（prompt_tokens_details.cache_creation 或 usage.cache_creation）映射；无明细为 null"
+        },
+        "inference_geo": {
+          "disposition": "map",
+          "to": "usage.inference_geo",
+          "note": "优先取上游响应/usage 的 inference_geo，否则 null"
+        },
+        "output_tokens_details": {
+          "disposition": "map",
+          "to": "usage.output_tokens_details.thinking_tokens",
+          "note": "来自 completion_tokens_details.reasoning_tokens，按 output_tokens 夹紧；仅在 >0 时回"
+        },
+        "server_tool_use": {
+          "disposition": "map",
+          "to": "usage.server_tool_use",
+          "note": "透传上游响应/usage 的 server_tool_use 对象，否则 null；网关不代跑服务端工具"
+        },
+        "service_tier": {
+          "disposition": "map",
+          "to": "usage.service_tier",
+          "note": "将上游 service_tier 映射为 standard/priority/batch，未知值输出 null"
+        },
+        "speed": {
+          "disposition": "map",
+          "to": "usage.speed",
+          "note": "优先上游 speed 字段；service_tier=fast 时映射 fast，否则 null"
+        }
+      }
+    },
+    "anthropic.messages.Usage.CacheCreation": {
+      "direction": "outbound",
+      "contract": "anthropic_messages.d.ts",
+      "interface": "CacheCreation",
+      "entry": "POST /v1/messages 的 message.usage.cache_creation（嵌套）",
+      "fields": {
+        "ephemeral_1h_input_tokens": {
+          "disposition": "map",
+          "to": "usage.cache_creation.ephemeral_1h_input_tokens",
+          "note": "从上游 TTL 明细映射；两值齐全才输出 cache_creation 对象，否则父字段为 null"
+        },
+        "ephemeral_5m_input_tokens": {
+          "disposition": "map",
+          "to": "usage.cache_creation.ephemeral_5m_input_tokens",
+          "note": "从上游 TTL 明细映射；两值齐全才输出 cache_creation 对象，否则父字段为 null"
+        }
+      }
+    },
+    "anthropic.messages.OutputTokensDetails": {
+      "direction": "outbound",
+      "contract": "anthropic_messages.d.ts",
+      "interface": "OutputTokensDetails",
+      "entry": "POST /v1/messages 的 message.usage.output_tokens_details（嵌套）",
+      "fields": {
+        "thinking_tokens": {
+          "disposition": "map",
+          "to": "usage.output_tokens_details.thinking_tokens",
+          "note": "来自 completion_tokens_details.reasoning_tokens"
+        }
+      }
+    },
+    "anthropic.messages.ServerToolUsage": {
+      "direction": "outbound",
+      "contract": "anthropic_messages.d.ts",
+      "interface": "ServerToolUsage",
+      "entry": "POST /v1/messages 的 message.usage.server_tool_use（嵌套）",
+      "fields": {
+        "web_fetch_requests": {
+          "disposition": "drop",
+          "note": "网关不代跑托管工具"
+        },
+        "web_search_requests": {
+          "disposition": "drop",
+          "note": "网关不代跑托管工具"
+        }
+      }
+    },
+    "openai.responses.ResponseStreamEvent": {
+      "direction": "outbound",
+      "contract": "openai_responses.d.ts",
+      "interface": "ResponseStreamEvent",
+      "entry": "POST /v1/responses（stream:true）SSE 事件类型",
+      "fields": {
+        "ResponseAudioDeltaEvent": {
+          "disposition": "drop",
+          "note": "本代理不产出音频输出"
+        },
+        "ResponseAudioDoneEvent": {
+          "disposition": "drop",
+          "note": "本代理不产出音频输出"
+        },
+        "ResponseAudioTranscriptDeltaEvent": {
+          "disposition": "drop",
+          "note": "本代理不产出音频转写"
+        },
+        "ResponseAudioTranscriptDoneEvent": {
+          "disposition": "drop",
+          "note": "本代理不产出音频转写"
+        },
+        "ResponseCodeInterpreterCallCodeDeltaEvent": {
+          "disposition": "drop",
+          "note": "托管 code interpreter 工具不代跑"
+        },
+        "ResponseCodeInterpreterCallCodeDoneEvent": {
+          "disposition": "drop",
+          "note": "托管 code interpreter 工具不代跑"
+        },
+        "ResponseCodeInterpreterCallCompletedEvent": {
+          "disposition": "drop",
+          "note": "托管 code interpreter 工具不代跑"
+        },
+        "ResponseCodeInterpreterCallInProgressEvent": {
+          "disposition": "drop",
+          "note": "托管 code interpreter 工具不代跑"
+        },
+        "ResponseCodeInterpreterCallInterpretingEvent": {
+          "disposition": "drop",
+          "note": "托管 code interpreter 工具不代跑"
+        },
+        "ResponseCompactionCompactingEvent": {
+          "disposition": "drop",
+          "note": "未实现 compaction 流"
+        },
+        "ResponseCompletedEvent": {
+          "disposition": "map",
+          "to": "response.completed",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseContentPartAddedEvent": {
+          "disposition": "map",
+          "to": "response.content_part.added",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseContentPartDoneEvent": {
+          "disposition": "map",
+          "to": "response.content_part.done",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseCreatedEvent": {
+          "disposition": "map",
+          "to": "response.created",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseErrorEvent": {
+          "disposition": "drop",
+          "note": "上游/传输错误统一发 response.failed，不发 response.error"
+        },
+        "ResponseFileSearchCallCompletedEvent": {
+          "disposition": "drop",
+          "note": "托管 file_search 工具不代跑"
+        },
+        "ResponseFileSearchCallInProgressEvent": {
+          "disposition": "drop",
+          "note": "托管 file_search 工具不代跑"
+        },
+        "ResponseFileSearchCallSearchingEvent": {
+          "disposition": "drop",
+          "note": "托管 file_search 工具不代跑"
+        },
+        "ResponseFunctionCallArgumentsDeltaEvent": {
+          "disposition": "map",
+          "to": "response.function_call_arguments.delta",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseFunctionCallArgumentsDoneEvent": {
+          "disposition": "map",
+          "to": "response.function_call_arguments.done",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseShellCallCommandAddedEvent": {
+          "disposition": "drop",
+          "note": "托管 shell 工具不代跑"
+        },
+        "ResponseShellCallCommandDeltaEvent": {
+          "disposition": "drop",
+          "note": "托管 shell 工具不代跑"
+        },
+        "ResponseShellCallCommandDoneEvent": {
+          "disposition": "drop",
+          "note": "托管 shell 工具不代跑"
+        },
+        "ResponseShellCallOutputContentDeltaEvent": {
+          "disposition": "drop",
+          "note": "托管 shell 工具不代跑"
+        },
+        "ResponseShellCallOutputContentDoneEvent": {
+          "disposition": "drop",
+          "note": "托管 shell 工具不代跑"
+        },
+        "ResponseInProgressEvent": {
+          "disposition": "map",
+          "to": "response.in_progress",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseFailedEvent": {
+          "disposition": "map",
+          "to": "response.failed",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseIncompleteEvent": {
+          "disposition": "map",
+          "to": "response.incomplete",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseOutputItemAddedEvent": {
+          "disposition": "map",
+          "to": "response.output_item.added",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseOutputItemDoneEvent": {
+          "disposition": "map",
+          "to": "response.output_item.done",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseReasoningSummaryPartAddedEvent": {
+          "disposition": "drop",
+          "note": "思考只折成 reasoning_content / 文本块，不产出 reasoning item 摘要事件"
+        },
+        "ResponseReasoningSummaryPartDoneEvent": {
+          "disposition": "drop",
+          "note": "思考只折成 reasoning_content / 文本块，不产出 reasoning item 摘要事件"
+        },
+        "ResponseReasoningSummaryTextDeltaEvent": {
+          "disposition": "drop",
+          "note": "思考只折成 reasoning_content / 文本块，不产出 reasoning item 摘要事件"
+        },
+        "ResponseReasoningSummaryTextDoneEvent": {
+          "disposition": "drop",
+          "note": "思考只折成 reasoning_content / 文本块，不产出 reasoning item 摘要事件"
+        },
+        "ResponseReasoningTextDeltaEvent": {
+          "disposition": "drop",
+          "note": "思考只折成 reasoning_content / 文本块，不产出 reasoning item 事件"
+        },
+        "ResponseReasoningTextDoneEvent": {
+          "disposition": "drop",
+          "note": "思考只折成 reasoning_content / 文本块，不产出 reasoning item 事件"
+        },
+        "ResponseRefusalDeltaEvent": {
+          "disposition": "map",
+          "to": "response.refusal.delta",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseRefusalDoneEvent": {
+          "disposition": "map",
+          "to": "response.refusal.done",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseTextDeltaEvent": {
+          "disposition": "map",
+          "to": "response.output_text.delta",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseTextDoneEvent": {
+          "disposition": "map",
+          "to": "response.output_text.done",
+          "note": "流翻译器按固定骨架发出"
+        },
+        "ResponseWebSearchCallCompletedEvent": {
+          "disposition": "drop",
+          "note": "托管 web_search 工具不代跑"
+        },
+        "ResponseWebSearchCallInProgressEvent": {
+          "disposition": "drop",
+          "note": "托管 web_search 工具不代跑"
+        },
+        "ResponseWebSearchCallSearchingEvent": {
+          "disposition": "drop",
+          "note": "托管 web_search 工具不代跑"
+        },
+        "ResponseImageGenCallCompletedEvent": {
+          "disposition": "drop",
+          "note": "本代理不做图像生成"
+        },
+        "ResponseImageGenCallGeneratingEvent": {
+          "disposition": "drop",
+          "note": "本代理不做图像生成"
+        },
+        "ResponseImageGenCallInProgressEvent": {
+          "disposition": "drop",
+          "note": "本代理不做图像生成"
+        },
+        "ResponseImageGenCallPartialImageEvent": {
+          "disposition": "drop",
+          "note": "本代理不做图像生成"
+        },
+        "ResponseMcpCallArgumentsDeltaEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseMcpCallArgumentsDoneEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseMcpCallCompletedEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseMcpCallFailedEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseMcpCallInProgressEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseMcpListToolsCompletedEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseMcpListToolsFailedEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseMcpListToolsInProgressEvent": {
+          "disposition": "drop",
+          "note": "MCP 托管调用不代跑"
+        },
+        "ResponseOutputTextAnnotationAddedEvent": {
+          "disposition": "drop",
+          "note": "不产出文本注解"
+        },
+        "ResponseQueuedEvent": {
+          "disposition": "drop",
+          "note": "同步执行不发 queued（background 入向已 400）"
+        },
+        "ResponseCustomToolCallInputDeltaEvent": {
+          "disposition": "drop",
+          "note": "自由文本工具 input 只在 …input.done 一次给全，不逐段转发半截参数"
+        },
+        "ResponseCustomToolCallInputDoneEvent": {
+          "disposition": "map",
+          "to": "response.custom_tool_call_input.done",
+          "note": "流翻译器按固定骨架发出"
+        }
+      }
+    },
+    "anthropic.messages.RawMessageStreamEvent": {
+      "direction": "outbound",
+      "contract": "anthropic_messages.d.ts",
+      "interface": "RawMessageStreamEvent",
+      "entry": "POST /v1/messages（stream:true）SSE 事件类型（另有 error 事件走失败通道）",
+      "fields": {
+        "RawMessageStartEvent": {
+          "disposition": "map",
+          "to": "message_start",
+          "note": "流翻译器按 message_start → content_block_* → message_delta → message_stop 骨架发出"
+        },
+        "RawMessageDeltaEvent": {
+          "disposition": "map",
+          "to": "message_delta",
+          "note": "流翻译器按 message_start → content_block_* → message_delta → message_stop 骨架发出"
+        },
+        "RawMessageStopEvent": {
+          "disposition": "map",
+          "to": "message_stop",
+          "note": "流翻译器按 message_start → content_block_* → message_delta → message_stop 骨架发出"
+        },
+        "RawContentBlockStartEvent": {
+          "disposition": "map",
+          "to": "content_block_start",
+          "note": "流翻译器按 message_start → content_block_* → message_delta → message_stop 骨架发出"
+        },
+        "RawContentBlockDeltaEvent": {
+          "disposition": "map",
+          "to": "content_block_delta",
+          "note": "流翻译器按 message_start → content_block_* → message_delta → message_stop 骨架发出"
+        },
+        "RawContentBlockStopEvent": {
+          "disposition": "map",
+          "to": "content_block_stop",
+          "note": "流翻译器按 message_start → content_block_* → message_delta → message_stop 骨架发出"
+        }
+      }
+    }
+  }
+}

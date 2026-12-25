@@ -90,3 +90,7 @@ scripts/.probe-*
 
 # Local Qoder/IDE workspace rules (machine-specific, not part of the product)
 .qoder/
+
+# 本地排障备份与临时工作区（不参与版本控制）
+*.bak-marvis-*
+.claude/

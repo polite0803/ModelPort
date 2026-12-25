@@ -161,6 +161,7 @@ import { measureCrossTurnDuplication, recordDuplication } from './compression/du
 import { recordConversationTurn, recordConversationTurnForRequest, readSurvivorshipStats } from './compression/survivorship.ts'
 import { summarizeDuplication } from './compression/duplicationSummary.ts'
 import { readFoldDecision } from './compression/foldGate.ts'
+import { detectTextualToolCallLeak, type TextualCallLeak } from '../../shared/toolCallIntegrity.ts'
 
 // 换家判据与流首事件等待：本体与测试在 failover.ts（forwarder 背着 electron
 // 依赖，node --test 拉不动，见该模块头注释）。isFailoverEligibleStatus 从这里
@@ -204,6 +205,33 @@ import {
   reasoningEchoApplies,
   recordReasoningEchoCompletion,
 } from './reasoningEcho.ts'
+
+/**
+ * 成功响应里「模型把工具调用写成了正文」的判据（结构化完整性门槛）。
+ *
+ * 只有非流式能判：流式的响应字节在首块时就已经写给客户端，回退不可能（那一侧
+ * 由 `createDsmlToolCallTap` 就地还原，接线在 `chat.ts`）。声明了工具却拿回一段
+ * 带标记的正文时，客户端看到的是「模型什么都没做」—— 这是 `mp-auto` 下最容易
+ * 被先返回的一家带来的坏结果，所以要判，而不是照单收下。
+ */
+function textualToolCallLeakOf(
+  request: ChatCompletionRequest,
+  result: ForwardResult
+): TextualCallLeak | null {
+  if (request.stream === true || result.stream !== undefined) return null
+  const tools = (request as { tools?: unknown }).tools
+  if (!Array.isArray(tools) || tools.length === 0) return null
+  const body = result.body as
+    | { choices?: Array<{ message?: { content?: unknown; tool_calls?: unknown } }> }
+    | undefined
+  const message = Array.isArray(body?.choices) ? body.choices[0]?.message : undefined
+  if (message === null || typeof message !== 'object') return null
+  const calls = (message as { tool_calls?: unknown }).tool_calls
+  if (Array.isArray(calls) && calls.length > 0) return null
+  const content = (message as { content?: unknown }).content
+  if (typeof content !== 'string') return null
+  return detectTextualToolCallLeak(content)
+}
 
 /** 上游 `Retry-After` 的原始值；数组按 HTTP 语义拼成单值，空白值视为没给。 */
 function retryAfterOf(headers: unknown): string | undefined {
@@ -500,7 +528,7 @@ export class RequestForwarder {
       // 判据全在 `planContextTrim` 里，转发层只负责把三个读数交给它。
       const knownWindow = knownContextWindowOf(provider, actualModel)
       const measuredLimit = measuredContextLimitOf(provider.id, actualModel)
-      const trimPlan = isProbe
+      const trimPlan = isProbe || request.disableContextTrimming === true
         ? { applies: false as const, reason: 'off' as const }
         : planContextTrim({
             config: config.contextManagement ?? {},
@@ -1042,7 +1070,23 @@ export class RequestForwarder {
       last = { result, candidate, attempts }
 
       if (result.success) {
-        return finish()
+        // 结构化完整性门槛（报告 P0-①）：客户端声明了工具，这一发却把调用写进正文。
+        // 非流式此刻一个字节都没发出去，换下一候选是零成本的；不换的话客户端只会
+        // 看到一段带标记的正文，把它读成「模型什么也没做」（Codex 里就是空回合）。
+        // 全部候选都这样时 `last` 仍是这一发，`finish()` 原样返回，不把文本升级成错误。
+        // 不记账号故障：账号是健康的，是这一家的模型本体不守结构化调用协议。
+        const leak = textualToolCallLeakOf(request, result)
+        if (leak === null) return finish()
+        // 把形态挂到这一发的结果上：换不动的时候（后面没有候选了）它就是最终交付
+        // 物，`finish()` 会原样返回，响应层据此写 `X-ModelPort-ToolCall-Leak`。
+        last = { result: { ...result, textualCallLeak: leak }, candidate, attempts }
+        failures.push(describeAttemptFailure({
+          candidate: candidate.displayName,
+          error: `模型以文本写出工具调用（${leak.kind}），非流式下改换下一候选`,
+          providerType: candidate.provider.type,
+          budgetElapsedMs: Date.now() - budgetStart,
+        }))
+        continue
       }
 
       // 上游目录明确没有这个模型：给 (provider, model) 记一个目录缺失冷却，
@@ -2131,6 +2175,14 @@ export class RequestForwarder {
       'service_tier',
       'reasoning',
       'top_k',
+      'metadata',
+      'store',
+      'verbosity',
+      'web_search_options',
+      'safety_identifier',
+      'moderation',
+      'prompt_cache_options',
+      'prompt_cache_retention',
     ] as const) {
       const value = (request as unknown as Record<string, unknown>)[key]
       if (value !== undefined) body[key] = value

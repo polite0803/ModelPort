@@ -29,7 +29,19 @@ const SAME_NAME_PARAMS = [
   'user',
   // 上游的缓存亲和键，两边同名；不搬就等于替客户端放弃 prompt caching。
   'prompt_cache_key',
+  'metadata',
+  'store',
+  'service_tier',
+  'safety_identifier',
+  'moderation',
+  'prompt_cache_retention',
+  'max_tool_calls',
+  'truncation',
 ] as const
+
+function utf8Bytes(token: string): number[] {
+  return Array.from(new TextEncoder().encode(token))
+}
 
 function asRecord(value: unknown): Payload | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -66,6 +78,19 @@ export interface ResponsesChatInput {
   stop?: unknown
   user?: string
   prompt_cache_key?: string
+  metadata?: unknown
+  store?: boolean | null
+  service_tier?: string
+  safety_identifier?: string | null
+  moderation?: unknown
+  prompt_cache_options?: unknown
+  prompt_cache_retention?: string | null
+  max_tool_calls?: number | null
+  truncation?: 'auto' | 'disabled'
+  verbosity?: 'low' | 'medium' | 'high' | null
+  logprobs?: boolean
+  top_logprobs?: number | null
+  include?: string[]
 }
 
 /**
@@ -119,6 +144,17 @@ export function chatToResponsesRequest(
     body[key] = value
   }
   if (typeof source.max_tokens === 'number') body.max_output_tokens = source.max_tokens
+  if (source.prompt_cache_options !== undefined && source.prompt_cache_options !== null) {
+    body.prompt_cache_options = source.prompt_cache_options
+  }
+  if (source.verbosity !== undefined && source.verbosity !== null) {
+    const existingText = asRecord(body.text) ?? {}
+    body.text = { ...existingText, verbosity: source.verbosity }
+  }
+  const include = new Set<string>(Array.isArray(source.include) ? source.include.filter((v): v is string => typeof v === 'string') : [])
+  if (source.logprobs === true) include.add('message.output_text.logprobs')
+  if (include.size > 0) body.include = [...include]
+  if (typeof source.top_logprobs === 'number') body.top_logprobs = source.top_logprobs
 
   const tools = Array.isArray(source.tools) ? source.tools : []
   if (tools.length > 0) {
@@ -146,6 +182,43 @@ interface ChatUsage {
   prompt_tokens_details?: { cached_tokens: number }
 }
 
+interface ChatLogprob {
+  token: string
+  bytes: number[]
+  logprob: number
+  top_logprobs: Array<{ token: string; bytes: number[]; logprob: number }>
+}
+
+function chatLogprobsOf(raw: unknown): ChatLogprob[] {
+  const list = Array.isArray(raw) ? raw : []
+  const result: ChatLogprob[] = []
+  for (const rawEntry of list) {
+    const entry = asRecord(rawEntry)
+    if (!entry || typeof entry.token !== 'string' || typeof entry.logprob !== 'number') continue
+    const top: ChatLogprob['top_logprobs'] = []
+    for (const rawTop of Array.isArray(entry.top_logprobs) ? entry.top_logprobs : []) {
+      const candidate = asRecord(rawTop)
+      if (!candidate || typeof candidate.token !== 'string' || typeof candidate.logprob !== 'number') continue
+      top.push({
+        token: candidate.token,
+        bytes: Array.isArray(candidate.bytes)
+          ? candidate.bytes.filter((v): v is number => typeof v === 'number')
+          : utf8Bytes(candidate.token),
+        logprob: candidate.logprob,
+      })
+    }
+    result.push({
+      token: entry.token,
+      bytes: Array.isArray(entry.bytes)
+        ? entry.bytes.filter((v): v is number => typeof v === 'number')
+        : utf8Bytes(entry.token),
+      logprob: entry.logprob,
+      top_logprobs: top,
+    })
+  }
+  return result
+}
+
 /** responses 的 usage → chat usage；缺字段就是 null，不补 0。 */
 function usageOf(response: Payload): ChatUsage | null {
   const usage = asRecord(response.usage)
@@ -170,9 +243,11 @@ function usageOf(response: Payload): ChatUsage | null {
 function readOutput(output: unknown, id: string): {
   content: string | null
   toolCalls: Payload[]
+  logprobs: ChatLogprob[]
 } {
   let content = ''
   const toolCalls: Payload[] = []
+  const logprobs: ChatLogprob[] = []
 
   for (const raw of Array.isArray(output) ? output : []) {
     const item = asRecord(raw)
@@ -196,6 +271,7 @@ function readOutput(output: unknown, id: string): {
       // refusal 是拒绝文本，不能当 assistant 正文
       if (piece && piece.type === 'output_text' && typeof piece.text === 'string') {
         content += piece.text
+        logprobs.push(...chatLogprobsOf(piece.logprobs))
       }
     }
   }
@@ -203,6 +279,7 @@ function readOutput(output: unknown, id: string): {
   return {
     content: content.length > 0 ? content : null,
     toolCalls,
+    logprobs,
   }
 }
 
@@ -214,16 +291,18 @@ export interface ResponsesChatResponse {
   choices: Array<{
     index: number
     message: { role: 'assistant'; content: string | null; tool_calls?: Payload[] }
+    logprobs?: { content: ChatLogprob[] } | null
     finish_reason: string
   }>
   usage: ChatUsage | null
+  service_tier?: string
 }
 
 /** 非流式 responses 体 → chat completion。 */
 export function responsesBodyToChat(payload: unknown, model: string, createdAt = Date.now()): ResponsesChatResponse {
   const response = asRecord(payload) ?? {}
   const id = typeof response.id === 'string' ? response.id : `resp_${createdAt}`
-  const { content, toolCalls } = readOutput(response.output, id)
+  const { content, toolCalls, logprobs } = readOutput(response.output, id)
 
   const message: ResponsesChatResponse['choices'][number]['message'] = {
     role: 'assistant',
@@ -240,10 +319,12 @@ export function responsesBodyToChat(payload: unknown, model: string, createdAt =
       {
         index: 0,
         message,
+        ...(logprobs.length > 0 ? { logprobs: { content: logprobs } } : {}),
         finish_reason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
       },
     ],
     usage: usageOf(response),
+    ...(typeof response.service_tier === 'string' ? { service_tier: response.service_tier } : {}),
   }
 }
 
@@ -288,7 +369,11 @@ export function responsesEventToChatChunks(
       const response = asRecord(event.response)
       if (response && typeof response.id === 'string') id = response.id
       if (!started) {
-        emit({ role: 'assistant' }, null)
+        emit(
+          { role: 'assistant' },
+          null,
+          response && typeof response.service_tier === 'string' ? { service_tier: response.service_tier } : {}
+        )
         started = true
       }
       continue
@@ -300,7 +385,8 @@ export function responsesEventToChatChunks(
         started = true
       }
       if (typeof event.delta === 'string' && event.delta.length > 0) {
-        emit({ content: event.delta }, null)
+        const logprobs = chatLogprobsOf(event.logprobs)
+        emit({ content: event.delta }, null, logprobs.length > 0 ? { logprobs: { content: logprobs } } : {})
       }
       continue
     }
@@ -351,7 +437,8 @@ export function responsesEventToChatChunks(
       const response = asRecord(event.response) ?? {}
       if (typeof response.id === 'string') id = response.id
       const usage = usageOf(response)
-      const extra = usage ? { usage } : {}
+      const extra: Payload = usage ? { usage } : {}
+      if (typeof response.service_tier === 'string') extra.service_tier = response.service_tier
       emit({}, toolFinishReason(response, type), extra)
       finished = true
       continue

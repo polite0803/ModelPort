@@ -27,7 +27,10 @@ import type { RequestStreamTrace } from '../../shared/types'
  * 传进来（`AutoRouteDecision.latencyGateMs`），两条判据同源，不各算一遍。
  */
 export function shouldRevokeStickyAfterStream(
-  trace: Pick<RequestStreamTrace, 'endReason' | 'repetition' | 'emptyTurn' | 'firstTokenMs'>,
+  trace: Pick<
+    RequestStreamTrace,
+    'endReason' | 'repetition' | 'emptyTurn' | 'firstTokenMs' | 'danglingCallMarkup'
+  >,
   truncated = false,
   latencyGateMs?: number,
   /**
@@ -51,6 +54,7 @@ export function shouldRevokeStickyAfterStream(
     || isEmptyTurnAfterStream(trace)
     || isAnnouncedStopAfterStream(trace)
     || isSlowTurnAfterStream(trace, latencyGateMs)
+    || trace.danglingCallMarkup === true
     || (servedByFallback && isProseOnlyStopAfterStream(trace))
 }
 
@@ -75,14 +79,30 @@ export const INCOMPLETE_STEP_CODE = 'incomplete_step'
  * 返回原因就是为了让日志能回答「这个模型为什么被跳过」，而不是只留一个布尔值。
  */
 export function modelQualityDegradation(
-  trace: Pick<RequestStreamTrace, 'endReason' | 'repetition' | 'emptyTurn' | 'finishReason'>,
+  trace: Pick<
+    RequestStreamTrace,
+    'endReason' | 'repetition' | 'emptyTurn' | 'finishReason' | 'danglingCallMarkup'
+  >,
   servedByFallback = false,
   /** 流内错误帧的 `code`（直通路径扫出来的那一个）。 */
   errorCode?: string | null,
   /** 客户端这一轮是否指定了输出上限；指定了就不把 `length` 当异常。 */
   outputCapRequested = false,
-): 'repetition' | 'empty-turn' | 'announced-stop' | 'prose-only-stop' | 'incomplete-step' | 'output-cap-cutoff' | undefined {
+):
+  | 'repetition'
+  | 'empty-turn'
+  | 'announced-stop'
+  | 'prose-only-stop'
+  | 'incomplete-step'
+  | 'output-cap-cutoff'
+  | 'textual-call-leak'
+  | undefined {
   if (errorCode === INCOMPLETE_STEP_CODE) return 'incomplete-step'
+  // 第九类：正文尾部挂着残缺的调用闭合标记，被 tap 就地剥掉（见 `shared/types.ts`
+  // 的 `danglingCallMarkup`）。这不是「内容写得不好」，而是可执行信息丢了：客户端
+  // 拿到一段正文、零个 `tool_calls`，agent 回合就此空转。还原不了的形态只能靠
+  // 换家解决，因此给熔断票，与第二类（空转）同口径。
+  if (trace.danglingCallMarkup === true) return 'textual-call-leak'
   if (trace.repetition?.degraded === true) return 'repetition'
   if (isEmptyTurnAfterStream(trace)) return 'empty-turn'
   if (isAnnouncedStopAfterStream(trace)) return 'announced-stop'

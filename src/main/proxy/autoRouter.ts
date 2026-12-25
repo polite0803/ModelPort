@@ -49,7 +49,12 @@ import type { ModelProbeRow } from '../../shared/modelProbe.ts'
 import { indexProbeRows, probeRowKey, probeRowToLayer } from '../../shared/modelProbe.ts'
 import { getProbeRowsSync } from '../providers/modelProbeStore.ts'
 import { accountRuntime } from './accountRuntime'
-import { capClientRetryAfterSeconds, permanentRefusalCooldownMs, quotaWindowResetMs } from './failover.ts'
+import {
+  capClientRetryAfterSeconds,
+  modelBusyCooldownMs,
+  permanentRefusalCooldownMs,
+  quotaWindowResetMs,
+} from './failover.ts'
 import { clearCatalogMissCooldowns, isCatalogMissCoolingDown } from './modelCatalogCooldown'
 import { applyRequestTierFloor, requestWriteToolFloor, writeToolFloorDegraded } from './writeToolFloor.ts'
 import { getChannelDefinition } from '../providers/accountChannels/catalogue'
@@ -192,6 +197,16 @@ export interface AutoCandidate {
  * 与账号当日上限——都会自己复位，复位前这一轮确实无人可派，但**不是**「这条
  * 路由没有模型」。
  */
+/** 仅剩运行时冷却、额度标记已过期/被清掉时的拒绝记录（供探针准入使用）。 */
+export interface RuntimeRefusalSkip {
+  providerId: string
+  accountId: string
+  model: string
+  displayName: string
+  /** 最初被额度窗/终止性拒绝拦下的时刻。 */
+  asOf: number
+}
+
 export interface TransientSkip {
   providerId: string
   accountId: string
@@ -1194,6 +1209,8 @@ class AutoRouter {
     skipped: Set<string>
     /** 因瞬时状态被剔除的候选（`skipped` 的字符串形态里分不出「等一会儿会回来」）。 */
     transientSkips: TransientSkip[]
+    /** 额度标记已不在、但运行时冷却仍记着额度窗/终止性拒绝的账号（探针目标）。 */
+    runtimeRefusals: RuntimeRefusalSkip[]
     /** `collectBlocked` 时：被挡下的候选（一个账号一条），展示层据此数账号数与读数。 */
     blockedCandidates: PoolStrategyCandidate[]
     /** `collectBlocked` 时：模型键（见 `modelRowKey`）→ 这一轮挡它的原因。 */
@@ -1212,6 +1229,7 @@ class AutoRouter {
     const skipped = new Set<string>()
     // 同一批剔除里「等一会儿会回来」的那些：空池时据此把 503 翻成可重试的 429
     const transientSkips: TransientSkip[] = []
+    const runtimeRefusals: RuntimeRefusalSkip[] = []
     // 展示口径的阻塞记录：只有 `collectBlocked` 才会写，`select` 路径恒为空表。
     const blockedCandidates: PoolStrategyCandidate[] = []
     const blockedByKey = new Map<string, RouteModelBlock>()
@@ -1369,14 +1387,40 @@ class AutoRouter {
           // 带上这个候选的真实模型名：429 限流档按 (账号, 模型) 记，只查账号会漏掉
           // 「账号健康、但这个模型正在限流里」的那一档
           const runtime = accountRuntime.snapshot(account.id, now, model.actualModelId)
+          // 充值后空池试探：仅对本轮获准试探、且确有活 liveExhaustion 标记的账号
+          // 让运行时冷却一并让路。上一轮额度拒绝同时记在 accountRuntime 的
+          // 1h/6h 终止档里；只放 gate 不放这里，账号仍进不了 rankInputs，试探等于白开。
+          // 未带标记、只因普通限流在冷却的账号照常被挡；试探失败会重新记冷却，
+          // 成功由 recordSuccess 清掉。
+          const liveExhaustionMark = findExhaustion(
+            gateContext.exhaustionsByProvider(provider.id),
+            account.id,
+            model.actualModelId,
+            now
+          ) !== undefined
+          const quotaProbeExempt = !options.ignoreTransientAvailability
+            && options.allowLiveExhaustionProbe?.(provider.id, model.actualModelId) === true
+            && (liveExhaustionMark || runtime.refusalSince !== undefined)
           // 该账号对这个模型曾被 429 / 额度窗口拒绝且仍在冷却期内：不再放进 rankInputs，
           // 让没过冷却的 Key 轮转。整模型 `modelBlock` 已在上面给每个 account 当初始
           // block，这里只叠加账号级冷却（二者并集，取更晚的解禁时刻）。
-          if (!options.ignoreTransientAvailability && runtime.coolingUntil !== undefined && runtime.coolingUntil > now) {
+          const runtimeBlocked = !options.ignoreTransientAvailability
+            && runtime.coolingUntil !== undefined
+            && runtime.coolingUntil > now
+          if (runtimeBlocked && !quotaProbeExempt) {
             block = preferBlock(block, {
               reason: 'rate_limited',
               until: runtime.coolingUntil,
               untilSource: 'upstream',
+            })
+          }
+          if (runtimeBlocked && !quotaProbeExempt && runtime.refusalSince !== undefined) {
+            runtimeRefusals.push({
+              providerId: provider.id,
+              accountId: account.id,
+              model: model.actualModelId,
+              displayName: model.displayName,
+              asOf: runtime.refusalSince,
             })
           }
           const key = candidateKey(provider.id, account.id, model.displayName)
@@ -1424,7 +1468,7 @@ class AutoRouter {
             ...(runtime.timeoutRate === undefined ? {} : { timeoutRate: runtime.timeoutRate }),
             ...(runtime.degradedRate === undefined ? {} : { degradedRate: runtime.degradedRate }),
             rpmUsed: runtime.rpmUsed,
-            coolingUntil: runtime.coolingUntil,
+            coolingUntil: quotaProbeExempt ? undefined : runtime.coolingUntil,
             ...(hints.record === undefined ? {} : { capabilityHint: hints.record }),
             ...(hints.manual === undefined ? {} : { manualHint: hints.manual }),
             ...(hints.official === undefined ? {} : { officialHint: hints.official }),
@@ -1460,7 +1504,7 @@ class AutoRouter {
       }
     }
 
-    return { rankInputs, candidatesByKey, skipped, transientSkips, blockedCandidates, blockedByKey }
+    return { rankInputs, candidatesByKey, skipped, transientSkips, runtimeRefusals, blockedCandidates, blockedByKey }
   }
 
   /**
@@ -1473,26 +1517,47 @@ class AutoRouter {
    */
   private quotaExhaustionProbeTargets(
     transientSkips: readonly TransientSkip[],
+    runtimeRefusals: readonly RuntimeRefusalSkip[],
     pinRef: { providerId?: string; displayName: string } | undefined,
     excludedKeys: ReadonlySet<string>,
     now: number,
+    restrictTo?: ReadonlySet<string>,
   ): Array<{ providerId: string; modelId: string }> {
-    const groups = new Map<string, { providerId: string; modelId: string; accountIds: Set<string> }>()
+    const groups = new Map<string, {
+      providerId: string
+      modelId: string
+      accountIds: Set<string>
+      refusalAt: number[]
+    }>()
+    const groupOf = (providerId: string, modelId: string) => {
+      const key = `${providerId}\u0000${modelId}`
+      let group = groups.get(key)
+      if (group === undefined) {
+        group = { providerId, modelId, accountIds: new Set<string>(), refusalAt: [] }
+        groups.set(key, group)
+      }
+      return { key, group }
+    }
     for (const skip of transientSkips) {
       if (skip.reason !== 'quota-exhausted') continue
       if (pinRef !== undefined && !pinNameMatches(skip, pinRef)) continue
       if (excludedKeys.has(`${skip.providerId}::${skip.displayName}`)) continue
-      const key = `${skip.providerId}\u0000${skip.model}`
-      let group = groups.get(key)
-      if (group === undefined) {
-        group = { providerId: skip.providerId, modelId: skip.model, accountIds: new Set<string>() }
-        groups.set(key, group)
-      }
+      const { key, group } = groupOf(skip.providerId, skip.model)
+      if (restrictTo !== undefined && !restrictTo.has(key)) continue
       group.accountIds.add(skip.accountId)
+    }
+    for (const skip of runtimeRefusals) {
+      if (pinRef !== undefined && !pinNameMatches(skip, pinRef)) continue
+      if (excludedKeys.has(`${skip.providerId}::${skip.displayName}`)) continue
+      const { key, group } = groupOf(skip.providerId, skip.model)
+      if (restrictTo !== undefined && !restrictTo.has(key)) continue
+      group.accountIds.add(skip.accountId)
+      if (Number.isFinite(skip.asOf)) group.refusalAt.push(skip.asOf)
     }
 
     const admitted: Array<{ providerId: string; modelId: string }> = []
     for (const group of groups.values()) {
+      if (group.accountIds.size === 0) continue
       let records: AggregateQuotaExhaustionRecord[] | undefined
       try {
         records = storeManager.getAggregateQuotaExhaustionsOf(group.providerId)
@@ -1507,6 +1572,7 @@ class AutoRouter {
           records,
           [...group.accountIds],
           now,
+          group.refusalAt,
         )
       ) {
         admitted.push({ providerId: group.providerId, modelId: group.modelId })
@@ -1639,16 +1705,26 @@ class AutoRouter {
     let collected = this.collectCandidates(request, now)
     let rankInputs = withExcludedApplied(collected.rankInputs)
     let rankPool = pinScopeFilter(rankInputs)
-    // 充值后空池试探：作用域内的候选全被 liveExhaustion 标记挡空、且标记已老
-    // （节流见 quota/exhaustionProbe.ts）时，带一次「跳过 liveExhaustion」重新采集。
-    // 只放开这一层：其余额度帽/声明上限/限流冷却照常过滤；成功结算会清掉标记，
-    // 失败会以当前时刻刷新 asOf，让下一轮继续等。
-    if (rankPool.length === 0) {
+    // 充值后试探：不只是整池被挡空时——同一模型的其它未标账号（例如只回 403
+    // 订阅拒绝或裸 429，没进 quota-exhausted 标记的那两把 Key）会把池子填成
+    // 非空，却永远轮不到被标后已充值的那把。只要作用域里还有被标或只剩运行时
+    // 额度拒绝冷却的账号，且该 (渠道, 模型) 已在当前池里（或池本身为空），
+    // 就按同一套节流判据重新采集一次，把它们带回候选里参与失败切换。
+    // 只放开额度标记与残留的额度窗/终止性冷却：其余额度帽/声明上限照常过滤；
+    // 成功结算会清掉标记，失败会以当前时刻刷新 asOf，让下一轮继续等。
+    const hasProbeCandidate = collected.runtimeRefusals.length > 0
+      || collected.transientSkips.some(skip => skip.reason === 'quota-exhausted')
+    if (hasProbeCandidate) {
+      const restrictTo = rankPool.length === 0
+        ? undefined
+        : new Set(rankPool.map(input => `${input.providerId}\u0000${input.actualModelId}`))
       const probeTargets = this.quotaExhaustionProbeTargets(
         collected.transientSkips,
+        collected.runtimeRefusals,
         earlyPinRef,
         excludedKeys,
         now,
+        restrictTo,
       )
       if (probeTargets.length > 0) {
         const admitted = new Set(probeTargets.map(target => `${target.providerId}\u0000${target.modelId}`))
@@ -3014,6 +3090,17 @@ class AutoRouter {
     details: { message?: string; retryAfterMs?: number } = {},
   ): void {
     const now = Date.now()
+    // 模型服务繁忙/饱和是瞬时容量信号：固定短冷却，不参与 60s→10min 指数退避，
+    // 否则持续几分钟的繁忙会把钉住的模型冷却翻到数分钟（用户体感「长期不可用」）。
+    const busyTtlMs = modelBusyCooldownMs({
+      status,
+      ...(details.message === undefined ? {} : { message: details.message }),
+      ...(details.retryAfterMs === undefined ? {} : { retryAfterMs: details.retryAfterMs }),
+    })
+    if (busyTtlMs !== undefined && model !== undefined) {
+      accountRuntime.recordTransientBusyCooldown(accountId, model, now, busyTtlMs)
+      return
+    }
     // 上游写明的复位时刻是**事实**，1h/6h 终局档只是没有事实时的估计。两者取更晚者
     // 会让客户端白等最多一整档（2026-11-15 现网实测：真实复位 09:56Z，却睡到 10:11Z）。
     // 所以解析到时刻就以它为准，终局档只在没有时刻时兜底；Retry-After 头仍取更晚者。
@@ -3026,13 +3113,17 @@ class AutoRouter {
       : undefined
     const retryAfterMs =
       resetMs === undefined ? details.retryAfterMs : Math.max(details.retryAfterMs ?? 0, resetMs)
+    const refusal = resetMs !== undefined || permanentTtlMs !== undefined
     accountRuntime.recordFailure(
       accountId,
       status,
       now,
       model,
       retryAfterMs,
-      permanentTtlMs === undefined ? {} : { permanentTtlMs },
+      {
+        ...(permanentTtlMs === undefined ? {} : { permanentTtlMs }),
+        ...(refusal ? { refusal: true } : {}),
+      },
     )
   }
 

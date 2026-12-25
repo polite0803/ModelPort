@@ -132,6 +132,7 @@ import { CODEBUDDY, WORKBUDDY, productById, type BuddyProduct } from './product.
 import { LOOMY_TASK_POINTS, LOOMY_TASK_TITLES } from './loomy-onboarding.js'
 import { LOBSTERAI } from './lobsterai-product.js'
 import { REFRESH_LEAD_MS } from './refresh.js'
+import { REFRESH_LOCK_WRITE_WAIT_MS, refreshLockDirFor, withRefreshFileLock } from './refresh-lock.js'
 import { QODER, QODER_CN, type QoderProduct } from './qoder-product.js'
 import { TRAE } from './trae-product.js'
 import { CLINE } from './cline-product.js'
@@ -1222,20 +1223,24 @@ async function absorbDuplicateLogin(
   if (existing === undefined) return undefined
 
   try {
-    const current = await ctx.credentials.resolve(credentialRef(existing.credentialRef))
-    let merged = JSON.stringify(fresh)
-    if (current !== null && current !== undefined) {
-      try {
-        const parsed = JSON.parse(current.value) as unknown
-        if (typeof parsed === 'object' && parsed !== null) {
-          // 既有凭据里可能有新凭据不带的字段（续期 token、运行时元数据等），必须保留。
-          merged = JSON.stringify({ ...parsed as Record<string, unknown>, ...fresh })
+    const targetRef = credentialRef(existing.credentialRef)
+    // 读-合并-写整段放在刷新锁内，避免覆盖并发刷新刚轮换出的 token。
+    await withRefreshFileLock(refreshLockDirFor(ctx), existing.credentialRef, async () => {
+      const current = await ctx.credentials.resolve(targetRef)
+      let merged = JSON.stringify(fresh)
+      if (current !== null && current !== undefined) {
+        try {
+          const parsed = JSON.parse(current.value) as unknown
+          if (typeof parsed === 'object' && parsed !== null) {
+            // 既有凭据里可能有新凭据不带的字段（续期 token、运行时元数据等），必须保留。
+            merged = JSON.stringify({ ...parsed as Record<string, unknown>, ...fresh })
+          }
+        } catch {
+          // 既有凭据已损坏：用新登录结果整体覆盖是唯一可用的修法。
         }
-      } catch {
-        // 既有凭据已损坏：用新登录结果整体覆盖是唯一可用的修法。
       }
-    }
-    await ctx.credentials.set(credentialRef(existing.credentialRef), merged)
+      await ctx.credentials.set(targetRef, merged)
+    }, REFRESH_LOCK_WRITE_WAIT_MS)
   } catch (error) {
     ctx.logger.warn(
       `[channel-pack] ${params.provider} 账号 ${identity} 已存在于 ${existingId}，`
@@ -2023,7 +2028,11 @@ function registerChannelPackEndpoints(
           // 续期定时器归属该产品自己的服务实例（buddy / workbuddy 各一份）。
           const buddyAuth = buddyProduct.id === CODEBUDDY.id ? buddy : workbuddy
           runBuddyLoginFlow({ openBrowser: () => {}, state, product: buddyProduct }).then(async (flow) => {
-            await ctx.credentials.set(ref, flow.access)
+            // 与刷新共用跨进程锁：登录写入不得与在途刷新交错（轮换制下交错
+            // 可能让旧刷新结果覆盖刚登录的新会话，或反之）。
+            await withRefreshFileLock(refreshLockDirFor(ctx), refName, async () => {
+              await ctx.credentials.set(ref, flow.access)
+            }, REFRESH_LOCK_WRITE_WAIT_MS)
             buddyAuth.scheduleRefresh()
             const credential = parseBuddyCredential(flow.access)
             const patch = {

@@ -60,6 +60,23 @@ import { CREDIT_QUERY_KEY_CAP } from '../../../shared/aggregateCredit'
 import { exhaustionSummaries, liveExhaustions } from '../../../shared/aggregateQuotaExhaustion.ts'
 import type { DeclaredQuotaLimit } from '../../../shared/declaredQuota.ts'
 import { buildCreditSnapshot, creditUnitOfReader, parseQuotaProbe } from './quotaProbe'
+import {
+  AMD_TOKENFACTORY_ENTRY_ID,
+  amdDailyModelId,
+  normalizeAmdTokenFactoryDaily,
+  parseAmdUsagePayload,
+  planAmdDailyActivation,
+  shanghaiDayKey,
+  type AmdDailyActivationOutcome,
+  type AmdDailyActivationRow,
+  type AmdDailyActivationRunResult,
+  type AmdDailyActivationSetResult,
+  type AmdTokenFactoryDailyConfig,
+  type AmdUsageKeyRow,
+  type AmdUsageQueryFailure,
+  type AmdUsageQueryResult,
+  type AmdUsageReading,
+} from '../../../shared/amdTokenFactory'
 
 const PROBE_TIMEOUT_MS = 20000
 /** 单模型测试是一次真实补全，给推理型模型留出余量。 */
@@ -126,6 +143,9 @@ function isUsableBaseUrl(baseUrl: string): boolean {
 }
 
 class AggregateProviderManager {
+  /** 每日首调检查的运行中守卫：调度与手动触发不并发，避免同一把 Key 同时读用量再各发一次。 */
+  private amdDailyRunning = false
+
   list(): AggregateListResult {
     this.repairRetiredBaseUrls()
     const states: Record<string, AggregateEntryState> = {}
@@ -620,6 +640,7 @@ class AggregateProviderManager {
         ...(credit ? { credit } : {}),
         ...(quotaExhaustions.length === 0 ? {} : { quotaExhaustions }),
         ...(entry.planCatalog ? { planCatalogConfigured: false } : {}),
+        ...(entry.id === AMD_TOKENFACTORY_ENTRY_ID ? { amdDailyActivation: this.amdDailyConfig() } : {}),
       }
     }
 
@@ -655,6 +676,7 @@ class AggregateProviderManager {
               .some(account => Boolean(account.credentials.accessKeyId && account.credentials.secretAccessKey)),
           }
         : {}),
+      ...(entry.id === AMD_TOKENFACTORY_ENTRY_ID ? { amdDailyActivation: this.amdDailyConfig() } : {}),
     }
   }
 
@@ -1117,6 +1139,304 @@ class AggregateProviderManager {
         detail: redactSecrets(error instanceof Error ? error.message : String(error), [apiKey]),
       }
     }
+  }
+
+  /** AMD Token Factory 每日首调配置（归一后的新对象）。 */
+  private amdDailyConfig(): AmdTokenFactoryDailyConfig {
+    return normalizeAmdTokenFactoryDaily(storeManager.getConfig().amdTokenFactoryDaily)
+  }
+
+  /**
+   * 手动读取 AMD Token Factory 的 `GET /v1/usage`（今日用量 / 上限 / 重置时间）。
+   *
+   * 与 `queryCredits` 同一纪律：只由详情页按钮触发，不轮询、不开页自动发；地址是记录里的
+   * `apiEndpoint` + 目录声明的相对路径；结果只回界面，**不落盘、不参与选路或停用**。
+   * 字段名带 `_usd` 但单位是 pts —— 解析层全部命名为 `*Pts`，绝不与余额换算。
+   */
+  async queryAmdUsage(id: string): Promise<AmdUsageQueryResult> {
+    const asOf = new Date().toISOString()
+    const stopped = (kind: AmdUsageQueryFailure): AmdUsageQueryResult => ({
+      entryId: id,
+      asOf,
+      ok: false,
+      failure: kind,
+      rows: [],
+      accounts: 0,
+      skipped: 0,
+    })
+
+    const entry = getAggregateEntry(id)
+    if (!entry) return stopped('unknown_entry')
+    const probe = entry.usageProbe
+    if (!probe) return stopped('no_probe')
+
+    this.repairRetiredBaseUrls()
+    const provider = storeManager.getProviderById(id)
+    if (!provider || provider.type !== 'aggregate') return stopped('not_configured')
+
+    const accounts = entry.authKind === 'apiKey'
+      ? AccountManager.getByProviderId(id, true).filter(account => Boolean(account.credentials.apiKey))
+      : []
+    if (accounts.length === 0) return stopped('missing_api_key')
+
+    const attempts = accounts.slice(0, CREDIT_QUERY_KEY_CAP)
+    const skipped = accounts.length - attempts.length
+    const path = probe.path.startsWith('/') ? probe.path : `/${probe.path}`
+    const rows: AmdUsageKeyRow[] = []
+
+    for (const account of attempts) {
+      const key = account.credentials.apiKey
+      const endpoint = resolveAggregateEndpoint(provider, account.credentials)
+      const reading: AmdUsageReading = endpoint.missing.length > 0
+        ? { ok: false, reason: 'network', detail: aggregateEndpointMissingMessage(endpoint.missing) }
+        : await this.readAmdUsageAt(`${trimmed(endpoint.url)}${path}`, entry, provider, key)
+      rows.push({
+        keyId: account.id,
+        keyName: account.name,
+        maskedKey: maskKey(key),
+        reading,
+      })
+    }
+
+    const firstFailure = rows.find(row => !row.reading.ok)
+    const ok = skipped === 0 && rows.length > 0 && firstFailure === undefined
+    return {
+      entryId: id,
+      asOf,
+      ok,
+      ...(!ok && firstFailure && !firstFailure.reading.ok
+        ? { reason: firstFailure.reading.reason }
+        : {}),
+      rows,
+      accounts: attempts.length,
+      skipped,
+      docUrl: probe.docUrl,
+      probeAsOf: probe.asOf,
+    }
+  }
+
+  /** 一把 AMD Key 的一次 `GET /v1/usage`：只管出网与脱敏，形状交给共享解析器。 */
+  private async readAmdUsageAt(
+    url: string,
+    entry: AggregateEntry,
+    provider: Provider,
+    apiKey: string,
+  ): Promise<AmdUsageReading> {
+    try {
+      const response = await axios.get(url, {
+        headers: this.buildProbeHeaders(entry, provider, apiKey),
+        timeout: PROBE_TIMEOUT_MS,
+        validateStatus: () => true,
+      })
+      if (response.status >= 400) {
+        return {
+          ok: false,
+          reason: 'http-status',
+          detail: redactSecrets(`HTTP ${response.status}${errorMessageOf(response.data)}`, [apiKey]),
+        }
+      }
+      return parseAmdUsagePayload(response.data, [apiKey])
+    } catch (error) {
+      return {
+        ok: false,
+        reason: 'network',
+        detail: redactSecrets(error instanceof Error ? error.message : String(error), [apiKey]),
+      }
+    }
+  }
+
+  /**
+   * 打开 / 关闭「每日首调激活」。只写配置；调度任务的注册与注销由调用方
+   * （IPC handler / 启动装配）按返回后的配置负责，manager 不 import scheduler。
+   */
+  setAmdDailyActivation(id: string, enabled: boolean): AmdDailyActivationSetResult {
+    if (id !== AMD_TOKENFACTORY_ENTRY_ID || !getAggregateEntry(id)) {
+      return { success: false, reason: 'unknown_entry' }
+    }
+    const current = this.amdDailyConfig()
+    const updated = storeManager.updateConfig({
+      amdTokenFactoryDaily: { ...current, enabled: enabled === true },
+    })
+    return {
+      success: true,
+      config: normalizeAmdTokenFactoryDaily(updated.amdTokenFactoryDaily),
+    }
+  }
+
+  /**
+   * 跑一轮 AMD Token Factory 每日首调激活。
+   *
+   * 每把启用中的 Key 串行处理：先 `GET /v1/usage`，只有今日 `requests == 0` 才发一条
+   * `max_tokens: 1` 的最小请求（开启 credit redemption 后，当日首次调用会扣 1 pt 并
+   * 当日翻倍）。本地台账在 POST **之前**落盘，按北京时间日期去重：响应丢了宁可不重试，
+   * 也绝不重复扣积分。用量读不出来时不猜「没有请求」，直接跳过这把 Key。
+   *
+   * `manual: true` 允许在开关关闭时手动检查一次；调度路径只在 enabled 时运行。
+   */
+  async runAmdDailyActivation(
+    options: { manual?: boolean; now?: number; entryId?: string } = {},
+  ): Promise<AmdDailyActivationRunResult> {
+    const nowMs = options.now ?? Date.now()
+    const asOf = new Date(nowMs).toISOString()
+    const day = shanghaiDayKey(nowMs)
+    const entryId = options.entryId ?? AMD_TOKENFACTORY_ENTRY_ID
+    const result = (
+      ok: boolean,
+      outcome: AmdDailyActivationOutcome,
+      detail: string,
+      rows: AmdDailyActivationRow[] = [],
+    ): AmdDailyActivationRunResult => ({ entryId, asOf, day, ok, outcome, detail, rows })
+
+    if (entryId !== AMD_TOKENFACTORY_ENTRY_ID) {
+      return result(false, 'skipped', 'not_an_amd_entry')
+    }
+    const entry = getAggregateEntry(entryId)
+    if (!entry) return result(false, 'skipped', 'unknown_entry')
+    const current = this.amdDailyConfig()
+    if (!options.manual && !current.enabled) {
+      return result(false, 'skipped', '每日首调激活未开启')
+    }
+    if (this.amdDailyRunning) {
+      return result(false, 'skipped', '已有一次检查正在进行')
+    }
+
+    this.amdDailyRunning = true
+    try {
+      this.repairRetiredBaseUrls()
+      const provider = storeManager.getProviderById(entryId)
+      if (!provider || provider.type !== 'aggregate') {
+        return this.finishAmdRun(result(false, 'skipped', 'not_configured'))
+      }
+
+      const accounts = AccountManager.getByProviderId(entryId, true)
+        .filter(account => account.status === 'active' && Boolean(account.credentials.apiKey))
+      if (accounts.length === 0) {
+        return this.finishAmdRun(result(false, 'skipped', 'missing_api_key'))
+      }
+
+      const path = entry.usageProbe?.path ?? '/usage'
+      const usagePath = path.startsWith('/') ? path : `/${path}`
+      const model = amdDailyModelId(entry.models)
+      const rows: AmdDailyActivationRow[] = []
+
+      for (const account of accounts) {
+        const key = account.credentials.apiKey
+        const ledger = this.amdDailyConfig().attemptedDayByAccount
+        const row = (action: AmdDailyActivationRow['action'], detail: string): void => {
+          rows.push({ keyId: account.id, keyName: account.name, action, detail })
+        }
+        if (ledger[account.id] === day) {
+          row('already-attempted', `今日（${day}）已尝试过，不重发`)
+          continue
+        }
+
+        const endpoint = resolveAggregateEndpoint(provider, account.credentials)
+        if (endpoint.missing.length > 0) {
+          row('skipped', aggregateEndpointMissingMessage(endpoint.missing))
+          continue
+        }
+
+        const usageUrl = `${trimmed(endpoint.url)}${usagePath}`
+        const reading = await this.readAmdUsageAt(usageUrl, entry, provider, key)
+        const plan = planAmdDailyActivation({ reading, attemptedDay: ledger[account.id], day })
+        if (plan === 'already-used') {
+          row('already-used', '今日已有请求，不发送首调')
+          continue
+        }
+        if (plan === 'usage-unavailable') {
+          row('skipped', reading.ok ? '用量读数不可用' : reading.detail)
+          continue
+        }
+        if (plan === 'already-attempted') {
+          row('already-attempted', `今日（${day}）已尝试过，不重发`)
+          continue
+        }
+
+        // 先落盘再发 POST：POST 的响应可能超时或丢失，但「今天已发过一次」必须确定，
+        // 否则下一次 30 分钟检查会再扣 1 pt。
+        this.recordAmdAttempt(account.id, day)
+        const chatUrl = `${trimmed(endpoint.url)}${aggregateChatPath(entry)}`
+        try {
+          const headers = this.buildChatHeaders(entry, provider, account, chatUrl)
+          // GATEWAY-TEXT: liveness-ping — 每日首调激活的最小请求，不进任何用户对话。
+          const body = {
+            model,
+            messages: [{ role: 'user', content: 'ping' }],
+            max_tokens: 1,
+            stream: false,
+          }
+          const response = await axios.post(chatUrl, body, {
+            headers,
+            timeout: MODEL_TEST_TIMEOUT_MS,
+            validateStatus: () => true,
+          })
+          if (response.status >= 200 && response.status < 300) {
+            row('activated', `HTTP ${response.status} · ${model}`)
+          } else {
+            row('failed', redactSecrets(`HTTP ${response.status}${errorMessageOf(response.data)}`, [key]))
+          }
+        } catch (error) {
+          row('failed', redactSecrets(error instanceof Error ? error.message : String(error), [key]))
+        }
+      }
+
+      const count = (action: AmdDailyActivationRow['action']): number =>
+        rows.filter(item => item.action === action).length
+      const activated = count('activated')
+      const failed = count('failed')
+      const alreadyUsed = count('already-used')
+      const alreadyAttempted = count('already-attempted')
+      const skipped = count('skipped')
+
+      const outcome: AmdDailyActivationOutcome =
+        failed > 0 && activated > 0 ? 'partial'
+          : failed > 0 ? 'failed'
+            : activated > 0 ? 'activated'
+              : alreadyUsed > 0 ? 'already-used'
+                : 'skipped'
+      const summary = `激活 ${activated} · 今日已用 ${alreadyUsed} · 今日已尝试 ${alreadyAttempted} · 失败 ${failed} · 跳过 ${skipped}`
+      const firstProblem = rows.find(item => item.action === 'failed' || item.action === 'skipped')
+      const detail = (outcome === 'failed' || outcome === 'partial' || activated === 0) && firstProblem
+        ? `${summary} · ${firstProblem.detail.slice(0, 200)}`
+        : summary
+      const ok = outcome === 'activated' || outcome === 'already-used'
+      return this.finishAmdRun(result(ok, outcome, detail, rows))
+    } finally {
+      this.amdDailyRunning = false
+    }
+  }
+
+  /** 记下「今天已对这把 Key 发过首调」：重新读取当前配置再合并，绝不覆盖同时发生的开关变更。 */
+  private recordAmdAttempt(accountId: string, day: string): void {
+    const current = this.amdDailyConfig()
+    storeManager.updateConfig({
+      amdTokenFactoryDaily: {
+        ...current,
+        attemptedDayByAccount: { ...current.attemptedDayByAccount, [accountId]: day },
+      },
+    })
+  }
+
+  /** 落最近一轮结果并写一条应用日志（不含任何 Key），返回给调用方 / IPC。 */
+  private finishAmdRun(run: AmdDailyActivationRunResult): AmdDailyActivationRunResult {
+    const current = this.amdDailyConfig()
+    storeManager.updateConfig({
+      amdTokenFactoryDaily: {
+        ...current,
+        lastRun: {
+          at: run.asOf,
+          day: run.day,
+          outcome: run.outcome,
+          detail: run.detail,
+        },
+      },
+    })
+    storeManager.addLog(
+      run.outcome === 'failed' || run.outcome === 'partial' ? 'warn' : 'info',
+      `AMD Token Factory 每日首调激活（${run.day}）：${run.detail}`,
+      { data: { entryId: run.entryId, outcome: run.outcome } },
+    )
+    return run
   }
 
   /** 从 models.dev 取某一家的聊天模型。任何失败都返回 null（不是空数组），

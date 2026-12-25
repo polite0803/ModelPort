@@ -3944,6 +3944,12 @@ export const AGGREGATE_REGISTRY: AggregateEntry[] = [
     "envVar": "AMD_TOKENFACTORY_API_KEY",
     "modelsUrl": "https://developer.amd.com.cn/radeon/api/v1/models",
     "modelsReader": "openai-chat-list",
+    "usageProbe": {
+      "path": "/usage",
+      "reader": "amd-tokenfactory-usage",
+      "docUrl": "https://amd-aim.github.io/radeon-cloud-docs/zh-cn/api/usage/",
+      "asOf": "2026-12-25",
+    },
     "freeModelsHint": [
       "Hy4-flash",
       "Qwen4-35B-A3B",

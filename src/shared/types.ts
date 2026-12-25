@@ -6,6 +6,7 @@ import type { AggregateCostClass } from './aggregateCost'
 import type { ClientIdentity } from './clientProfile'
 import { DEFAULT_REPETITION_GUARD, type RepetitionGuardSettings, type StreamRepetitionReading, type StreamEmptyTurnReading } from './streamRepetition.ts'
 import type { VisionRelaySettings } from './visionRelayConfig.ts'
+import type { AmdTokenFactoryDailyConfig } from './amdTokenFactory.ts'
 import type { DeclaredQuotaLimit, DeclaredQuotaTemplate } from './declaredQuota.ts'
 import type { RouteModelBlock, RouteQuotaSummary } from './routeQuotaView.ts'
 
@@ -1383,6 +1384,12 @@ export interface AppConfig {
    */
   channelAccountHealth?: ChannelAccountHealthConfig
   /**
+   * AMD Token Factory 的可选「每日首调激活」开关与本地防重台账。
+   * 缺席即默认行为（关、空台账），见 `shared/amdTokenFactory.ts`。
+   * 与 `main/store/types.ts` 是同一字段，两处都要写。
+   */
+  amdTokenFactoryDaily?: AmdTokenFactoryDailyConfig
+  /**
    * 按渠道的「走系统代理」开关：`渠道 id → 是否走系统代理`。
    *
    * 开 = 沿用应用已探到的系统代理链（环境代理 / 宿主机代理文件 / Windows 系统代理）；
@@ -1855,6 +1862,17 @@ export interface RequestStreamTrace {
    * `finish_reason=length` 且客户端没指定上限时，交付的是一段残文。
    */
   finishReason?: string
+  /**
+   * 这一轮的正文尾部挂着**只有闭合、没有开标签**的调用残片，被
+   * `createDsmlToolCallTap` 就地剥掉（形态见 `shared/dsmlToolCalls.ts` 的
+   * `hasDanglingCallClosers`）。
+   *
+   * 它是「模型确实想调用工具，但调用没有落进结构化通道」的实证：客户端读到的
+   * 是一段正文、零个 `tool_calls`，在 agent 回合里等于什么都没做。因此它参与
+   * 模型级退化判定（`streamOutcomePolicy::modelQualityDegradation` 的
+   * `textual-call-leak`），而不只是日志里的一行告警。
+   */
+  danglingCallMarkup?: boolean
 }
 
 /**
@@ -1965,6 +1983,22 @@ export interface RequestLogEntry {
   contextFitSource?: 'measured'
   /** Streaming-only transport facts. */
   streamTrace?: RequestStreamTrace
+  /**
+   * 这一轮被**参数策略**剥掉的内置供应商参数名（与响应头
+   * `X-ModelPort-Params-Dropped` 同源，见 `main/proxy/parameterPolicy.ts`）。
+   *
+   * 与 `X-ModelPort-Anthropic-Dropped` 不是一回事：那个记的是 Anthropic 入向
+   * 翻译时没有对应物的字段，这里记的是「请求原样发过去对内置供应商也不生效、
+   * 于是被主动删除」的字段。客户端从响应体上看不出任何异常（`response_format`
+   * 被剥后 JSON 模式静默变自由文本），所以必须落盘成可检索的事实。
+   */
+  paramsDropped?: string[]
+  /**
+   * 声明了工具却没有结构化调用、正文里带着调用标记的那一轮，记下形态（`dsml-block` /
+   * `tool-call-block` / `function-tag` / `dangling-closers` / `dsml-token-anywhere`）。
+   * 与响应头 `X-ModelPort-ToolCall-Leak` 同源；只在非流式、候选全泄漏时出现。
+   */
+  toolCallLeak?: string
   /**
    * Upstream-reported usage for this request.
    *

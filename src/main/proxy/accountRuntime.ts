@@ -23,6 +23,12 @@ export interface AccountRuntimeSnapshot {
   consecutiveFailures: number
   /** 冷却截止时间戳（仅当仍在冷却期内才返回） */
   coolingUntil?: number
+  /**
+   * 当前冷却若是「额度窗/终止性拒绝」（1h/6h 档或报文给出的复位时刻）留下的，
+   * 给出最初拒绝时刻。额度标记过期或被清除后，运行时冷却仍可能活着；路由据此
+   * 把它当作可节流试探的拒绝，而不是永久的「冷却中」。
+   */
+  refusalSince?: number
   /** (account, model) 的短窗口指标；只有查询时给了 model 且已有流量才返回。 */
   modelInFlight?: number
   modelLimit?: number
@@ -174,12 +180,16 @@ interface AccountRuntimeState {
   attempts: number[]
   consecutiveFailures: number
   coolingUntil?: number
+  /** 账号级冷却若是额度窗/终止性拒绝留下来的，记下最初的拒绝时刻。 */
+  refusalSince?: number
 }
 
 /** 一个 (账号, 模型) 的限流档：`failures` 只数这一档的连续 429 */
 interface RateLimitTier {
   until: number
   failures: number
+  /** 这一档若是额度窗/终止性拒绝留下来的，记下最初的拒绝时刻。 */
+  refusalSince?: number
 }
 
 /**
@@ -337,6 +347,7 @@ export class AccountRuntime {
     const state = this.state(accountId)
     state.consecutiveFailures = 0
     state.coolingUntil = undefined
+    state.refusalSince = undefined
 
     if (model === undefined) {
       this.rateLimits.delete(accountId)
@@ -363,6 +374,7 @@ export class AccountRuntime {
     const state = this.state(accountId)
     state.consecutiveFailures = 0
     state.coolingUntil = undefined
+    state.refusalSince = undefined
     this.rateLimits.get(accountId)?.delete(model)
     const flow = this.flows.get(this.flowKey(accountId, model))
     if (flow !== undefined) {
@@ -460,11 +472,11 @@ export class AccountRuntime {
     now: number = Date.now(),
     model?: string,
     retryAfterMs?: number,
-    options: { permanentTtlMs?: number } = {},
+    options: { permanentTtlMs?: number; refusal?: boolean } = {},
   ): number {
     const permanent = options.permanentTtlMs
     if (status === 429 && model !== undefined) {
-      return this.recordRateLimitFailure(accountId, model, now, retryAfterMs, permanent)
+      return this.recordRateLimitFailure(accountId, model, now, retryAfterMs, permanent, options.refusal)
     }
 
     const state = this.state(accountId)
@@ -476,6 +488,28 @@ export class AccountRuntime {
     const ttl = permanent === undefined ? exponential : Math.max(exponential, permanent)
 
     state.coolingUntil = now + ttl
+    state.refusalSince = options.refusal ? now : undefined
+    return ttl
+  }
+
+  /**
+   * 记一次**瞬时模型拥挤**（上游「模型服务当前繁忙，请稍候」）的固定短冷却。
+   *
+   * 与 {@link recordFailure} 的 429 指数退避分开：拥挤不是账号/模型配额受限，
+   * 换号无益、且通常很快恢复；连撞时保持同一档，绝不翻倍成 120s…600s（那会让
+   * 钉住该模型的路由在模型恢复后仍被冷却挡很久）。`failures` 记 0，后续真限流
+   * 仍从 60s 起步。成功走 `recordSuccess` 清除。
+   */
+  recordTransientBusyCooldown(
+    accountId: string,
+    model: string,
+    now: number = Date.now(),
+    ttlMs: number = 15_000,
+  ): number {
+    const ttl = Math.max(0, ttlMs)
+    if (ttl === 0) return 0
+    const tiers = this.tiersOf(accountId, now)
+    tiers.set(model, { until: now + ttl, failures: 0 })
     return ttl
   }
 
@@ -486,6 +520,7 @@ export class AccountRuntime {
     now: number,
     retryAfterMs?: number,
     permanentTtlMs?: number,
+    refusal?: boolean,
   ): number {
     const tiers = this.tiersOf(accountId, now)
     const previous = tiers.get(model)
@@ -496,7 +531,9 @@ export class AccountRuntime {
     const ttl = Math.max(baseTtl, retryAfterMs ?? 0, permanentTtlMs ?? 0)
 
     // 重新 set 而非就地改：Map 的插入序因此跟着刷新，被摘的一定是最久没碰的模型
-    tiers.set(model, { until: now + ttl, failures })
+    const tier: RateLimitTier = { until: now + ttl, failures }
+    if (refusal) tier.refusalSince = now
+    tiers.set(model, tier)
     return ttl
   }
 
@@ -679,8 +716,20 @@ export class AccountRuntime {
           ? accountCooling
           : Math.max(accountCooling, modelCooling)
 
+    const refusalTimes: number[] = []
+    if (accountCooling !== undefined && state?.refusalSince !== undefined) {
+      refusalTimes.push(state.refusalSince)
+    }
+    if (model !== undefined && modelCooling !== undefined) {
+      const tierRefusalSince = this.rateLimits.get(accountId)?.get(model)?.refusalSince
+      if (tierRefusalSince !== undefined) refusalTimes.push(tierRefusalSince)
+    }
+    const refusalSince = refusalTimes.length === 0 ? undefined : Math.min(...refusalTimes)
+
     // 没有冷却就不发这个键（而不是发 `undefined`）：消费点按「有没有这一格」判断
-    const availability = coolingUntil === undefined ? {} : { coolingUntil }
+    const availability = coolingUntil === undefined
+      ? {}
+      : { coolingUntil, ...(refusalSince === undefined ? {} : { refusalSince }) }
 
     const flow = model === undefined ? undefined : this.flows.get(this.flowKey(accountId, model))
     if (flow !== undefined) this.pruneFlowWindow(flow, now)

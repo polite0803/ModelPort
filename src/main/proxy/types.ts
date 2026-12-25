@@ -4,6 +4,7 @@
  */
 
 import type { ClientSessionKey } from '../../shared/clientSessionKey'
+import type { TextualCallLeak } from '../../shared/toolCallIntegrity'
 import type { RequestAttemptTrace } from '../../shared/types'
 
 /**
@@ -105,6 +106,14 @@ export interface ChatCompletionRequest {
   user?: string
   /** Enable web search (OpenAI compatible) */
   web_search?: boolean
+  /** Legacy Chat Completions `functions`：入口归一到 `tools` 后不再外发。 */
+  functions?: Array<{
+    name: string
+    description?: string
+    parameters?: Record<string, any>
+  }>
+  /** Legacy Chat Completions `function_call`：入口归一到 `tool_choice` 后不再外发。 */
+  function_call?: 'none' | 'auto' | { name: string }
   /** Web search options (OpenAI compatible) */
   web_search_options?: {
     search_context_size?: 'low' | 'medium' | 'high'
@@ -128,6 +137,24 @@ export interface ChatCompletionRequest {
   modalities?: string[]
   audio?: unknown
   service_tier?: string
+  metadata?: unknown
+  store?: boolean | null
+  verbosity?: 'low' | 'medium' | 'high' | null
+  safety_identifier?: string | null
+  moderation?: unknown
+  prompt_cache_options?: unknown
+  prompt_cache_retention?: 'in_memory' | '24h' | null
+  /**
+   * Responses 入向携带的同名请求字段。Chat wire 不发送它们，只有 Responses wire
+   * 的 `chatToResponsesRequest` 会搬回上游；保留在这里是为了跨回环不丢。
+   */
+  include?: string[]
+  max_tool_calls?: number | null
+  truncation?: 'auto' | 'disabled'
+  /** Responses `truncation: 'disabled'` 的本地闸：跳过网关上下文裁剪。 */
+  disableContextTrimming?: boolean
+  /** Anthropic 顶层 `cache_control`：仅由 Anthropic wire 的适配器写回上游。 */
+  cache_control?: unknown
   /** Responses/OpenRouter 风格的嵌套 reasoning 配置（与 reasoning_effort 并存）。 */
   reasoning?: unknown
   /** 部分 OpenAI 兼容上游（以及 Anthropic wire）接受的 top_k。 */
@@ -349,6 +376,15 @@ export interface ForwardResult {
    * 客户端自己声明的名字。为空/缺席表示这一发没有任何改名。
    */
   toolRenames?: Array<{ sent: string; original: string }>
+  /**
+   * 客户端声明了工具，这一发却把调用写进正文（结构化完整性门槛判出的形态）。
+   *
+   * 只有两种情况带这个字段：非流式下**所有候选都泄漏**（换不动了，只能把最后
+   * 一发交出去），以及这一发就是最终交付物时。它必须冒到响应头
+   * `X-ModelPort-ToolCall-Leak`，否则客户端只会看到「模型什么都没做」，
+   * 而运维只会在下一次空回合投诉里重新查一遍。判据见 `shared/toolCallIntegrity`。
+   */
+  textualCallLeak?: TextualCallLeak
 }
 
 /**

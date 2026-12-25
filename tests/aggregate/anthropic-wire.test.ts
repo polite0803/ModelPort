@@ -232,3 +232,26 @@ test('an upstream error event terminates the stream: one error frame, one [DONE]
   assert.equal(errorFrame?.error?.type, 'overloaded_error')
   assert.equal(parsed.filter(p => p.choices?.[0]?.finish_reason != null).length, 0, 'error 终止后不得再发 finish 帧')
 })
+
+test('chat 的 service_tier 与顶层 cache_control 映射到 Anthropic 请求体', () => {
+  const auto = buildAnthropicRequest(baseRequest({
+    service_tier: 'auto',
+    cache_control: { type: 'ephemeral', ttl: '1h' },
+  }) as never, 'claude-sonnet-4')
+  assert.equal(auto.service_tier, 'auto')
+  assert.deepEqual(auto.cache_control, { type: 'ephemeral', ttl: '1h' })
+
+  const standard = buildAnthropicRequest(baseRequest({
+    service_tier: 'default',
+    cache_control: { type: 'ephemeral', ttl: '5m' },
+  }) as never, 'claude-sonnet-4')
+  assert.equal(standard.service_tier, 'standard_only')
+  assert.deepEqual(standard.cache_control, { type: 'ephemeral' })
+
+  const unsupported = buildAnthropicRequest(baseRequest({
+    service_tier: 'priority',
+    cache_control: { type: 'invalid' },
+  }) as never, 'claude-sonnet-4')
+  assert.equal(unsupported.service_tier, undefined)
+  assert.equal(unsupported.cache_control, undefined)
+})

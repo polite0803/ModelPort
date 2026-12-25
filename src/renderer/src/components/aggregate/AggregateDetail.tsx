@@ -51,6 +51,8 @@ import type {
 } from '../../../../shared/aggregateCost'
 import { aggregateCostCounts, aggregateCostOf } from '../../../../shared/aggregateCost'
 import { getTermsWarning } from '../../../../shared/aggregateTerms'
+import { AMD_TOKENFACTORY_ENTRY_ID } from '../../../../shared/amdTokenFactory'
+import { AmdTokenFactoryCard } from './AmdTokenFactoryCard'
 import type { DeclaredQuotaLimit } from '../../../../shared/declaredQuota'
 import { DeclaredQuotaEditor, DeclaredQuotaRows, useDeclaredQuotaTemplates } from '../providers'
 import { quotaRows, quotaViewOf, WINDOW_OF_METRIC } from '../../../../shared/aggregateQuotaView'
@@ -389,6 +391,14 @@ export function AggregateDetailPanel(props: AggregateDetailProps) {
             onRefresh={onRefresh}
             onApplyDetail={onApplyDetail}
           />
+          {entry.id === AMD_TOKENFACTORY_ENTRY_ID && (
+            <AmdTokenFactoryCard
+              entry={entry}
+              hasApiKey={state.hasApiKey}
+              config={detail.amdDailyActivation}
+              onRefresh={onRefresh}
+            />
+          )}
           <ModelsCard
             entry={entry}
             models={detail.models}

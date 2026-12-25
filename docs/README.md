@@ -21,6 +21,7 @@
 | 添加聚合条目、登录账号渠道或自定义供应商 | [`providers/README.md`](providers/README.md)、[`../AGENTS.md`](../AGENTS.md) |
 | 查上游快照来源与校验和 | [`upstream/`](upstream/) |
 | 修改生成型额度/价格/能力表 | [`data/`](data/)、[`../AGENTS.md`](../AGENTS.md) |
+| 改协议字段前对照官方全集 | [`protocol/`](protocol/) |
 | 查看 README 使用的截图 | [`screenshots/`](screenshots/) |
 
 ## 仓库残留文档
@@ -30,6 +31,7 @@
 | [`AGENTS-full.md`](AGENTS-full.md) | 完整子系统参考的仓库副本；权威版本是知识库同名笔记 |
 | [`providers/README.md`](providers/README.md) | 三类供应商的短索引；供应商笔记正文在知识库 |
 | [`upstream/workbuddy-v2.5.1/README.md`](upstream/workbuddy-v2.5.1/README.md) | WorkBuddy v2.5.1 逐字快照的来源、校验和与用途 |
+| [`protocol/README.md`](protocol/README.md) | 官方协议契约快照与字段处置登记表的用法、四类处置、更新流程 |
 
 数据票据与生成物的对应关系：
 

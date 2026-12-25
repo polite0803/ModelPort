@@ -230,6 +230,25 @@ test('tools 与 tool_choice 的形态一一对应，input_schema 缺失补空对
   }
 })
 
+test('Anthropic 服务端工具不冒充函数工具，disable_parallel_tool_use 翻译成 parallel_tool_calls:false', () => {
+  const { request, dropped } = anthropicToChatRequest(
+    {
+      model: 'claude-x',
+      messages: [{ role: 'user', content: 'go' }],
+      tools: [
+        { type: 'web_search_20250305', name: 'web_search' },
+        { type: 'custom', name: 'lookup', input_schema: { type: 'object', properties: {} } },
+        { name: 'legacy', input_schema: { type: 'object', properties: {} } },
+      ],
+      tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+    },
+    { model: 'auto', stream: false },
+  )
+  assert.deepEqual(request.tools.map((tool: any) => tool.function.name), ['lookup', 'legacy'])
+  assert.equal(request.parallel_tool_calls, false)
+  assert.deepEqual(dropped, ['body:tools.web_search_20250305:web_search'])
+})
+
 test('采样参数与 stop_sequences 直通到对应字段；metadata 整格报名而不透传', () => {
   const { request, dropped } = anthropicToChatRequest(
     {
@@ -360,7 +379,7 @@ test('请求体里没搬运的键逐个报名，搬运了的键一个都不报',
     },
     { model: 'auto', stream: false },
   )
-  assert.deepEqual(dropped, ['body:top_k', 'body:service_tier', 'body:mcp_servers', 'body:container', 'body:metadata', 'body:thinking.budget_tokens'])
+  assert.deepEqual(dropped, ['body:top_k', 'body:mcp_servers', 'body:container', 'body:metadata', 'body:thinking.budget_tokens', 'body:service_tier'])
 })
 
 test('一条全认识的请求 dropped 是空数组（证明上面几条不是恒真）', () => {
@@ -520,7 +539,61 @@ test('chat 响应体翻成 anthropic message：文本块在前、tool_use 在后
     { type: 'text', text: '先看' },
     { type: 'tool_use', id: 'c1', name: 'f', input: { a: 1 } },
   ])
-  assert.deepEqual(message.usage, { input_tokens: 11, output_tokens: 5 })
+  assert.deepEqual(message.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    inference_geo: null,
+    input_tokens: 11,
+    output_tokens: 5,
+    output_tokens_details: null,
+    server_tool_use: null,
+    service_tier: null,
+    speed: null,
+  })
+})
+
+test('chat 的 reasoning_tokens 翻成 anthropic usage.output_tokens_details.thinking_tokens（且不超过 output_tokens）', () => {
+  const withThinking = chatResponseToAnthropicMessage(
+    {
+      id: 'chatcmpl-10',
+      choices: [{ message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 7, completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 12 } },
+    },
+    { model: 'claude-sonnet-x' },
+  )
+  assert.deepEqual(withThinking.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    inference_geo: null,
+    input_tokens: 7,
+    output_tokens: 30,
+    output_tokens_details: { thinking_tokens: 12 },
+    server_tool_use: null,
+    service_tier: null,
+    speed: null,
+  })
+  const clamped = chatResponseToAnthropicMessage(
+    {
+      id: 'chatcmpl-11',
+      choices: [{ message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 7, completion_tokens: 9, completion_tokens_details: { reasoning_tokens: 50 } },
+    },
+    { model: 'claude-sonnet-x' },
+  )
+  assert.deepEqual(clamped.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    inference_geo: null,
+    input_tokens: 7,
+    output_tokens: 9,
+    output_tokens_details: { thinking_tokens: 9 },
+    server_tool_use: null,
+    service_tier: null,
+    speed: null,
+  })
 })
 
 test('非流式 reasoning_content 翻成无签名 thinking 块，位于正文与工具调用之前', () => {
@@ -782,17 +855,60 @@ test('传输层异常只发一条 error，重复调用不再发第二套', () =>
 test('message_start 用估算的 input_tokens，真数到达后在 message_delta 覆盖', () => {
   const translator = createAnthropicStreamTranslator({ model: 'm', fallbackId: 'r', estimatedInputTokens: 777 })
   const head = eventsOf(translator.push(chatSse('{"choices":[{"delta":{"content":"hi"}}]}')))
-  assert.deepEqual(head[0].data.message.usage, { input_tokens: 777, output_tokens: 0 })
+  assert.deepEqual(head[0].data.message.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    inference_geo: null,
+    input_tokens: 777,
+    output_tokens: 0,
+    output_tokens_details: null,
+    server_tool_use: null,
+    service_tier: null,
+    speed: null,
+  })
 
   const tail = eventsOf(translator.push(chatSse('{"usage":{"prompt_tokens":900,"completion_tokens":12}}')) + translator.end())
   const delta = tail.find((e) => e.event === 'message_delta')
-  assert.deepEqual(delta.data.usage, { output_tokens: 12, input_tokens: 900 })
+  assert.deepEqual(delta.data.usage, {
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    input_tokens: 900,
+    output_tokens: 12,
+    output_tokens_details: null,
+    server_tool_use: null,
+  })
+})
+
+test('流式 usage 同样回显 thinking_tokens', () => {
+  const translator = createAnthropicStreamTranslator({ model: 'm', fallbackId: 'r' })
+  const text = translator.push(chatSse('{"usage":{"prompt_tokens":20,"completion_tokens":15,"completion_tokens_details":{"reasoning_tokens":6}}}')) + translator.end()
+  const delta = eventsOf(text).find((e) => e.event === 'message_delta')
+  assert.deepEqual(delta.data.usage, {
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    input_tokens: 20,
+    output_tokens: 15,
+    output_tokens_details: { thinking_tokens: 6 },
+    server_tool_use: null,
+  })
 })
 
 test('没要估算值时 message_start 保持 0，不编造输入消耗', () => {
   const translator = createAnthropicStreamTranslator({ model: 'm', fallbackId: 'r' })
   const head = eventsOf(translator.push(chatSse('{"choices":[{"delta":{"content":"hi"}}]}')))
-  assert.deepEqual(head[0].data.message.usage, { input_tokens: 0, output_tokens: 0 })
+  assert.deepEqual(head[0].data.message.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    inference_geo: null,
+    input_tokens: 0,
+    output_tokens: 0,
+    output_tokens_details: null,
+    server_tool_use: null,
+    service_tier: null,
+    speed: null,
+  })
 })
 
 test('[DONE] 与无法解析的帧都不产生事件', () => {
@@ -1242,9 +1358,147 @@ test('cache token 从 OpenAI usage 拆回 Anthropic 的 input/cache 字段', () 
   }, { model: 'claude-sonnet' })
 
   assert.deepEqual(message.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: 10,
+    cache_read_input_tokens: 40,
+    inference_geo: null,
     input_tokens: 50,
     output_tokens: 10,
-    cache_read_input_tokens: 40,
-    cache_creation_input_tokens: 10,
+    output_tokens_details: null,
+    server_tool_use: null,
+    service_tier: null,
+    speed: null,
+  })
+})
+
+/* ------------------------------------------- P1/P2 字段与服务端骨架 */
+
+test('Anthropic 入向 service_tier 与顶层 cache_control 映射，非法值继续 dropped', () => {
+ const auto = anthropicToChatRequest(
+    {
+      model: 'm',
+      max_tokens: 8,
+      messages: [{ role: 'user', content: 'hi' }],
+      service_tier: 'auto',
+      cache_control: { type: 'ephemeral', ttl: '1h' },
+    },
+    { model: 'm', stream: false },
+  ) as { request: Payload; dropped: string[] }
+  assert.equal(auto.request.service_tier, 'auto')
+  assert.deepEqual(auto.request.cache_control, { type: 'ephemeral', ttl: '1h' })
+  assert.deepEqual(auto.dropped, [])
+
+  const standard = anthropicToChatRequest(
+    {
+      model: 'm',
+      max_tokens: 8,
+      messages: [{ role: 'user', content: 'hi' }],
+      service_tier: 'standard_only',
+      cache_control: { type: 'ephemeral', ttl: '5m' },
+    },
+    { model: 'm', stream: false },
+  ) as { request: Payload; dropped: string[] }
+  assert.equal(standard.request.service_tier, 'default')
+  assert.deepEqual(standard.request.cache_control, { type: 'ephemeral', ttl: '5m' })
+
+  const invalid = anthropicToChatRequest(
+    {
+      model: 'm',
+      max_tokens: 8,
+      messages: [{ role: 'user', content: 'hi' }],
+      service_tier: 'max',
+      cache_control: { type: 'ephemeral', ttl: '2h' },
+    },
+    { model: 'm', stream: false },
+  ) as { request: Payload; dropped: string[] }
+  assert.equal(invalid.request.service_tier, undefined)
+   assert.equal(invalid.request.cache_control, undefined)
+  assert.deepEqual(invalid.dropped.sort(), ['body:cache_control', 'body:service_tier'])
+
+  const nullControl = anthropicToChatRequest(
+    {
+      model: 'm',
+      max_tokens: 8,
+      messages: [{ role: 'user', content: 'hi' }],
+      cache_control: null,
+    },
+    { model: 'm', stream: false },
+  ) as { request: Payload; dropped: string[] }
+   assert.equal(nullControl.request.cache_control, undefined)
+  assert.deepEqual(nullControl.dropped, [])
+})
+
+test('非流式 Message 带官方必填可空字段；Usage 完整形状映射上游可得的可选值', () => {
+ const message = chatResponseToAnthropicMessage(
+    {
+      id: 'chatcmpl-usage',
+      service_tier: 'priority',
+      choices: [{ message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 10,
+        prompt_tokens_details: {
+          cached_tokens: 20,
+          cache_creation_tokens: 5,
+          cache_creation: { ephemeral_1h_input_tokens: 2, ephemeral_5m_input_tokens: 3 },
+        },
+        inference_geo: 'us',
+        speed: 'fast',
+        server_tool_use: { web_search_requests: 1 },
+      },
+    },
+    { model: 'claude-x' },
+  ) as Payload
+
+  assert.equal(message.container, null)
+  assert.equal(message.diagnostics, null)
+  assert.equal(message.stop_details, null)
+   assert.deepEqual(message.usage, {
+    cache_creation: { ephemeral_1h_input_tokens: 2, ephemeral_5m_input_tokens: 3 },
+    cache_creation_input_tokens: 5,
+    cache_read_input_tokens: 20,
+    inference_geo: 'us',
+    input_tokens: 75,
+    output_tokens: 10,
+    output_tokens_details: null,
+    server_tool_use: { web_search_requests: 1 },
+    service_tier: 'priority',
+    speed: 'fast',
+  })
+})
+
+test('流式 message_start/delta 带官方必填可空字段，并从 chunk 捕获 service_tier/server_tool_use', () => {
+  const translator = createAnthropicStreamTranslator({ model: 'm', fallbackId: 'phase2' })
+  const first = translator.push(chatSse(
+    '{"service_tier":"priority","server_tool_use":{"web_search_requests":2},"choices":[{"delta":{"content":"hi"}}]}'
+  ))
+  const tail = translator.end()
+  const head = eventsOf(first).find(e => e.event === 'message_start')
+  const delta = eventsOf(tail).find(e => e.event === 'message_delta')
+
+  assert.equal(head?.data.message.container, null)
+  assert.equal(head?.data.message.diagnostics, null)
+  assert.equal(head?.data.message.stop_details, null)
+  assert.deepEqual(head?.data.message.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    inference_geo: null,
+    input_tokens: 0,
+    output_tokens: 0,
+    output_tokens_details: null,
+    server_tool_use: { web_search_requests: 2 },
+    service_tier: 'priority',
+    speed: null,
+  })
+  assert.equal(delta?.data.delta.container, null)
+  assert.equal(delta?.data.delta.stop_details, null)
+  assert.deepEqual(delta?.data.usage, {
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    input_tokens: null,
+    output_tokens: 0,
+    output_tokens_details: null,
+    server_tool_use: { web_search_requests: 2 },
   })
 })

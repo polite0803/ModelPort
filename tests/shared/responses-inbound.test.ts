@@ -444,6 +444,8 @@ test('要求「网关记得上一次」的参数点名拒绝', () => {
   assert.deepEqual(responsesUnsupportedParams({ previous_response_id: 'resp_1' }), ['previous_response_id'])
   assert.deepEqual(responsesUnsupportedParams({ background: true }), ['background'])
   assert.deepEqual(responsesUnsupportedParams({ conversation: 'conv_1' }), ['conversation'])
+  assert.deepEqual(responsesUnsupportedParams({ conversation: { id: 'conv_1' } }), ['conversation'])
+  assert.deepEqual(responsesUnsupportedParams({ background_options: {} }), ['background_options'])
   assert.deepEqual(
     responsesUnsupportedParams({ input: [{ type: 'item_reference', id: 'item_1' }] }),
     ['input[].item_reference'],
@@ -1050,4 +1052,136 @@ test('删掉注入后若夹着工具调用，那条 assistant 不参与合并', 
   const messages = request.messages as Payload[]
   assert.equal(messages.length, 4, 'assistant(tool_calls) 与后续 assistant 不能被并成一条')
   assert.ok(Array.isArray(messages[0]?.tool_calls))
+})
+
+/* ------------------------------------------- P1/P2 参数、logprobs 与截断开关 */
+
+test('P1/P2 字段进入 chat 请求：metadata/store/service_tier/truncation/verbosity/logprobs', () => {
+  const request = responsesToChatRequest(
+    {
+      model: 'm',
+      input: 'hi',
+      metadata: { trace: 't1' },
+      store: true,
+      service_tier: 'priority',
+      safety_identifier: 's1',
+      max_tool_calls: 3,
+      moderation: { model: 'omni-moderation-latest' },
+      prompt_cache_retention: '24h',
+      prompt_cache_options: { mode: 'explicit', ttl: '12h' },
+      truncation: 'disabled',
+      include: ['message.output_text.logprobs', 'file_search_call.results'],
+      top_logprobs: 2,
+      text: { format: { type: 'text' }, verbosity: 'low' },
+    },
+    { model: 'm', stream: false },
+  )
+
+  assert.deepEqual(request.metadata, { trace: 't1' })
+  assert.equal(request.store, true)
+  assert.equal(request.service_tier, 'priority')
+  assert.equal(request.safety_identifier, 's1')
+  assert.equal(request.max_tool_calls, 3)
+  assert.deepEqual(request.moderation, { model: 'omni-moderation-latest' })
+  assert.equal(request.prompt_cache_retention, '24h')
+  assert.deepEqual(request.prompt_cache_options, { mode: 'explicit', ttl: '12h' })
+  assert.equal(request.truncation, 'disabled')
+  assert.equal(request.disableContextTrimming, true)
+  assert.deepEqual(request.include, ['message.output_text.logprobs', 'file_search_call.results'])
+  assert.equal(request.logprobs, true)
+  assert.equal(request.top_logprobs, 2)
+  assert.equal(request.verbosity, 'low')
+})
+
+test('truncation: auto 只记录不关闭本地裁剪；无 top_logprobs 的 include 也开启 logprobs', () => {
+  const auto = responsesToChatRequest(
+    { input: 'hi', truncation: 'auto' },
+    { model: 'm', stream: false },
+  )
+  assert.equal(auto.truncation, 'auto')
+  assert.equal(auto.disableContextTrimming, undefined)
+
+  const includeOnly = responsesToChatRequest(
+    { input: 'hi', include: ['message.output_text.logprobs'] },
+    { model: 'm', stream: false },
+  )
+  assert.equal(includeOnly.logprobs, true)
+  assert.equal(includeOnly.top_logprobs, undefined)
+})
+
+test('prompt 依赖服务端模板库，非空即点名拒绝；空值不拦', () => {
+  assert.deepEqual(responsesUnsupportedParams({ prompt: 'tmpl_1' }), ['prompt'])
+  assert.deepEqual(responsesUnsupportedParams({ prompt: { id: 'tmpl_1', variables: {} } }), ['prompt'])
+  assert.deepEqual(responsesUnsupportedParams({ prompt: null }), [])
+  assert.deepEqual(responsesUnsupportedParams({ prompt: '' }), [])
+})
+
+test('非流式 output_text.logprobs 完整映射，service_tier 优先上游实际值', () => {
+  const response = chatResponseToResponseBody(
+    {
+      id: 'chatcmpl-lp',
+      created: 123,
+      service_tier: 'priority',
+      choices: [{
+        message: { role: 'assistant', content: 'hi' },
+        finish_reason: 'stop',
+        logprobs: {
+          content: [{
+            token: 'hi',
+            logprob: -0.25,
+            top_logprobs: [{ token: 'hello', logprob: -1.5, bytes: [104, 101, 108, 108, 111] }],
+          }],
+        },
+      }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    },
+    { model: 'm', fallbackId: 'r', echo: { service_tier: 'auto' } },
+  ) as Payload
+
+  assert.equal(response.service_tier, 'priority')
+  assert.deepEqual(response.output[0].content[0].logprobs, [{
+    token: 'hi',
+    bytes: [104, 105],
+    logprob: -0.25,
+    top_logprobs: [{ token: 'hello', bytes: [104, 101, 108, 108, 111], logprob: -1.5 }],
+  }])
+})
+
+test('流式 delta/done 与最终 content 都带 logprobs，且捕获上游 service_tier', () => {
+  const t = createResponsesStreamTranslator({ model: 'm', fallbackId: 'lp', echo: { service_tier: 'auto' } })
+  let out = ''
+  out += t.push(
+    'data: {"id":"chatcmpl-lp","service_tier":"priority","choices":[{"index":0,"delta":{"content":"hi"},"logprobs":{"content":[{"token":"hi","logprob":-0.25,"top_logprobs":[{"token":"hey","logprob":-1}]}]}}]}\n\n'
+  )
+  out += t.push('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n')
+  out += t.end()
+
+  const events = out
+    .split('\n\n')
+    .filter(frame => frame.includes('data: '))
+    .map(frame => JSON.parse(frame.slice(frame.indexOf('data: ') + 6)) as Payload)
+  const delta = events.find(e => e.type === 'response.output_text.delta')
+  const done = events.find(e => e.type === 'response.output_text.done')
+  const completed = events.at(-1)?.response
+
+  assert.deepEqual(delta?.logprobs, [{ token: 'hi', logprob: -0.25, top_logprobs: [{ token: 'hey', logprob: -1 }] }])
+  assert.deepEqual(done?.logprobs, [{ token: 'hi', logprob: -0.25, top_logprobs: [{ token: 'hey', logprob: -1 }] }])
+  assert.deepEqual(completed.output[0].content[0].logprobs, [{
+    token: 'hi',
+    bytes: [104, 105],
+    logprob: -0.25,
+    top_logprobs: [{ token: 'hey', bytes: [104, 101, 121], logprob: -1 }],
+  }])
+  assert.equal(completed.service_tier, 'priority')
+})
+
+test('无 logprobs 时 output_text.done 仍给出官方必填的空数组', () => {
+  const t = createResponsesStreamTranslator({ model: 'm', fallbackId: 'n' })
+  const out = t.push('data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n') + t.end()
+  const done = out
+    .split('\n\n')
+    .filter(frame => frame.includes('data: '))
+    .map(frame => JSON.parse(frame.slice(frame.indexOf('data: ') + 6)) as Payload)
+    .find(e => e.type === 'response.output_text.done')
+  assert.deepEqual(done?.logprobs, [])
 })

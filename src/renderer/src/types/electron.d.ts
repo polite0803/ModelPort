@@ -58,6 +58,11 @@ import type {
   AggregateSaveInput,
 } from '../../../shared/aggregate'
 import type { AggregateCreditQueryResult } from '../../../shared/aggregateCredit'
+import type {
+  AmdDailyActivationRunResult,
+  AmdDailyActivationSetResult,
+  AmdUsageQueryResult,
+} from '../../../shared/amdTokenFactory'
 import type { ProviderCreditSummary } from '../../../shared/creditsOverview'
 import type { DeclaredQuotaLimit } from '../../../shared/declaredQuota'
 import type { DockerUpdateCheck, DockerUpdateStatus } from '../../../shared/dockerUpdate'
@@ -392,6 +397,9 @@ interface AggregateAPI {
   setModelParams: (id: string, modelId: string, params: Record<string, unknown>) => Promise<AggregateMutationResult>
   testModel: (id: string, modelId: string) => Promise<AggregateModelTestResult>
   queryCredits: (id: string) => Promise<AggregateCreditQueryResult>
+  queryAmdUsage: (id: string) => Promise<AmdUsageQueryResult>
+  setAmdDailyActivation: (id: string, enabled: boolean) => Promise<AmdDailyActivationSetResult>
+  triggerAmdDailyActivation: (id: string) => Promise<AmdDailyActivationRunResult>
 }
 
 interface OAuthAPI {

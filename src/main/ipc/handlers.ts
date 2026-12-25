@@ -38,6 +38,13 @@ import { aggregateProviderManager } from '../providers/aggregate'
 import { accountChannelManager } from '../providers/accountChannels/manager'
 import { fetchProviderModels } from '../providers/modelCatalog'
 import type { AggregateNetworkErrorKind, AggregateSaveInput } from '../../shared/aggregate'
+import {
+  AMD_TOKENFACTORY_ENTRY_ID,
+  shanghaiDayKey,
+  type AmdDailyActivationRunResult,
+  type AmdDailyActivationSetResult,
+  type AmdUsageQueryResult,
+} from '../../shared/amdTokenFactory'
 import { getBuiltinProviders, getBuiltinProvider } from '../providers/builtin'
 import { oauthManager } from '../oauth/manager'
 import { getModelMetadataReport, getResolvedModelMetadata } from '../providers/modelMetadataService'
@@ -68,6 +75,7 @@ import { assembleProviderCreditLines, channelFreeQuotaOf } from '../providers/cr
 import { summarizeChannelCredits, type CreditsBalanceRow } from '../../shared/channels'
 import type { ChannelCredits } from '../../shared/channels'
 import { triggerChannelAccountHealthNow, configureChannelAccountHealth } from '../scheduler/channelAccountHealth'
+import { configureAmdDailyActivation } from '../scheduler/amdDailyActivation'
 import { proxyServer } from '../proxy/server'
 import { applyDockerUpdate, checkDockerUpdate, getDockerUpdateStatus } from '../gateway/dockerUpdate'
 import {
@@ -79,6 +87,8 @@ import {
   type TlsMaterial,
 } from '../proxy/tls'
 import { autoRouter, ROUTE_MENU_MODELS_DEFAULT, ROUTE_MENU_MODELS_MAX } from '../proxy/autoRouter'
+import { loadBalancer } from '../proxy/loadbalancer'
+import { clearQuotaExhaustedProbeForProvider } from '../proxy/quota/exhaustionProbe'
 import { relayReaderChainOf } from '../proxy/visionRelay'
 import { syncCodexCatalogs } from '../proxy/catalogSync'
 import type { ChannelAccountCounts, RoutePreviewResult, RoutePreviewSample } from '../proxy/autoRouter'
@@ -401,6 +411,11 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     // 渠道账号健康探测配置变更：运行时重排调度任务（开关 / 改周期）。
     if (updates.channelAccountHealth !== undefined) {
       configureChannelAccountHealth(newConfig.channelAccountHealth)
+    }
+
+    // AMD Token Factory 每日首调激活：开关变更时注册 / 注销调度任务。
+    if (updates.amdTokenFactoryDaily !== undefined) {
+      configureAmdDailyActivation(newConfig.amdTokenFactoryDaily)
     }
 
     return true
@@ -1819,11 +1834,83 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
   // 下一次成功仍会自己清掉，这里只是给用户一个"我刚充值了，别等过期"的出口。
   registerMainHandler(IpcChannels.AGGREGATE_CLEAR_QUOTA_EXHAUSTIONS, async (_, id: string) => {
     try {
-      return aggregateProviderManager.clearQuotaExhaustions(id)
+      const result = aggregateProviderManager.clearQuotaExhaustions(id)
+      if (result.success) {
+        // 用户点「清除标识」= 明确裁定刚充值/刚复位：连同内存里的额度窗/终止性
+        // 冷却、失败计数与探针节流一起清掉，否则下一次请求仍会被旧冷却挡回。
+        clearQuotaExhaustedProbeForProvider(id)
+        for (const account of storeManager.getAccountsByProviderId(id, true)) {
+          autoRouter.clearAccountCooldown(account.id)
+          loadBalancer.clearAccountFailure(account.id)
+        }
+      }
+      return result
     } catch (error) {
       return { success: false, reason: 'save_failed', message: error instanceof Error ? error.message : String(error) }
     }
   })
+
+  // AMD Token Factory 今日用量：点一次问一次 GET /v1/usage；结果只回界面，不落盘、不参与选路。
+  registerMainHandler(IpcChannels.AGGREGATE_QUERY_AMD_USAGE, async (_, id: string): Promise<AmdUsageQueryResult> => {
+    try {
+      return await aggregateProviderManager.queryAmdUsage(id)
+    } catch (error) {
+      console.error('[IPC] Aggregate AMD usage query failed:', error)
+      return {
+        entryId: id,
+        asOf: new Date().toISOString(),
+        ok: false,
+        reason: 'network',
+        rows: [],
+        accounts: 0,
+        skipped: 0,
+      }
+    }
+  })
+
+  // AMD Token Factory 每日首调激活开关：写 config → 重排调度（开启即跑一轮）→ 广播配置。
+  registerMainHandler(
+    IpcChannels.AGGREGATE_SET_AMD_DAILY_ACTIVATION,
+    async (_, id: string, enabled: boolean): Promise<AmdDailyActivationSetResult> => {
+      try {
+        const result = aggregateProviderManager.setAmdDailyActivation(id, enabled === true)
+        if (result.success) {
+          const config = storeManager.getConfig()
+          configureAmdDailyActivation(config.amdTokenFactoryDaily)
+          broadcastConfigChanged(config)
+        }
+        return result
+      } catch (error) {
+        return { success: false, reason: error instanceof Error ? error.message : 'save_failed' }
+      }
+    },
+  )
+
+  // 手动检查一轮：开关关闭时也允许（用户主动点的）；结果含每把 Key 的动作与原因。
+  registerMainHandler(
+    IpcChannels.AGGREGATE_TRIGGER_AMD_DAILY_ACTIVATION,
+    async (_, id: string): Promise<AmdDailyActivationRunResult> => {
+      try {
+        const result = await aggregateProviderManager.runAmdDailyActivation({
+          manual: true,
+          entryId: id || AMD_TOKENFACTORY_ENTRY_ID,
+        })
+        broadcastConfigChanged(storeManager.getConfig())
+        return result
+      } catch (error) {
+        console.error('[IPC] Aggregate AMD daily activation failed:', error)
+        return {
+          entryId: id,
+          asOf: new Date().toISOString(),
+          day: shanghaiDayKey(),
+          ok: false,
+          outcome: 'failed',
+          detail: error instanceof Error ? error.message : String(error),
+          rows: [],
+        }
+      }
+    },
+  )
 
   registerMainHandler(IpcChannels.CHANNELS_LIST, async () => {
     try {

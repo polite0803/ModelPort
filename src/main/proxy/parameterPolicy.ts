@@ -23,6 +23,14 @@ const STRIPPED_FOR_BUILTIN = [
   'service_tier',
   'reasoning',
   'top_k',
+  'metadata',
+  'store',
+  'verbosity',
+  'web_search_options',
+  'safety_identifier',
+  'moderation',
+  'prompt_cache_options',
+  'prompt_cache_retention',
 ] as const
 
 export function findUnsupportedParameter(
@@ -67,3 +75,43 @@ export function unsupportedParameterError(param: string) {
     },
   }
 }
+
+/**
+ * 被剥离参数的响应头。名字里带 `Params` 是为了与入向翻译的
+ * `X-ModelPort-Anthropic-Dropped` / `X-ModelPort-Tools-Dropped` 区分开：那两者
+ * 记的是「协议之间没有对应物」，这里记的是「原样发过去对内置供应商也不生效」。
+ */
+export const PARAMS_DROPPED_HEADER = 'X-ModelPort-Params-Dropped'
+
+/**
+ * 这一轮实际会被 `stripUnsupportedForBuiltin` 删掉的参数名，顺序与
+ * `STRIPPED_FOR_BUILTIN` 一致（确定性，便于测试与日志 diff）。
+ *
+ * 判据只有一条：**请求里真的带了**。没带的字段不写进名单 —— 否则每个请求都会
+ * 得到一份十七个名字的清单，「剥了什么」就退化成噪音。自定义供应商原样透传，
+ * 永远返回空数组。
+ */
+export function droppedParametersOf(
+  request: ChatCompletionRequest,
+  provider: { type?: string }
+): string[] {
+  if (provider.type !== 'builtin') return []
+  const raw = request as ChatCompletionRequest & Record<string, unknown>
+  return STRIPPED_FOR_BUILTIN.filter(name => raw[name] !== undefined)
+}
+
+/**
+ * 响应头取值；没有被剥离的参数时返回 `undefined`（不写空头）。
+ *
+ * 与 `stripUnsupportedForBuiltin` 读同一份 `STRIPPED_FOR_BUILTIN`：两边各写一份
+ * 名单，就会出现「剥了但没报」「报了但没剥」这种查不下去的偏差 —— 2026-12-25
+ * 之前 `response_format` 被静默剥掉、JSON 模式静默变自由文本，正是缺少这一格。
+ */
+export function paramsDroppedHeaderValue(
+  request: ChatCompletionRequest,
+  provider: { type?: string }
+): string | undefined {
+  const dropped = droppedParametersOf(request, provider)
+  return dropped.length === 0 ? undefined : dropped.join(',')
+}
+

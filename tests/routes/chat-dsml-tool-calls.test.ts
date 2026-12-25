@@ -24,6 +24,10 @@ const DSML = [
   '',
 ].join('\n')
 
+// 2026-12-25 现网原样：模型把 write_stdin 写成方括号文本，参数里 session_id 是它自己
+// 编的 23141，块外还跟了一个 `[/tool-call]`。整段是正文，不是真调用。
+const BRACKET = '[tool-call write_stdin: {"chars": "", "session_id": 23141, "yield_time_ms": 30000}] [/tool-call]'
+
 const frame = (delta: Record<string, unknown>, finish?: string): string =>
   `data: ${JSON.stringify({
     id: 'chatcmpl-upstream',
@@ -49,6 +53,11 @@ const upstream = createServer((req, res) => {
       res.write(frame({ role: 'assistant' }))
       res.write(frame({ content: '现在补两张硬证据：构建是否干净。' }))
       res.write(frame({ content: '\n</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>' }))
+      res.write(frame({}, 'stop'))
+    } else if (body.model === 'bracket-turn') {
+      // 2026-12-25 现场形态：模型把调用写成方括号文本，`[/tool-call]` 还在块外。
+      res.write(frame({ role: 'assistant' }))
+      for (let i = 0; i < BRACKET.length; i += 11) res.write(frame({ content: BRACKET.slice(i, i + 11) }))
       res.write(frame({}, 'stop'))
     } else {
       // 上游给了 [DONE]，整条流却没有 finish_reason。
@@ -91,8 +100,8 @@ sm.addProvider({
   enabled: true,
   createdAt: 1,
   updatedAt: 2,
-  supportedModels: ['Dsml-Turn', 'NoFinish-Turn', 'Dangling-Turn'],
-  modelMappings: { 'Dsml-Turn': 'dsml-turn', 'NoFinish-Turn': 'nofinish-turn', 'Dangling-Turn': 'dangling-turn' },
+  supportedModels: ['Dsml-Turn', 'NoFinish-Turn', 'Dangling-Turn', 'Bracket-Turn'],
+  modelMappings: { 'Dsml-Turn': 'dsml-turn', 'NoFinish-Turn': 'nofinish-turn', 'Dangling-Turn': 'dangling-turn', 'Bracket-Turn': 'bracket-turn' },
 } as never)
 sm.addAccount({
   id: 'dsml-acct',
@@ -193,4 +202,42 @@ test('残缺闭合标签：剥掉标记、正文保留，客户端看到的仍�
   const content = dataFrames(res.text).map(entry => entry.choices[0].delta.content ?? '').join('')
   assert.equal(content, '现在补两张硬证据：构建是否干净。')
   assert.equal(res.text.match(/data: \[DONE\]/g)?.length, 1)
+})
+
+test('方括号文本：现场形态还原成 write_stdin 调用，`[/tool-call]` 不进正文', async () => {
+  const res = await proxy.request('POST', '/v1/chat/completions', {
+    body: {
+      model: 'Bracket-Turn',
+      messages: [{ role: 'user', content: '继续按仓库里的计划往下写' }],
+      tools: [
+        ...TOOLS,
+        {
+          type: 'function',
+          function: {
+            name: 'write_stdin',
+            description: 'Write to a live session.',
+            parameters: {
+              type: 'object',
+              properties: { chars: { type: 'string' }, session_id: { type: 'number' }, yield_time_ms: { type: 'number' } },
+            },
+          },
+        },
+      ],
+      stream: true,
+    },
+  })
+
+  assert.equal(res.status, 200)
+  assert.equal(res.text.includes('[tool-call'), false, '方括号文本是模型仿写，不能当正文交付')
+  assert.equal(res.text.includes('[/tool-call]'), false, '块外的闭合标签同样要吞掉')
+  const frames = dataFrames(res.text)
+  const call = frames
+    .flatMap(entry => entry.choices[0].delta.tool_calls ?? [])
+    .find(entry => entry.function?.name === 'write_stdin')
+  assert.ok(call, '客户端必须收到结构化的 write_stdin')
+  assert.deepEqual(JSON.parse(call.function.arguments), { chars: '', session_id: 23141, yield_time_ms: 30000 })
+  const finish = frames.find(entry => entry.choices[0].finish_reason != null)
+  assert.equal(finish!.choices[0].finish_reason, 'tool_calls', '还原出调用就要按 tool_calls 收尾')
+  const content = frames.map(entry => entry.choices[0].delta.content ?? '').join('')
+  assert.equal(content.trim(), '', '调用之外没有正文可交付')
 })

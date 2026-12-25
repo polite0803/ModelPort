@@ -23,6 +23,7 @@ import { detectHiddenLaunch, reconcileAutoStart } from '../autostartHost'
 import { recordProcessCrash, setCrashLogWriter } from '../logging/crashReporter'
 import { configureModelListRefresh } from '../scheduler/modelListRefresh'
 import { configureChannelAccountHealth } from '../scheduler/channelAccountHealth'
+import { configureAmdDailyActivation } from '../scheduler/amdDailyActivation'
 import { scheduler } from '../scheduler/Scheduler'
 import { bindElectronHost } from '../runtime/electronHost'
 
@@ -212,6 +213,7 @@ async function setupApp(): Promise<void> {
   if (!storeManager.hasInitializationError()) {
     configureModelListRefresh(storeManager.getConfig().modelListRefresh)
     configureChannelAccountHealth(storeManager.getConfig().channelAccountHealth)
+    configureAmdDailyActivation(storeManager.getConfig().amdTokenFactoryDaily)
     scheduler.start()
   }
 

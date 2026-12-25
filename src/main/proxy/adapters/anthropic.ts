@@ -77,6 +77,8 @@ interface AnthropicRequest {
   top_p?: number
   stop_sequences?: string[]
   tools?: AnthropicTool[]
+  service_tier?: 'auto' | 'standard_only'
+  cache_control?: AnthropicCacheControl
   tool_choice?:
     | { type: 'auto'; disable_parallel_tool_use?: boolean }
     | { type: 'any'; disable_parallel_tool_use?: boolean }
@@ -298,6 +300,15 @@ function toolUseBlock(call: ChatCompletionMessageToolCall): AnthropicBlock {
   return { type: 'tool_use', id: call.id, name: call.function.name, input }
 }
 
+function topLevelCacheControlOf(value: unknown): AnthropicCacheControl | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (record.type !== 'ephemeral') return undefined
+  const ttl = record.ttl
+  if (ttl !== undefined && ttl !== '5m' && ttl !== '1h') return undefined
+  return ttl === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' }
+}
+
 export function buildAnthropicRequest(
   request: ChatCompletionRequest,
   actualModel: string,
@@ -367,6 +378,18 @@ export function buildAnthropicRequest(
   if (typeof request.temperature === 'number') body.temperature = Math.min(request.temperature, 1)
   if (typeof request.top_p === 'number') body.top_p = request.top_p
   if (request.stop) body.stop_sequences = Array.isArray(request.stop) ? request.stop : [request.stop]
+
+  if (request.service_tier === 'auto') {
+    body.service_tier = 'auto'
+  } else if (
+    request.service_tier === 'default'
+    || request.service_tier === 'standard_only'
+    || request.service_tier === 'standard'
+  ) {
+    body.service_tier = 'standard_only'
+  }
+  const topLevelCacheControl = topLevelCacheControlOf(request.cache_control)
+  if (topLevelCacheControl !== undefined) body.cache_control = topLevelCacheControl
 
   if (request.tools && request.tools.length > 0) {
     body.tools = request.tools.map(tool => ({

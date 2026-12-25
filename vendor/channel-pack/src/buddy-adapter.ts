@@ -1607,7 +1607,11 @@ export class BuddyAdapter extends LlmAdapter {
       // 平台会据此吊销整个会话：这正是「账号被连续拉下线」的代码侧触发器。
       // 401 是刷新唯一可能产出可用新凭据的情形；会话已被吊销时刷新会失败，
       // 失败进负缓存（`BuddyAuth.runRefreshSingleFlight`），后续请求不再重捶刷新端点。
-      if (authStatus === 401) {
+      const tokenExpiry401 = authStatus === 401
+        && !contentRejected
+        && !isChannelVerificationRejection(rejectedBody)
+        && !isAccountStop(rejectedBody)
+      if (tokenExpiry401) {
         try {
           // ⚠️ 只刷**刚 401 的那个账号**（`currentAccountId`）：401 是这个账号的
           // 凭据问题，刷别的账号纯属白转 refresh_token（轮换制 ⇒ 顶掉该账号其他

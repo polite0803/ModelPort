@@ -51,17 +51,21 @@ export function admitQuotaExhaustedProbe(
   records: readonly AggregateQuotaExhaustionRecord[] | undefined,
   accountIds: readonly string[],
   nowMs: number = Date.now(),
+  /** 运行时冷却里残留的额度窗/终止性拒绝时刻（标记已过期或被清掉时的补充证据）。 */
+  refusalAtMs: readonly number[] = [],
 ): boolean {
   if (accountIds.length === 0) return false
   const wanted = new Set(accountIds)
   const live = liveExhaustions(records, nowMs).filter(
     record => record.modelId === modelId && wanted.has(record.accountId)
   )
-  if (live.length === 0) return false
   let oldest = Number.POSITIVE_INFINITY
   for (const record of live) {
     const at = Date.parse(record.asOf)
     if (!Number.isNaN(at)) oldest = Math.min(oldest, at)
+  }
+  for (const at of refusalAtMs) {
+    if (Number.isFinite(at)) oldest = Math.min(oldest, at)
   }
   if (!Number.isFinite(oldest)) return false
 
@@ -75,6 +79,17 @@ export function admitQuotaExhaustedProbe(
   if (nowMs - oldest < QUOTA_EXHAUSTED_PROBE_MIN_AGE_MS) return false
   lastProbeAt.set(key, nowMs)
   return true
+}
+
+/**
+ * 用户手动清除某一家的额度标记时同步清掉这家的探针节流：
+ * 否则刚清完还会被「60 秒内探过」挡住一轮。只删这批前缀，不碰别家。
+ */
+export function clearQuotaExhaustedProbeForProvider(providerId: string): void {
+  const prefix = `${providerId}\u0000`
+  for (const key of lastProbeAt.keys()) {
+    if (key.startsWith(prefix)) lastProbeAt.delete(key)
+  }
 }
 
 /** 清空节流状态（测试用）。生产路径只在进程退出时清空。 */

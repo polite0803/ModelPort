@@ -251,7 +251,13 @@ for (const item of CASES) {
     const api = await loadChannelAuths(t)
     const h = makeHarness({ credential: item.credential, expiresAt: PAST, fetcher: item.respond })
     const Auth = api[item.className]
-    const auth = new Auth(h.ctx, { fetcher: h.fetchImpl, ...item.options(api) })
+    const lockDir = mkdtempSync(join(tmpdir(), 'channel-refresh-locks-'))
+    t.after(() => rmSync(lockDir, { recursive: true, force: true }))
+    const auth = new Auth(h.ctx, {
+      fetcher: h.fetchImpl,
+      ...item.options(api),
+      ...(item.name === 'buddy' ? { refreshLockDir: lockDir } : {}),
+    })
 
     await auth.refreshAll(h.pool)
 
@@ -277,7 +283,13 @@ for (const item of CASES) {
     const Auth = api[item.className]
     // 池里这次标成可续期，验证「凭据说了算」的反方向。
     const pool = { ...h.pool, listAccounts: async () => [{ ...(await h.pool.listAccounts())[0], refreshable: true }] }
-    const auth = new Auth(h.ctx, { fetcher: h.fetchImpl, ...item.options(api) })
+    const lockDir = mkdtempSync(join(tmpdir(), 'channel-refresh-locks-'))
+    t.after(() => rmSync(lockDir, { recursive: true, force: true }))
+    const auth = new Auth(h.ctx, {
+      fetcher: h.fetchImpl,
+      ...item.options(api),
+      ...(item.name === 'buddy' ? { refreshLockDir: lockDir } : {}),
+    })
 
     await auth.refreshAll(pool)
 

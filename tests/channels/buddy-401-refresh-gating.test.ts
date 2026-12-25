@@ -162,3 +162,46 @@ test('11140 安全策略拦截 ⇒ 绝不刷新，按拦截口径收口', async 
   const message = String(error instanceof Error ? error.message : error)
   assert.match(message, /11140|安全策略|策略拦截/, '收口必须按策略拦截口径而非认证失败')
 })
+
+test('401 但报文是 11140 安全策略拦截 ⇒ 绝不刷新（401 不能盖过业务拒绝判据）', async (t) => {
+  const { BuddyAdapter, CODEBUDDY } = await loadHarness(t)
+  const h = makeAdapter(BuddyAdapter, CODEBUDDY, {
+    status: 401,
+    body: JSON.stringify({ code: 11140, message: 'request illegal' }),
+  })
+
+  const error = await streamOnce(h.adapter)
+
+  assert.ok(error !== undefined)
+  assert.equal(h.refreshCalls(), 0, '401 外壳 + 11140 业务码属于内容级拦截，刷新只会白转 refresh_token')
+  assert.equal(h.chatCalls(), 1, '不刷新也不重发')
+})
+
+test('401 但报文是 11128 渠道校验拦截 ⇒ 绝不刷新', async (t) => {
+  const { BuddyAdapter, CODEBUDDY } = await loadHarness(t)
+  const h = makeAdapter(BuddyAdapter, CODEBUDDY, {
+    status: 401,
+    body: JSON.stringify({ code: 11128, msg: 'request illegal', displayTips: '可能不是官方客户端发出的' }),
+  })
+
+  const error = await streamOnce(h.adapter)
+
+  assert.ok(error !== undefined)
+  assert.equal(h.refreshCalls(), 0, '11128 是渠道校验拦截，不是凭据过期')
+  assert.equal(h.chatCalls(), 1)
+})
+
+test('401 但报文声明账号停止服务 ⇒ 绝不刷新（也不该被当成 token 失效去轮换）', async (t) => {
+  const { BuddyAdapter, CODEBUDDY } = await loadHarness(t)
+  const h = makeAdapter(BuddyAdapter, CODEBUDDY, {
+    status: 401,
+    body: JSON.stringify({ message: '账号已停止提供服务，请通过官方渠道使用' }),
+  })
+
+  const error = await streamOnce(h.adapter)
+
+  assert.ok(error !== undefined)
+  assert.equal(h.refreshCalls(), 0, '停服账号刷新无意义，且会消耗轮换制 refresh_token')
+  assert.equal(h.chatCalls(), 1)
+})
+

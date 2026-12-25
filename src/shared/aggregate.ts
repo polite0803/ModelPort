@@ -17,6 +17,7 @@ import type {
 import type { PromptCacheCapability } from './promptCache.ts'
 import type { DeclaredQuotaLimit } from './declaredQuota.ts'
 import type { ModelsFetchReader } from './types.ts'
+import type { AmdTokenFactoryDailyConfig } from './amdTokenFactory.ts'
 
 export type AggregateCategory = 'apikey' | 'free-tier' | 'local'
 
@@ -126,6 +127,24 @@ export interface AggregatePathVar {
   helpText?: string
 }
 
+/**
+ * 只读「今日用量」的查询端点（AMD Token Factory 的 `GET /v1/usage`）。
+ *
+ * 与 `quotaProbe` 刻意分开：那边是美元 / 人民币余额，会参与选路与停用闸门；
+ * 这边是每日 pts 用量与重置时间，只供详情页展示和可选的首调判断，绝不参与选路、
+ * 停用或 `aggregateCredit` 快照。路径相对条目 baseUrl，跟随用户配置的 `apiEndpoint`。
+ */
+export interface AggregateUsageProbe {
+  /** 相对条目 baseUrl 的路径，以 `/` 开头 */
+  path: string
+  /** 用哪个严格解析器读这份报文；目前只有 AMD Token Factory */
+  reader: 'amd-tokenfactory-usage'
+  /** 这个端点是从哪份官方文档记下的 */
+  docUrl: string
+  /** 核对日期 */
+  asOf: string
+}
+
 export interface AggregateEntry {
   id: string
   name: string
@@ -176,6 +195,11 @@ export interface AggregateEntry {
    * 目录里目前只有两家真实存在（`open_router` / `siliconflow`）。
    */
   quotaProbe?: AggregateQuotaProbe
+  /**
+   * 只供展示与可选的每日首调判断的用量端点；缺席 = 这家不提供。
+   * 与 `quotaProbe` 分开，读出结果不落盘、不参与选路。
+   */
+  usageProbe?: AggregateUsageProbe
   headers?: Record<string, string>
   notes?: string
   website?: string
@@ -304,6 +328,8 @@ export interface AggregateDetail {
   quotaExhaustions?: AggregateQuotaExhaustionRecord[]
   /** planCatalog 条目是否已存 IAM AK/SK（在线目录可用）。非 planCatalog 条目缺省。 */
   planCatalogConfigured?: boolean
+  /** AMD Token Factory 的每日首调开关与本地防重台账（仅该条目返回）。 */
+  amdDailyActivation?: AmdTokenFactoryDailyConfig
 }
 
 /** Key / 模型变更的结果；`detail` 是变更后重新读取的面板数据。 */

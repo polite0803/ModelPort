@@ -462,6 +462,42 @@ export const PERMANENT_REFUSAL_COOLDOWN_MS = 6 * 60 * 60 * 1000
 /** 会自己复位的那一档：1 小时。 */
 export const QUOTA_WINDOW_COOLDOWN_MS = 60 * 60 * 1000
 
+/**
+ * 上游「模型服务当前繁忙，请稍候」这类**瞬时拥挤**的固定冷却：15 秒。
+ *
+ * 与账号/模型限流的 60s→120s→…→600s 指数退避刻意分开：
+ * - 限流是「这个账号/这个模型被配额闸住了」，指数退避让后续请求别再撞；
+ * - 拥挤是**模型侧容量**信号，换号无益，且上游通常几十秒到几分钟内自行恢复。
+ *   若套用指数退避，一次持续两三分钟的繁忙会把冷却翻到 4–10 分钟：此后即使
+ *   上游早已恢复，钉住该模型的路由仍只会立刻回 `model_temporarily_unavailable`
+ *   （「cooling down … retry in 120s」），用户体感就是「这个模型长期不可用」。
+ *
+ * 固定 15 秒仍能挡住冷却期内的重复派发（钉死路由直接短路，不派发上游），
+ * 到期后放一笔真请求探测；恢复后第一次成功即由 `recordSuccess` 清除。
+ */
+export const MODEL_BUSY_COOLDOWN_MS = 15_000
+
+/** 「模型服务当前繁忙」的窄判据：只认原文，不碰裸 429 与普通限流措辞。 */
+const UPSTREAM_MODEL_BUSY_PATTERN = /模型服务当前繁忙|模型服务繁忙|模型繁忙[，,]\s*请稍候/i
+
+export function isUpstreamModelBusyFailure(message: string | undefined): boolean {
+  return message !== undefined && UPSTREAM_MODEL_BUSY_PATTERN.test(message)
+}
+
+/**
+ * 429 + 模型服务繁忙原文 ⇒ 固定短冷却（上游若明写更晚的 Retry-After 取更晚者）。
+ * 不是这一类返回 `undefined`，交给既有指数退避。
+ */
+export function modelBusyCooldownMs(input: {
+  status?: number
+  message?: string
+  retryAfterMs?: number
+}): number | undefined {
+  if (input.status !== 429) return undefined
+  if (!isUpstreamModelBusyFailure(input.message)) return undefined
+  return Math.max(MODEL_BUSY_COOLDOWN_MS, input.retryAfterMs ?? 0)
+}
+
 const PAYMENT_REQUIRED_PATTERN =
   /payment required|insufficient (?:credit|credits|funds|balance)|no (?:available )?balance|余额不足|余额为 ?0|等待不会恢复|欠费|arrearage|overdue[-\s]?payment/i
 

@@ -176,7 +176,21 @@ test('非流式：200 返回 anthropic message，并带上 X-Request-Id', async 
   assert.equal(response.json.model, 'auto')
   assert.deepEqual(response.json.content, [{ type: 'text', text: 'hello from upstream' }])
   assert.equal(response.json.stop_reason, 'end_turn')
-  assert.deepEqual(response.json.usage, { input_tokens: 21, output_tokens: 7 })
+  assert.equal(response.json.container, null)
+  assert.equal(response.json.diagnostics, null)
+  assert.equal(response.json.stop_details, null)
+  assert.deepEqual(response.json.usage, {
+    cache_creation: null,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+    inference_geo: null,
+    input_tokens: 21,
+    output_tokens: 7,
+    output_tokens_details: null,
+    server_tool_use: null,
+    service_tier: null,
+    speed: null,
+  })
 
   // 不变量：每个 `/v1/*` 响应都有 `X-Request-Id`，且它是网关自己那把 id
   // （回环那笔 chat 才是日志行的归属，上游 body 里的 id 不作数）。

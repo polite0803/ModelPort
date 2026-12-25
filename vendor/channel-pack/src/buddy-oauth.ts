@@ -295,10 +295,28 @@ export async function getAccount(
 }
 
 /**
+ * 刷新报文是否明确表示 refresh_token 已失效。
+ *
+ * 旧判据是 message.includes('expired') || message.includes('invalid')，
+ * 会把 invalid_request / 参数校验这类可重试的 400 误判成终态并打进 10 分钟
+ * 负缓存；这里只认 invalid_grant 或与 token / 令牌相邻的 expired/invalid/revoked。
+ */
+function isExpiredRefreshMessage(message: string): boolean {
+  if (message.length === 0) return false
+  if (/invalid[_ ]?grant/i.test(message)) return true
+  const tokenWord = '(?:refresh[_ ]?token|access[_ ]?token|token|令牌)(?![A-Za-z0-9_])'
+  const badWord = '(?:expired|invalid|revoked)'
+  return new RegExp(`(?<![A-Za-z0-9_])${badWord}[_\\s-]+${tokenWord}`, 'i').test(message)
+    || new RegExp(`${tokenWord}[_\\s-]+(?:(?:is|has|was|been|be)\\s+)*${badWord}`, 'i').test(message)
+    || new RegExp(`${tokenWord}\\s*(?:已(?:经)?\\s*)?(?:过期|失效|撤销|无效)`).test(message)
+    || new RegExp(`(?:过期|失效|无效|已撤销)的?\\s*${tokenWord}`).test(message)
+}
+
+/**
  * POST /v2/plugin/auth/token/refresh 静默续期。
  *
  * 通过 X-Refresh-Token 头提交 refresh_token；成功时返回新令牌数据。
- * refresh_token 被后端判定失效（401/403 或 message 含 expired/invalid）时抛
+ * refresh_token 被后端判定失效（401/403 或报文明确指向令牌失效）时抛
  * {@link RefreshTokenExpiredError}，调用方据此停止续期并提示重新登录。
  *
  * `product` 放在参数列表**末尾**（默认 CodeBuddy），既让 WorkBuddy 携带
@@ -335,7 +353,7 @@ export async function refreshToken(
     // 避免每次刷新失败都被当作可重试错误而无限重试。
     const expired = status === 401 || status === 403
       || code === 401 || code === 403
-      || message.includes('expired') || message.includes('invalid')
+      || isExpiredRefreshMessage(message)
     if (expired) {
       throw new RefreshTokenExpiredError(message.length > 0 ? message : `HTTP ${status}`)
     }

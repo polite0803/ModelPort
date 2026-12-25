@@ -70,6 +70,11 @@ import type {
   AnthropicRouteApplyResult,
 } from './anthropicDiscovery'
 import type { AggregateCreditQueryResult } from './aggregateCredit'
+import type {
+  AmdDailyActivationRunResult,
+  AmdDailyActivationSetResult,
+  AmdUsageQueryResult,
+} from './amdTokenFactory.ts'
 import type { DeclaredQuotaLimit } from './declaredQuota.ts'
 import type { ModelMetadata, ModelMetadataReport } from './modelMetadata'
 import type {
@@ -1136,6 +1141,17 @@ const aggregateAPI = {
   // 账号级实时额度：点一次问一次。没有轮询通道，也没有开页自动发。
   queryCredits: (id: string): Promise<AggregateCreditQueryResult> =>
     wire.invoke(IpcChannels.AGGREGATE_QUERY_CREDITS, id),
+
+  // AMD Token Factory 今日用量：点一次读一次，不落盘、不参与选路。
+  queryAmdUsage: (id: string): Promise<AmdUsageQueryResult> =>
+    wire.invoke(IpcChannels.AGGREGATE_QUERY_AMD_USAGE, id),
+
+  // AMD Token Factory 每日首调激活：开关写配置并重排调度；手动触发走一轮检查。
+  setAmdDailyActivation: (id: string, enabled: boolean): Promise<AmdDailyActivationSetResult> =>
+    wire.invoke(IpcChannels.AGGREGATE_SET_AMD_DAILY_ACTIVATION, id, enabled),
+
+  triggerAmdDailyActivation: (id: string): Promise<AmdDailyActivationRunResult> =>
+    wire.invoke(IpcChannels.AGGREGATE_TRIGGER_AMD_DAILY_ACTIVATION, id),
 }
 
 const channelsAPI = {

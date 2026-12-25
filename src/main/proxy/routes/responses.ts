@@ -51,6 +51,7 @@ import {
   responsesUnsupportedParams,
   undeliverableToolDeclarations,
 } from '../../../shared/responsesInbound'
+import { responsesEchoOf } from '../../../shared/responsesEcho.ts'
 import { toHeaderValue } from '../utils/headerValue'
 import {
   DEFAULT_REPETITION_GUARD,
@@ -238,9 +239,16 @@ router.post('/responses', async (ctx: Context) => {
   // 语义上做不到的参数：点名拒绝，并给「怎么办」而不是只给参数名。
   const unsupported = responsesUnsupportedParams(body)
   if (unsupported.length > 0) {
-    const message =
-      `This proxy does not store responses, so ${unsupported.join(', ')} cannot be honored. ` +
-      'Send the full conversation in `input` on every request instead.'
+    const stateful = unsupported.filter(name => name !== 'prompt')
+    const causes: string[] = []
+    if (stateful.length > 0) {
+      causes.push(`This proxy does not store responses, so ${stateful.join(', ')} cannot be honored.`)
+    }
+    if (unsupported.includes('prompt')) {
+      causes.push('`prompt` requires server-side templates, which this proxy does not store or resolve; expand it into `instructions`/`input` instead.')
+    }
+    if (stateful.length > 0) causes.push('Send the full conversation in `input` on every request instead.')
+    const message = causes.join(' ')
     failWith(ctx, 400, message, 'unsupported_parameter', unsupported[0])
     recordRejection(ctx, 400, 'unsupported_parameter', message)
     return
@@ -284,6 +292,10 @@ router.post('/responses', async (ctx: Context) => {
   // 自由文本工具（Codex 的 apply_patch）的名字要一路带到出向：回来的调用项得是
   // `custom_tool_call`，客户端才会真的执行它。
   const freeformTools = freeformToolNamesOf(body)
+  // 出向 `response` 对象上的请求回声（P1）：客户端发来的配置原样还给它。
+  // 放在输出上限补齐之后取 `chatRequest`，回显的 `max_output_tokens` 才是这一轮
+  // 真正送给上游的值（被抬到下限也是真的抬了）。
+  const responseEcho = responsesEchoOf({ request: body, chatRequest, freeformTools })
   // 声明了但 chat 协议表达不了的条目（无名托管工具），逐请求报出来。
   // `type:'namespace'` 分组不在这里：子工具已展开成可调用条目，另有 `…-Expanded` 头。
   const undeliverable = undeliverableToolDeclarations(body)
@@ -333,6 +345,14 @@ router.post('/responses', async (ctx: Context) => {
   let attemptAbort = new AbortController()
   /** 上一发被判定为「只承诺不动手」时的正文：重发前补进 messages 当上下文。 */
   let continuationHint: string | undefined
+  /**
+   * 重发时是否要补一句「直接动手」。
+   *
+   * 与 `continuationHint` 分开是因为有两种触发源：一种是「说了计划没动手」（有正文，
+   * 接进对话当 assistant 轮），另一种是**空正文 + 零工具调用**（没有正文可接，
+   * 只能给指令）。合成一个字段会让后一种往历史里塞一条空的 assistant 消息。
+   */
+  let askContinue = false
   ctx.res.once('close', () => {
     if (ctx.res.writableEnded) return
     clientGone = true
@@ -426,11 +446,33 @@ router.post('/responses', async (ctx: Context) => {
       if (attempt >= maxAttempts) break
       const message = (payload as Payload | undefined)?.choices?.[0]?.message as Payload | undefined
       const text = typeof message?.content === 'string' ? message.content : ''
+      const said = text.trim()
       const calls = Array.isArray(message?.tool_calls) ? message.tool_calls.length : 0
       const verdict = judgeRunawayText(text, calls, toolsOffered, repetitionGuard)
-      if (!verdict.degenerate) break
+      // 与流式同一套收尾判据，非流式这条链原先只判跑飞，短回合照样交付：
+      // 宣布即停（说了下一步却零调用）与空转（一个字都没有 + 零调用）都要重发一次。
+      const noCall = calls === 0
+      const emptyTurn = toolsOffered && noCall && said === ''
+      const announced = toolsOffered && noCall && said !== '' && looksLikeUnfinishedStep(said)
+      if (!verdict.degenerate && !emptyTurn && !announced) break
       // 跑飞的一发不进客户端历史：重发同一条请求，把第二发当交付物。
-      logRunawayRetry(relayRequestId, requestedModel, attempt, verdict)
+      logRunawayRetry(
+        relayRequestId,
+        requestedModel,
+        attempt,
+        emptyTurn || announced
+          ? { degenerate: true, contentChars: said.length, toolCallDeltas: 0, repetition: null }
+          : verdict,
+      )
+      if (emptyTurn || announced) {
+        // 续写上下文：把上一发的正文接进对话再明示「直接动手」。空转没有正文可接，
+        // 只补指令 —— 硬塞一条空 assistant 会让模型更倾向继续沉默。
+        const messages = chatRequest.messages
+        if (Array.isArray(messages)) {
+          if (said !== '') messages.push({ role: 'assistant', content: said })
+          messages.push({ role: 'user', content: CONTINUE_INSTRUCTION })
+        }
+      }
       let next: Response | undefined
       try {
         next = await requestChat()
@@ -448,6 +490,7 @@ router.post('/responses', async (ctx: Context) => {
       fallbackId: relayRequestId,
       clientPlatform: process.platform,
       freeformTools,
+      echo: responseEcho,
     })
     return
   }
@@ -464,6 +507,7 @@ router.post('/responses', async (ctx: Context) => {
     fallbackId: relayRequestId,
     clientPlatform: process.platform,
     freeformTools,
+    echo: responseEcho,
   })
   const out = new PassThrough()
   out.on('error', () => {})
@@ -639,19 +683,27 @@ router.post('/responses', async (ctx: Context) => {
       const verdict = judgeRunawayTurn(raw, toolsOffered, repetitionGuard)
       if (verdict.degenerate && attempt < maxAttempts) return { kind: 'retry', held, verdict }
       /**
-       * 宣布即停：本轮带了工具、零工具调用、正文短到只够一句承诺且以冒号收尾。
+       * 宣布即停：本轮带了工具、零工具调用、正文短到只够一句承诺且在宣布下一步
+       * （冒号收尾，或前瞻词 + 句末标点，细则见 `looksLikeUnfinishedStep`）。
        * 这一发还在 holding（客户端一个字节都没看到），整发押下重发最划算 ——
        * 交出去就是「说一句然后没有下文」。
+       *
+       * 空转：**正文一个字都没有 + 零工具调用**。这一发同样什么都没做，但比「说一句」
+       * 更难查 —— 客户端拿到的是一个 `response.completed` 加零内容，Codex 会把它读成
+       * 「这一步做完了但没什么可说的」，agent 循环于是原地踏步。实测 Codex 主会话
+       * 123 条 assistant 消息里有 40 条正文只有 `\n\n`（2026-12-25 统计），其中绝大多数
+       * 既没有工具调用也没有后续，正是这种静默空转。判据要求 `said === ''`（连同纯空白
+       * 一起算空），有正文的回合交给上面那条「宣布即停」判据，两者不重叠。
        */
       if (toolsOffered && attempt < maxAttempts) {
         const reading = probe.reading()
         const said = extractStreamText(raw).trim()
-        if (
-          reading.toolCallDeltas === 0
-          && reading.contentChars > 0
-          && looksLikeUnfinishedStep(said)
-        ) {
-          continuationHint = said
+        const noCall = reading.toolCallDeltas === 0
+        const emptyTurn = noCall && said === ''
+        const announced = noCall && reading.contentChars > 0 && looksLikeUnfinishedStep(said)
+        if (emptyTurn || announced) {
+          continuationHint = said === '' ? undefined : said
+          askContinue = true
           return {
             kind: 'retry',
             held,
@@ -692,13 +744,18 @@ router.post('/responses', async (ctx: Context) => {
       logRunawayRetry(relayRequestId, requestedModel, attempt, result.verdict)
       // 「只承诺不动手」的续写上下文：把上一发的正文接进对话，再明示「直接动手」。
       // 不这样做，重发只会拿到同一句计划 —— 模型看不出自己刚才什么都没做。
-      if (continuationHint !== undefined) {
+      if (askContinue) {
         const messages = chatRequest.messages
         if (Array.isArray(messages)) {
-          messages.push({ role: 'assistant', content: continuationHint })
+          // 有正文才接进对话；空转那一发没有东西可接，硬塞一条空 assistant 会让模型
+          // 更倾向继续沉默。
+          if (continuationHint !== undefined) {
+            messages.push({ role: 'assistant', content: continuationHint })
+          }
           messages.push({ role: 'user', content: CONTINUE_INSTRUCTION })
         }
         continuationHint = undefined
+        askContinue = false
       }
       let next: Response | undefined
       try {

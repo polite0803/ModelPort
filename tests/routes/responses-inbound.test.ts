@@ -26,7 +26,7 @@ const UPSTREAM_PORT = 18972
 type Payload = Record<string, any>
 
 let seenBodies: Payload[] = []
-let upstreamMode: 'ok' | 'stream' | 'tool' | 'patch' | 'error' | 'runaway' | 'late-collapse' = 'ok'
+let upstreamMode: 'ok' | 'stream' | 'tool' | 'patch' | 'error' | 'runaway' | 'late-collapse' | 'empty' = 'ok'
 
 const upstream = createServer((req, res) => {
   const chunks: Buffer[] = []
@@ -83,6 +83,51 @@ const upstream = createServer((req, res) => {
         choices: [{ index: 0, message: { role: 'assistant', content: 'hello from upstream' }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 21, completion_tokens: 7, total_tokens: 28 },
       }))
+      return
+    }
+
+    // 空转（2026-12-25 现场）：正文只有换行、零工具调用就 finish。Codex 侧的
+    // 表现是「一轮跑完什么都没有」。第一发这样，第二发正常交付。
+    if (upstreamMode === 'empty') {
+      const first = seenBodies.length === 1
+      if (first) {
+        if (body.stream !== true) {
+          // 非流式的同一形状：content 只有换行、零 tool_calls。
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            id: 'chatcmpl-empty',
+            object: 'chat.completion',
+            created: 9,
+            model: body.model ?? '',
+            choices: [{ index: 0, message: { role: 'assistant', content: '\n\n' }, finish_reason: 'stop' }],
+            usage: null,
+          }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ id: 'chatcmpl-empty', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: '\n\n' } }] })}\n\n`)
+        res.write('data: {"id":"chatcmpl-empty","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n')
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+      if (body.stream !== true) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({
+          id: 'chatcmpl-e2',
+          object: 'chat.completion',
+          created: 10,
+          model: body.model ?? '',
+          choices: [{ index: 0, message: { role: 'assistant', content: '你好' }, finish_reason: 'stop' }],
+          usage: null,
+        }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write('data: {"id":"chatcmpl-e2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"你好"}}]}\n\n')
+      res.write('data: {"id":"chatcmpl-e2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n')
+      res.write('data: [DONE]\n\n')
+      res.end()
       return
     }
 
@@ -592,6 +637,29 @@ test('流式：跑飞的一发整发丢弃并重发一次，客户端只看到�
   assert.equal(seenBodies.length, 2, '同一请求被发了两次：第一发跑飞、第二发交付')
 })
 
+// 2026-12-25 现场：Codex 主会话 123 条 assistant 消息里有 40 条正文只有 `\n\n`，
+// 既没工具调用也没正文就 finish，界面表现是「跑完一轮什么都没发生」。交付这种回合
+// 等于替模型按了取消，所以空正文 + 零调用一律押下重发一次。
+test('流式：空正文 + 零工具调用不交付，押下重发一次', async () => {
+  upstreamMode = 'empty'
+  const response = await proxy.request('POST', '/v1/responses', {
+    body: responsesBody('auto', { stream: true, tools: [execTool] }),
+  })
+
+  assert.equal(response.status, 200)
+  assert.ok(response.text.includes('你好'), '客户端拿到的是重发的结果')
+  assert.equal(seenBodies.length, 2, '空转那一发不交付，重发一次')
+
+  const messages = seenBodies[1].messages as Array<{ role: string; content: unknown }>
+  const last = messages[messages.length - 1]
+  assert.equal(last.role, 'user')
+  assert.ok(String(last.content).includes('继续执行'), '重发要明示直接动手，不要再说一遍计划')
+  assert.ok(
+    !messages.some(message => message.role === 'assistant' && String(message.content ?? '') === ''),
+    '空正文没有可接的上下文，不许塞一条空 assistant 轮',
+  )
+})
+
 test('没带工具时不判跑飞：长正文照常交付，不重发', async () => {
   upstreamMode = 'runaway'
   const response = await proxy.request('POST', '/v1/responses', {
@@ -636,6 +704,25 @@ test('非流式：零工具调用的跑飞正文同样重发一次', async () =>
   assert.equal(response.status, 200)
   assert.equal(response.json.output[0].content[0].text, 'hello from upstream')
   assert.equal(seenBodies.length, 2)
+})
+
+test('非流式：空正文 + 零工具调用同样不交付，押下重发一次', async () => {
+  upstreamMode = 'empty'
+  const response = await proxy.request('POST', '/v1/responses', {
+    body: responsesBody('auto', { tools: [execTool] }),
+  })
+
+  assert.equal(response.status, 200)
+  assert.equal(response.json.output[0].content[0].text, '你好', '空转那一发没有内容可交，交付物必须是重发后的第二发')
+  assert.equal(seenBodies.length, 2)
+  const tail = seenBodies[1].messages as Payload[]
+  const last = tail[tail.length - 1]
+  assert.equal(last.role, 'user')
+  assert.ok(String(last.content).includes('继续执行'), '重发要明示直接动手，否则模型接着沉默')
+  assert.ok(
+    !tail.some(item => item.role === 'assistant' && String(item.content ?? '').trim() === ''),
+    '空转没有正文可接，不许塞一条空 assistant 轮',
+  )
 })
 
 /**

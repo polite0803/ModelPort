@@ -352,11 +352,14 @@ export class LoadBalancer {
       candidates.sort((a, b) => rank(a.provider.id) - rank(b.provider.id))
     }
 
-    // 充值后空池试探：第一趟被 liveExhaustion（上游亲口拒）标记滤空时，按
-    // quota/exhaustionProbe.ts 的节流判据把「仅被 quota-exhausted 挡下」的账号
-    // 放回候选，让充值的那把 Key 不必等 30 分钟 TTL 到期。只试探这一层：停用、
-    // 当日上限、no-credit 余额快照、账本帽、用户声明额度都仍然挡人。
-    if (candidates.length === 0) {
+    // 充值后试探：第一趟被 liveExhaustion（上游亲口拒）标记挡下的账号，按
+    // quota/exhaustionProbe.ts 的节流判据放回候选，让充值的那把 Key 不必等
+    // 30 分钟 TTL 到期。不只在候选为空时做：同一模型另外两把 Key 若只会回
+    // 403 订阅拒绝或裸 429（没进 quota-exhausted 标记），它们会把候选填成
+    // 非空，把已充值的被标 Key 永远挡在池外；这里把它追加到候选尾部参与失败
+    // 切换，未标账号仍先按原序被尝试。只试探这一层：停用、当日上限、no-credit
+    // 余额快照、账本帽、用户声明额度都仍然挡人。
+    {
       const now = Date.now()
       const gateContext = createQuotaGateContext()
       for (const provider of providers) {
@@ -364,8 +367,14 @@ export class LoadBalancer {
         const chained = chain.get(provider.id)
         if (!this.providerSupportsModel(provider, chained?.displayName ?? model)) continue
         const actualModel = chained?.actualModelId ?? this.mapModel(model, provider)
+        const alreadyInPool = new Set(
+          candidates
+            .filter(candidate => candidate.provider.id === provider.id)
+            .map(candidate => candidate.account.id)
+        )
         const blocked = storeManager.getAccountsByProviderId(provider.id, true)
           .filter(account => this.isAccountAvailable(account))
+          .filter(account => !alreadyInPool.has(account.id))
           .filter(account => !excludeFailed || !this.isAccountInFailure(account.id))
           .filter(account => quotaBlockReason(provider, account.id, actualModel, gateContext) === 'quota-exhausted')
         if (blocked.length === 0) continue
@@ -389,7 +398,6 @@ export class LoadBalancer {
         candidates.sort((a, b) => rank(a.provider.id) - rank(b.provider.id))
       }
     }
-
     return candidates
   }
 

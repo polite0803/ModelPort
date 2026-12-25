@@ -52,6 +52,7 @@ async function loadAuth(t: { after: (fn: () => void) => void }) {
   const lines = [
     `export { BuddyAuth } from ${JSON.stringify(join(VENDOR_SRC, 'buddy-auth.ts'))}`,
     `export { RefreshTokenExpiredError } from ${JSON.stringify(join(VENDOR_SRC, 'buddy-oauth.ts'))}`,
+    `export { RefreshLockBusyError } from ${JSON.stringify(join(VENDOR_SRC, 'refresh-lock.ts'))}`,
   ]
   await esbuild.build({
     stdin: { contents: lines.join('\n'), resolveDir: ROOT, loader: 'ts' },
@@ -91,7 +92,9 @@ async function loadAuth(t: { after: (fn: () => void) => void }) {
   return await import(pathToFileURL(outfile).href)
 }
 
-function makeHarness(respond: () => Response | Promise<Response>) {
+function makeHarness(respond: () => Response | Promise<Response>, t: { after: (fn: () => void) => void }) {
+  const lockDir = mkdtempSync(join(tmpdir(), 'buddy-auth-locks-'))
+  t.after(() => rmSync(lockDir, { recursive: true, force: true }))
   const store = new Map<string, string>([
     [REF, JSON.stringify({ access_token: 'old-access', refresh_token: 'old-refresh', expires_at: PAST })],
   ])
@@ -125,6 +128,7 @@ function makeHarness(respond: () => Response | Promise<Response>) {
     ctx,
     pool,
     store,
+    lockDir,
     calls: () => calls,
     fetchImpl: async () => {
       calls += 1
@@ -135,8 +139,8 @@ function makeHarness(respond: () => Response | Promise<Response>) {
 
 test('同 ref 三个并发刷新 ⇒ 只发一次网络 POST，其余共享结果', async (t) => {
   const api = await loadAuth(t)
-  const h = makeHarness(() => json(OK_REFRESH_BODY))
-  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+  const h = makeHarness(() => json(OK_REFRESH_BODY), t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
 
   await Promise.all([
     auth.refreshAccountCredential(REF),
@@ -159,8 +163,8 @@ test('refresh_token 已死 ⇒ 窗口内不再打刷新端点；重新登录后�
     return stored.refresh_token === 'old-refresh'
       ? json({ code: 401, message: 'invalid_grant' }, 401)
       : json(OK_REFRESH_BODY)
-  })
-  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+  }, t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
 
   await assert.rejects(
     () => auth.refreshAccountCredential(REF),
@@ -197,8 +201,8 @@ test('在途刷新期间重新登录换凭据 ⇒ 旧刷新结果不回写（防
   const h = makeHarness(async () => {
     await gate
     return json(OK_REFRESH_BODY)
-  })
-  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+  }, t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
 
   const pending = auth.refreshAccountCredential(REF) // 在途：已读到 old-refresh
   // 模拟用户此刻完成重新登录，存储里的凭据整体换成了新会话。
@@ -219,8 +223,8 @@ test('refreshAll 批扫与请求路径并发同 ref ⇒ 同样只发一次 POST'
   const h = makeHarness(async () => {
     await gate
     return json(OK_REFRESH_BODY)
-  })
-  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+  }, t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
 
   const sweep = auth.refreshAll(h.pool)
   const requestPath = auth.refreshAccountCredential(REF, h.pool, 'account-test')
@@ -234,14 +238,14 @@ test('refreshAll 批扫与请求路径并发同 ref ⇒ 同样只发一次 POST'
 
 test('observedAccessToken 已过时且存储是新未过期 token ⇒ 跳过 POST 只对账', async (t) => {
   const api = await loadAuth(t)
-  const h = makeHarness(() => json(OK_REFRESH_BODY))
+  const h = makeHarness(() => json(OK_REFRESH_BODY), t)
   // 他处已续：存储里躺着另一把未过期 token
   h.store.set(REF, JSON.stringify({
     access_token: 'other-access',
     refresh_token: 'other-refresh',
     expires_at: String(FUTURE),
   }))
-  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
 
   await auth.refreshAccountCredential(REF, h.pool, 'account-test', 'old-observed')
 
@@ -265,8 +269,8 @@ test('旧 refresh_token 被拒但存储已被他处轮换 ⇒ 不抛终态错误
       expires_at: String(FUTURE),
     }))
     return json({ code: 401, message: 'invalid_grant' }, 401)
-  })
-  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+  }, t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
 
   await auth.refreshAccountCredential(REF, h.pool, 'account-test')
 
@@ -280,3 +284,172 @@ test('旧 refresh_token 被拒但存储已被他处轮换 ⇒ 不抛终态错误
   const after = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
   assert.equal(after.access_token, 'new-access')
 })
+
+test('两个 BuddyAuth 实例（模拟两个进程）共享锁目录并发刷新 ⇒ 跨进程也只发一次 POST', async (t) => {
+  const api = await loadAuth(t)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let started!: () => void
+  const fetchStarted = new Promise<void>((resolve) => { started = resolve })
+  const h = makeHarness(async () => {
+    started()
+    await gate
+    return json(OK_REFRESH_BODY)
+  }, t)
+  // 两个实例各有独立的内存单飞 Map；真实多进程场景下它们共享同一份凭据存储与锁目录。
+  const a = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+  const b = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+
+  const pa = a.refreshAccountCredential(REF)
+  await fetchStarted
+  const pb = b.refreshAccountCredential(REF)
+  release()
+  await Promise.all([pa, pb])
+
+  assert.equal(h.calls(), 1, '文件锁内第二个进程必须看到已轮换的新凭据，不得再 POST 旧 refresh_token')
+  const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(stored.refresh_token, 'new-refresh')
+})
+
+test('负缓存期间存储 refresh_token 被外部换掉 ⇒ 自动解除抑制并刷新成功', async (t) => {
+  const api = await loadAuth(t)
+  const h = makeHarness(() => {
+    const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+    return stored.refresh_token === 'old-refresh' || stored.refresh_token === 'dead-refresh'
+      ? json({ code: 401, message: 'invalid_grant' }, 401)
+      : json(OK_REFRESH_BODY)
+  }, t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+  h.store.set(REF, JSON.stringify({ access_token: 'dead-access', refresh_token: 'dead-refresh', expires_at: PAST }))
+
+  await assert.rejects(() => auth.refreshAccountCredential(REF), api.RefreshTokenExpiredError)
+  assert.equal(h.calls(), 1)
+  await assert.rejects(() => auth.refreshAccountCredential(REF), api.RefreshTokenExpiredError)
+  assert.equal(h.calls(), 1, '死 token 在抑制窗口内不重捶刷新端点')
+
+  // 外部客户端把凭据换成了新会话（不经过本实例的 saveCredential，不清内存抑制表）。
+  h.store.set(REF, JSON.stringify({ access_token: 'external-access', refresh_token: 'external-refresh', expires_at: PAST }))
+  await auth.refreshAccountCredential(REF)
+
+  assert.equal(h.calls(), 2, '外部换掉 refresh_token 后必须解除负缓存，不得白白锁死 10 分钟')
+  const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(stored.access_token, 'new-access')
+})
+
+test('跨进程锁等待超时 ⇒ 抛可重试 RefreshLockBusyError、不写负缓存，释放后重试成功', async (t) => {
+  const api = await loadAuth(t)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let started!: () => void
+  const fetchStarted = new Promise<void>((resolve) => { started = resolve })
+  const h = makeHarness(async () => {
+    started()
+    await gate
+    return json(OK_REFRESH_BODY)
+  }, t)
+  const holder = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+  const contender = new api.BuddyAuth(h.ctx, {
+    fetcher: h.fetchImpl,
+    refreshLockDir: h.lockDir,
+    refreshLockWaitMs: 60,
+  })
+
+  const first = holder.refreshAccountCredential(REF)
+  await fetchStarted
+  await assert.rejects(
+    () => contender.refreshAccountCredential(REF, undefined, undefined, 'old-access'),
+    (error: unknown) => error instanceof api.RefreshLockBusyError,
+    '锁被占用超时必须是可重试的 RefreshLockBusyError，不能伪装成 token 已失效',
+  )
+  assert.equal(h.calls(), 1, '等待超时不得自己发 POST')
+  const storedBefore = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(storedBefore.refresh_token, 'old-refresh', '等待超时不得改动凭据/标死')
+
+  release()
+  await first
+  await contender.refreshAccountCredential(REF, undefined, undefined, 'old-access')
+  assert.equal(h.calls(), 1, '持有者已刷新出新未过期凭据；重试只对账不再 POST')
+  const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(stored.refresh_token, 'new-refresh')
+})
+
+test('刷新被拒但存储只更新了 access_token（refresh_token 未变且未过期）⇒ 按他处已续对账，不标死', async (t) => {
+  const api = await loadAuth(t)
+  let first = true
+  const h = makeHarness(() => {
+    if (!first) return json(OK_REFRESH_BODY)
+    first = false
+    // POST 用旧 token 被拒期间，他处只续了 access_token，refresh_token 仍是同一把。
+    h.store.set(REF, JSON.stringify({
+      access_token: 'rotated-access-only',
+      refresh_token: 'old-refresh',
+      expires_at: String(FUTURE),
+    }))
+    return json({ code: 401, message: 'invalid_grant' }, 401)
+  }, t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+
+  await auth.refreshAccountCredential(REF, h.pool, 'account-test')
+
+  assert.equal(h.calls(), 1)
+  const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(stored.access_token, 'rotated-access-only', '他处续出的 access_token 必须保留')
+  // 未标死、未进负缓存：下一次仍能真实刷新。
+  await auth.refreshAccountCredential(REF, h.pool, 'account-test')
+  assert.equal(h.calls(), 2, '未进负缓存：下一轮仍会真实刷新')
+  const after = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(after.access_token, 'new-access')
+})
+
+test('刷新 400 invalid_request 属可重试报文 ⇒ 不抛终态错误、不进负缓存', async (t) => {
+  const api = await loadAuth(t)
+  const h = makeHarness(() => json({ code: 400, message: 'invalid_request: missing refresh_token' }, 400), t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+
+  await assert.rejects(
+    () => auth.refreshAccountCredential(REF),
+    (error: unknown) => !(error instanceof api.RefreshTokenExpiredError)
+      && /HTTP 400/.test(String(error instanceof Error ? error.message : error)),
+    'invalid_request 是参数/请求错误，不应判成 refresh_token 已失效',
+  )
+  assert.equal(h.calls(), 1)
+
+  await assert.rejects(() => auth.refreshAccountCredential(REF))
+  assert.equal(h.calls(), 2, '可重试错误不得写入 10 分钟负缓存（下次必须重新请求）')
+})
+
+test('400 报文明确指向令牌失效 ⇒ 仍判终态并进入负缓存（收紧判据不放过真失效）', async (t) => {
+  const api = await loadAuth(t)
+  for (const message of ['refresh_token expired', 'invalid refresh token', '令牌已失效']) {
+    const h = makeHarness(() => json({ code: 400, message }, 400), t)
+    const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+
+    await assert.rejects(
+      () => auth.refreshAccountCredential(REF),
+      api.RefreshTokenExpiredError,
+      `报文 ${JSON.stringify(message)} 应判为终态`,
+    )
+    await assert.rejects(() => auth.refreshAccountCredential(REF), api.RefreshTokenExpiredError)
+    assert.equal(h.calls(), 1, `${JSON.stringify(message)} 终态后进入负缓存，不再重捶端点`)
+  }
+})
+
+test('在途刷新期间凭据被删除（账号移除）⇒ 结果丢弃，绝不写回复活', async (t) => {
+  const api = await loadAuth(t)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const h = makeHarness(async () => {
+    await gate
+    return json(OK_REFRESH_BODY)
+  }, t)
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl, refreshLockDir: h.lockDir })
+
+  const pending = auth.refreshAccountCredential(REF)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  h.store.delete(REF) // 模拟账号被移除 / 凭据被登出
+  release()
+  await pending
+
+  assert.equal(h.store.has(REF), false, '已删除的凭据不得被在途刷新写回')
+})
+

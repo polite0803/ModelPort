@@ -36,6 +36,79 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+function utf8Bytes(token: string): number[] {
+  return Array.from(new TextEncoder().encode(token))
+}
+
+function bytesOfToken(token: string, declared: unknown): number[] {
+  return Array.isArray(declared) && declared.every(value => typeof value === 'number')
+    ? declared as number[]
+    : utf8Bytes(token)
+}
+
+/** chat 的 `logprobs.content` → Responses 输出内容上的 `ResponseOutputText.Logprob`。 */
+function contentLogprobsOf(raw: unknown): Payload[] {
+  const content = Array.isArray(raw) ? raw : asRecord(raw)?.content
+  if (!Array.isArray(content)) return []
+  const result: Payload[] = []
+  for (const rawEntry of content) {
+    const entry = asRecord(rawEntry)
+    if (!entry || typeof entry.token !== 'string') continue
+    const logprob = numberOrNull(entry.logprob)
+    if (logprob === null) continue
+    const token = entry.token
+    const top: Payload[] = []
+    for (const rawTop of Array.isArray(entry.top_logprobs) ? entry.top_logprobs : []) {
+      const candidate = asRecord(rawTop)
+      if (!candidate || typeof candidate.token !== 'string') continue
+      const candidateLogprob = numberOrNull(candidate.logprob)
+      if (candidateLogprob === null) continue
+      top.push({
+        token: candidate.token,
+        bytes: bytesOfToken(candidate.token, candidate.bytes),
+        logprob: candidateLogprob,
+      })
+    }
+    result.push({
+      token,
+      bytes: bytesOfToken(token, entry.bytes),
+      logprob,
+      top_logprobs: top,
+    })
+  }
+  return result
+}
+
+/** 流式 `output_text.delta/done` 上的精简 logprob 形状（无 `bytes`，top 项字段可缺省）。 */
+function streamLogprobsOf(raw: unknown): Payload[] {
+  const content = Array.isArray(raw) ? raw : asRecord(raw)?.content
+  if (!Array.isArray(content)) return []
+  const result: Payload[] = []
+  for (const rawEntry of content) {
+    const entry = asRecord(rawEntry)
+    if (!entry || typeof entry.token !== 'string') continue
+    const logprob = numberOrNull(entry.logprob)
+    if (logprob === null) continue
+    const top: Payload[] = []
+    for (const rawTop of Array.isArray(entry.top_logprobs) ? entry.top_logprobs : []) {
+      const candidate = asRecord(rawTop)
+      if (!candidate) continue
+      const candidateLogprob = numberOrNull(candidate.logprob)
+      if (candidateLogprob === null && typeof candidate.token !== 'string') continue
+      top.push({
+        ...(typeof candidate.token === 'string' ? { token: candidate.token } : {}),
+        ...(candidateLogprob !== null ? { logprob: candidateLogprob } : {}),
+      })
+    }
+    result.push({
+      token: entry.token,
+      logprob,
+      ...(top.length > 0 ? { top_logprobs: top } : {}),
+    })
+  }
+  return result
+}
+
 /** responses 的文本分片：`input_text` / `output_text` / `text` 三种叫法都见过。 */
 function textOfParts(content: unknown): string {
   if (typeof content === 'string') return content
@@ -595,6 +668,35 @@ export function responsesToChatRequest(body: unknown, options: ResponsesToChatOp
   const stop = source.stop
   if (Array.isArray(stop) && stop.length > 0) request.stop = stop
 
+  if (source.metadata !== undefined) request.metadata = source.metadata
+  if (typeof source.store === 'boolean' || source.store === null) request.store = source.store
+  const serviceTier = stringOf(source.service_tier)
+  if (serviceTier !== '') request.service_tier = serviceTier
+  const safetyIdentifier = stringOf(source.safety_identifier)
+  if (safetyIdentifier !== '') request.safety_identifier = safetyIdentifier
+  const maxToolCalls = numberOrNull(source.max_tool_calls)
+  if (maxToolCalls !== null) request.max_tool_calls = maxToolCalls
+  if (source.moderation !== undefined && source.moderation !== null) request.moderation = source.moderation
+  const promptCacheRetention = stringOf(source.prompt_cache_retention)
+  if (promptCacheRetention !== '') request.prompt_cache_retention = promptCacheRetention
+  if (source.prompt_cache_options !== undefined && source.prompt_cache_options !== null) {
+    request.prompt_cache_options = source.prompt_cache_options
+  }
+  if (source.truncation === 'auto' || source.truncation === 'disabled') {
+    request.truncation = source.truncation
+    if (source.truncation === 'disabled') request.disableContextTrimming = true
+  }
+  if (Array.isArray(source.include)) {
+    const include = source.include.filter((entry): entry is string => typeof entry === 'string')
+    if (include.length > 0) request.include = include
+    if (include.includes('message.output_text.logprobs')) request.logprobs = true
+  }
+  const topLogprobs = numberOrNull(source.top_logprobs)
+  if (topLogprobs !== null) {
+    request.logprobs = true
+    request.top_logprobs = topLogprobs
+  }
+
   const tools = Array.isArray(source.tools) ? source.tools : []
   if (tools.length > 0) {
     const freeform = new Set(freeformToolNamesOf(source))
@@ -649,6 +751,8 @@ export function responsesToChatRequest(body: unknown, options: ResponsesToChatOp
 
   const responseFormat = responsesTextToResponseFormat(source.text)
   if (responseFormat !== undefined) request.response_format = responseFormat
+  const verbosity = stringOf(asRecord(source.text)?.verbosity)
+  if (verbosity === 'low' || verbosity === 'medium' || verbosity === 'high') request.verbosity = verbosity
 
   // `reasoning.effort` 在 chat 侧叫 `reasoning_effort`；`'auto'` 没有对应值，丢掉
   // 而不是猜一个档位 —— 猜了就等于替客户端决定推理深度。
@@ -671,10 +775,23 @@ export function responsesUnsupportedParams(body: unknown): string[] {
   const unsupported: string[] = []
 
   if (stringOf(source.previous_response_id).trim() !== '') unsupported.push('previous_response_id')
-  if (source.conversation !== undefined && stringOf(source.conversation).trim() !== '') {
+  // conversation 既可以是 id 字符串，也可以是 `{ id }` 对象；两种都要求网关记得上一次。
+  const conversation = source.conversation
+  if (conversation !== undefined && conversation !== null && conversation !== '') {
     unsupported.push('conversation')
   }
   if (source.background === true) unsupported.push('background')
+  // background_options 只在 background 下有语义，而本代理不做后台任务；单独带上它
+  // 也说明客户端在按「异步任务」调用，明确拒绝好过静默降级成同步。
+  if (source.background_options !== undefined && source.background_options !== null) {
+    unsupported.push('background_options')
+  }
+  // `prompt` 指向 OpenAI 服务端的模板库（模板 id 或内联模板），本代理不保存也不解析
+  // 这些模板；静默忽略会让客户端以为模板已展开、实际送出的是空提示词。
+  const prompt = source.prompt
+  if (typeof prompt === 'string' ? prompt.trim() !== '' : prompt !== undefined && prompt !== null) {
+    unsupported.push('prompt')
+  }
 
   const input = Array.isArray(source.input) ? source.input : []
   if (input.some(raw => asRecord(raw)?.type === 'item_reference')) unsupported.push('input[].item_reference')
@@ -774,6 +891,11 @@ export interface ChatToResponsesOptions {
    * 客户端按项的 `type` 分派执行器，发错类型它就不执行（实测补丁到了客户端却没落地）。
    */
   freeformTools?: readonly string[]
+  /**
+   * 出向 `response` 对象上的请求回声字段（`responsesEchoOf` 的结果）。不给就只有
+   * 骨架里那 9 个键 —— 客户端读不到的键是 `undefined`，不是默认值。
+   */
+  echo?: Payload
 }
 
 /**
@@ -795,7 +917,15 @@ export function chatResponseToResponseBody(payload: unknown, options: ChatToResp
   const output: Payload[] = []
   if (text !== '' || refusal !== '') {
     const content: Payload[] = []
-    if (text !== '') content.push({ type: 'output_text', text, annotations: [] })
+    if (text !== '') {
+      const logprobs = contentLogprobsOf(asRecord(choice.logprobs))
+      content.push({
+        type: 'output_text',
+        text,
+        annotations: [],
+        ...(logprobs.length > 0 ? { logprobs } : {}),
+      })
+    }
     if (refusal !== '') content.push({ type: 'refusal', refusal })
     output.push({
       id: `msg_${idTail(responseId, '')}`,
@@ -842,7 +972,7 @@ export function chatResponseToResponseBody(payload: unknown, options: ChatToResp
   })
 
   const { status, incompleteReason } = statusOf(stringOf(choice.finish_reason))
-  return {
+  const body: Payload = {
     id: responseId,
     object: 'response',
     created_at: createdAt,
@@ -852,7 +982,13 @@ export function chatResponseToResponseBody(payload: unknown, options: ChatToResp
     model: options.model,
     output,
     usage: usageOfChat(source.usage),
+    ...(options.echo ?? {}),
   }
+  const actualServiceTier = stringOf(source.service_tier)
+  if (actualServiceTier !== '') body.service_tier = actualServiceTier
+  // 官方只在 completed 时给 completed_at；incomplete / failed 给了等于宣称「跑完了」
+  if (status === 'completed') body.completed_at = Math.floor(Date.now() / 1000)
+  return body
 }
 
 function responsesIdOf(rawId: unknown, fallbackId: string): string {
@@ -887,6 +1023,7 @@ interface OpenItem {
   callId?: string
   name?: string
   text: string
+  logprobs: Payload[]
 }
 
 /**
@@ -922,6 +1059,7 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
   let outputTokens: number | null = null
   let reasoningTokens: number | null = null
   let cachedTokens: number | null = null
+  let serviceTier: string | null = null
 
   const event = (type: string, payload: Payload): string =>
     `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...payload })}\n\n`
@@ -938,22 +1076,34 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
     return usage
   }
 
-  const snapshot = (status: string, withOutput: boolean): Payload => ({
-    id: responseId,
-    object: 'response',
-    created_at: createdAt,
-    status,
-    error: null,
-    incomplete_details: null,
-    model: options.model,
-    output: withOutput ? items : [],
-    usage: usageSnapshot(),
-  })
+  const snapshot = (status: string, withOutput: boolean): Payload => {
+    const body: Payload = {
+      id: responseId,
+      object: 'response',
+      created_at: createdAt,
+      status,
+      error: null,
+      incomplete_details: null,
+      model: options.model,
+      output: withOutput ? items : [],
+      usage: usageSnapshot(),
+      // 请求回声：response.created 里就已经带上，客户端不必等服务端把话说完才知道配置
+      ...(options.echo ?? {}),
+    }
+    if (serviceTier !== null) body.service_tier = serviceTier
+    if (status === 'completed') body.completed_at = Math.floor(Date.now() / 1000)
+    return body
+  }
 
   const contentOf = (item: OpenItem): Payload =>
     item.partType === 'refusal'
       ? { type: 'refusal', refusal: item.text }
-      : { type: 'output_text', text: item.text, annotations: [] }
+      : {
+          type: 'output_text',
+          text: item.text,
+          annotations: [],
+          ...(item.logprobs.length > 0 ? { logprobs: item.logprobs } : {}),
+        }
 
   const doneItemOf = (item: OpenItem): Payload => {
     if (item.kind === 'custom_tool_call') {
@@ -990,11 +1140,12 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
 
     if (item.kind === 'message') {
       const isText = item.partType !== 'refusal'
-      out.push(event(isText ? 'response.output_text.done' : 'response.refusal.done', {
+ out.push(event(isText ? 'response.output_text.done' : 'response.refusal.done', {
         item_id: item.itemId,
         output_index: item.outputIndex,
         content_index: 0,
         [isText ? 'text' : 'refusal']: item.text,
+        ...(isText ? { logprobs: streamLogprobsOf(item.logprobs) } : {}),
       }))
       out.push(event('response.content_part.done', {
         item_id: item.itemId,
@@ -1040,7 +1191,7 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
   function openMessage(partType: 'output_text' | 'refusal'): string {
     const itemId = `msg_${idTail(responseId, String(nextOutputIndex))}`
     const outputIndex = nextOutputIndex++
-    openText = { kind: 'message', itemId, outputIndex, partType, text: '' }
+    openText = { kind: 'message', itemId, outputIndex, partType, text: '', logprobs: [] }
     const part: Payload = partType === 'refusal'
       ? { type: 'refusal', refusal: '' }
       : { type: 'output_text', text: '', annotations: [] }
@@ -1062,13 +1213,13 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
     const itemId = `fc_${callId.replace(/^call_/, '')}`
     const outputIndex = nextOutputIndex++
     if (isFreeformTool(name)) {
-      openCalls.set(toolIndex, { kind: 'custom_tool_call', itemId, outputIndex, callId, name, text: '' })
+      openCalls.set(toolIndex, { kind: 'custom_tool_call', itemId, outputIndex, callId, name, text: '', logprobs: [] })
       return event('response.output_item.added', {
         output_index: outputIndex,
         item: { id: itemId, type: 'custom_tool_call', status: 'in_progress', call_id: callId, name, input: '' },
       })
     }
-    openCalls.set(toolIndex, { kind: 'function_call', itemId, outputIndex, callId, name, text: '' })
+    openCalls.set(toolIndex, { kind: 'function_call', itemId, outputIndex, callId, name, text: '', logprobs: [] })
     return event('response.output_item.added', {
       output_index: outputIndex,
       item: { id: itemId, type: 'function_call', status: 'in_progress', call_id: callId, name, arguments: '' },
@@ -1146,18 +1297,24 @@ export function createResponsesStreamTranslator(options: ChatToResponsesOptions)
 
     const choice = asRecord(Array.isArray(payload.choices) ? payload.choices[0] : null) ?? {}
     const delta = asRecord(choice.delta) ?? {}
+    const actualTier = stringOf(payload.service_tier)
+    if (actualTier !== '') serviceTier = actualTier
 
     const text = typeof delta.content === 'string' ? delta.content : textOfParts(delta.content)
     if (text !== '') {
       out.push(startResponse())
       out.push(useMessagePart('output_text'))
       const item = openText as OpenItem
+      const rawLogprobs = asRecord(choice.logprobs) ?? asRecord(delta.logprobs)
+      const tokenLogprobs = contentLogprobsOf(rawLogprobs)
+      if (tokenLogprobs.length > 0) item.logprobs.push(...tokenLogprobs)
       item.text += text
       out.push(event('response.output_text.delta', {
         item_id: item.itemId,
         output_index: item.outputIndex,
         content_index: 0,
         delta: text,
+        logprobs: streamLogprobsOf(rawLogprobs),
       }))
     }
 
