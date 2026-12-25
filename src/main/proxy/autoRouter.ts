@@ -92,6 +92,7 @@ import {
   quotaSummaryOf,
 } from './quota/gate.ts'
 import { preferBlock, type RouteModelBlock } from '../../shared/routeQuotaView.ts'
+import { admitQuotaExhaustedProbe } from './quota/exhaustionProbe.ts'
 import type { QuotaBlockReason } from './quota/limits.ts'
 import { dailyUsageOf } from '../../shared/dailyUsage.ts'
 import {
@@ -1181,6 +1182,12 @@ class AutoRouter {
      * 上游 429 去撞墙。`select` 永远走默认（`false`）。
      */
     collectBlocked?: boolean
+    /**
+     * 充值后空池试探：返回 `true` 的 `(渠道, 上游模型)` 跳过 `liveExhaustion`
+     * 这一层额度标记（见 `quota/exhaustionProbe.ts`）。只由 `select` 在「整池
+     * 被标记清空且试探获准」时传入，其余调用方不传。
+     */
+    allowLiveExhaustionProbe?: (providerId: string, modelId: string) => boolean
   } = {}): {
     rankInputs: PoolStrategyCandidate[]
     candidatesByKey: Map<string, AutoCandidate>
@@ -1216,6 +1223,9 @@ class AutoRouter {
     // 闸门读取只做一次：加密 store 每次 `get` 都要整份解密，逐候选问会把
     // 一次选号放大成几百次同步 I/O（见 `quota/gate.ts` 的上下文注释）。
     const gateContext = createQuotaGateContext()
+    if (options.allowLiveExhaustionProbe !== undefined) {
+      gateContext.allowLiveExhaustionProbe = options.allowLiveExhaustionProbe
+    }
 
     for (const provider of providers) {
       const accounts = storeManager
@@ -1454,6 +1464,58 @@ class AutoRouter {
   }
 
   /**
+   * 空池试探的目标：把本轮因 `liveExhaustion` 标记被剔掉的 `(渠道, 模型)` 分组，
+   * 按 `quota/exhaustionProbe.ts` 的节流判据决定哪些组允许带标记账号重新进池。
+   *
+   * 只认 `reason === 'quota-exhausted'`（来自上游亲口拒的那一层标记）；`no-credit`
+   * 余额快照、账本帽、当日上限有自己的恢复路径，不在这里试探。钉作用域外的模型
+   * 与预检排除集里的模型不试探 —— 它们本来也不该进这一轮的池。
+   */
+  private quotaExhaustionProbeTargets(
+    transientSkips: readonly TransientSkip[],
+    pinRef: { providerId?: string; displayName: string } | undefined,
+    excludedKeys: ReadonlySet<string>,
+    now: number,
+  ): Array<{ providerId: string; modelId: string }> {
+    const groups = new Map<string, { providerId: string; modelId: string; accountIds: Set<string> }>()
+    for (const skip of transientSkips) {
+      if (skip.reason !== 'quota-exhausted') continue
+      if (pinRef !== undefined && !pinNameMatches(skip, pinRef)) continue
+      if (excludedKeys.has(`${skip.providerId}::${skip.displayName}`)) continue
+      const key = `${skip.providerId}\u0000${skip.model}`
+      let group = groups.get(key)
+      if (group === undefined) {
+        group = { providerId: skip.providerId, modelId: skip.model, accountIds: new Set<string>() }
+        groups.set(key, group)
+      }
+      group.accountIds.add(skip.accountId)
+    }
+
+    const admitted: Array<{ providerId: string; modelId: string }> = []
+    for (const group of groups.values()) {
+      let records: AggregateQuotaExhaustionRecord[] | undefined
+      try {
+        records = storeManager.getAggregateQuotaExhaustionsOf(group.providerId)
+      } catch (error) {
+        console.error('[AutoRouter] quota exhaustion records unavailable for probe:', error)
+        continue
+      }
+      if (
+        admitQuotaExhaustedProbe(
+          group.providerId,
+          group.modelId,
+          records,
+          [...group.accountIds],
+          now,
+        )
+      ) {
+        admitted.push({ providerId: group.providerId, modelId: group.modelId })
+      }
+    }
+    return admitted
+  }
+
+  /**
    * 会话内任务锚点：只存哈希后的短键，进程内、有界。
    *
    * 压缩/摘要把首条 user 换成摘要后，请求本身不再带任务边界；这里用同一会话
@@ -1565,16 +1627,41 @@ class AutoRouter {
         ? inputs
         : inputs.filter(input => pinNameMatches(input, earlyPinRef))
 
-    const { rankInputs: collectedInputs, candidatesByKey, skipped, transientSkips, blockedCandidates } = this.collectCandidates(request, now)
     // 预检排除集：只摘这一轮的候选，不进 `skipped`（预检已经把原因写进调用方那份
     // 决策的 skipped 并会并回来，这里再写一次就成了两条同义记录）。
     const excludedKeys = new Set(
       (excludeModels ?? []).map(entry => `${entry.providerId}::${entry.displayName}`)
     )
-    const rankInputs = excludedKeys.size === 0
-      ? collectedInputs
-      : collectedInputs.filter(input => !excludedKeys.has(`${input.providerId}::${input.displayName}`))
-    const rankPool = pinScopeFilter(rankInputs)
+    const withExcludedApplied = (inputs: PoolStrategyCandidate[]): PoolStrategyCandidate[] =>
+      excludedKeys.size === 0
+        ? inputs
+        : inputs.filter(input => !excludedKeys.has(`${input.providerId}::${input.displayName}`))
+    let collected = this.collectCandidates(request, now)
+    let rankInputs = withExcludedApplied(collected.rankInputs)
+    let rankPool = pinScopeFilter(rankInputs)
+    // 充值后空池试探：作用域内的候选全被 liveExhaustion 标记挡空、且标记已老
+    // （节流见 quota/exhaustionProbe.ts）时，带一次「跳过 liveExhaustion」重新采集。
+    // 只放开这一层：其余额度帽/声明上限/限流冷却照常过滤；成功结算会清掉标记，
+    // 失败会以当前时刻刷新 asOf，让下一轮继续等。
+    if (rankPool.length === 0) {
+      const probeTargets = this.quotaExhaustionProbeTargets(
+        collected.transientSkips,
+        earlyPinRef,
+        excludedKeys,
+        now,
+      )
+      if (probeTargets.length > 0) {
+        const admitted = new Set(probeTargets.map(target => `${target.providerId}\u0000${target.modelId}`))
+        collected = this.collectCandidates(request, now, {
+          allowLiveExhaustionProbe: (providerId, modelId) =>
+            admitted.has(`${providerId}\u0000${modelId}`),
+        })
+        rankInputs = withExcludedApplied(collected.rankInputs)
+        rankPool = pinScopeFilter(rankInputs)
+      }
+    }
+    const collectedInputs = collected.rankInputs
+    const { candidatesByKey, skipped, transientSkips, blockedCandidates } = collected
     const needs = contractNeeds(request)
 
     // 策略筛选（静态、用户预设）：在候选池构建处、契约过滤之前生效。

@@ -1780,7 +1780,7 @@ router.post('/completions', async (ctx: Context) => {
       // 一次尝试的结果，全部失败时失败样貌不变（429 仍带 Retry-After）。404 不在
       // 其中：同一供应商的其它 Key 看到的模型目录通常一样，轮换只是白打。
       // 用户点名了具体账号（硬性指定）时不轮换。
-      if (!result.success && !preferredAccountId && isSameProviderRotationStatus(result.status)) {
+      if (!result.success && !preferredAccountId && isSameProviderRotationStatus(result.status, result.error)) {
         const siblings = loadBalancer.selectSameProviderCandidates(request.model, provider.id, account.id)
         if (siblings.length > 0) {
           const outcome = await requestForwarder.forwardChainCompletion(

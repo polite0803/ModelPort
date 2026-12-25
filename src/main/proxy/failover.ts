@@ -631,12 +631,13 @@ export function isAccountFault(status: number | undefined, message: string | und
 /**
  * 同一供应商换 Key 是否可能有用。
  *
- * 只有账号级故障（凭据/权限/超时/限流/5xx/网络）才轮换 Key。404 是模型目录问题，
- * 同一供应商的其它 Key 看到的目录通常一样，轮换只是白打；这类交给跨供应商的
- * 换家循环。
+ * 只有账号级故障（凭据/权限/超时/限流/402 余额不足/5xx/网络），或错误文案明确
+ * 是欠费类 400 时才轮换 Key —— 额度/欠费是按 Key 计的，同一家另一把充值过的
+ * Key 就能服务。404 是模型目录问题，同一供应商的其它 Key 看到的目录通常一样，
+ * 轮换只是白打；这类交给跨供应商的换家循环。
  */
-export function isSameProviderRotationStatus(status?: number): boolean {
-  return isAccountFaultStatus(status)
+export function isSameProviderRotationStatus(status?: number, errorMessage?: string): boolean {
+  return isAccountFaultStatus(status) || status === 402 || isAccountArrearsError(errorMessage)
 }
 
 /**

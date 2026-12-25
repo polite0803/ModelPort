@@ -197,7 +197,16 @@ export interface BuddyAdapterOptions {
    * 作废），该账号另一持有方（如桌面端客户端）下次刷新即成重放，平台据此吊销
    * 整个会话 —— 多账号被拉下线的代码侧触发器。`accountId` 缺省时退回可用账号。
    */
-  refresh: (accountId?: string) => Promise<void>
+  refresh: (accountId?: string, observedAccessToken?: string) => Promise<void>
+  /**
+   * 由凭据本体直接反查所属账号 id（可选）。
+   *
+   * 账号池的 `findAccountIdByCredential` 只扫描 enabled 账号且要读盘逐个比对；
+   * 调用方（`resolveCredential`）明明已经知道取到的是哪个账号的凭据，却丢掉
+   * 了这层信息。注入本回调后，适配器优先用它定位账号（停用账号、刚轮换的新
+   * token 也能定位），避免 `currentAccountId` 为空导致刷新目标错配。
+   */
+  accountIdForCredential?: (credential: BuddyCredential) => string | undefined
   /** 动态拉取远端模型列表（含上下文窗口与能力，若远端下发）；失败时调用方回退到静态列表。 */
   fetchRemoteModels?: () => Promise<BuddyRemoteModel[]>
   /**
@@ -1349,7 +1358,10 @@ export class BuddyAdapter extends LlmAdapter {
    * 无法归属账号，UI 也永不显示限流标记。
    */
   private async identifyAccount(credential: BuddyCredential | undefined): Promise<string> {
-    if (this.options.accountPool === undefined || credential === undefined) return ''
+    if (credential === undefined) return ''
+    const mapped = this.options.accountIdForCredential?.(credential)
+    if (mapped !== undefined && mapped.length > 0) return mapped
+    if (this.options.accountPool === undefined) return ''
     try {
       return await this.options.accountPool.findAccountIdByCredential(
         this.product.id,
@@ -1370,7 +1382,10 @@ export class BuddyAdapter extends LlmAdapter {
       // refresh_token（轮换制下旧 token 立即作废），它的另一持有方（如桌面端客户端）
       // 下次刷新即成重放，平台据此吊销整个会话 —— 多账号被拉下线的代码侧触发器。
       // 无法定位账号（单凭据回退 / 匹配失败）时传 undefined，退回可用账号。
-      await this.options.refresh(currentAccountId !== '' ? currentAccountId : undefined)
+      await this.options.refresh(
+        currentAccountId !== '' ? currentAccountId : undefined,
+        credential?.access_token,
+      )
       credential = await this.options.resolveCredential(options.model)
       currentAccountId = await this.identifyAccount(credential)
     }
@@ -1598,8 +1613,16 @@ export class BuddyAdapter extends LlmAdapter {
           // 凭据问题，刷别的账号纯属白转 refresh_token（轮换制 ⇒ 顶掉该账号其他
           // 持有方的 token，其下次刷新即重放 ⇒ 整会话被吊销）。定位不到时传
           // undefined，实现方退回「任一可用账号」。
-          await this.options.refresh(currentAccountId !== '' ? currentAccountId : undefined)
+          const failedAccessToken = credential.access_token
+          await this.options.refresh(
+            currentAccountId !== '' ? currentAccountId : undefined,
+            failedAccessToken,
+          )
           refreshedCredential = await this.options.resolveCredential(options.model)
+          if (refreshedCredential !== undefined) {
+            const refreshedAccountId = await this.identifyAccount(refreshedCredential)
+            if (refreshedAccountId !== '') currentAccountId = refreshedAccountId
+          }
         } catch (error) {
           // 刷新失败**不致命**：换号仍有机会，单个账号故障不该让整轮陪葬。
           console.warn(`[${this.product.id}] 刷新当前账号凭据失败，改用换号重试：${String(error)}`)

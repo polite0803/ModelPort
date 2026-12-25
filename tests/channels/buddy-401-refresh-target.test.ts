@@ -12,7 +12,11 @@
  * 2. 预发（凭据本地已过期）⇒ 刷新恰好一次，且点名**刚解析出凭据的那个账号**；
  * 3. 无账号池（单凭据回退）⇒ 传 undefined，退回默认 ref 路径；
  * 4. createPoolRefresh 点名账号 ⇒ 只刷该账号的 ref，池里其他账号一个不碰；
- * 5. createPoolRefresh 未点名 / 点名账号已删 ⇒ 退回「任一可用账号」旧行为。
+ * 5. createPoolRefresh 点名但找不到 / 不属于本产品 ⇒ 不刷任何账号（绝不回退
+ *    去刷别的账号）；未点名且池里已有本产品账号 ⇒ 同样不猜一个去刷；只有池里
+ *    完全没有本产品账号时才退回默认单凭据刷新。
+ * 6. 刷新回调透传调用方刚用的 access_token（observedAccessToken），锁内据此
+ *    判断「存储已是他处续好的新 token」而跳过 POST。
  *
  * vendor 源码不能直接 import（虚拟模块 + `.js`→`.ts` 解析），按
  * `buddy-401-refresh-gating.test.ts` 同一套 esbuild 别名打临时 bundle。
@@ -106,6 +110,7 @@ function makeFakePool(entries) {
 
 function makeAdapter(BuddyAdapter, CODEBUDDY, { pool, resolve, chat }) {
   const refreshArgs = []
+  const refreshObserved = []
   let chatCalls = 0
   const fetchImpl = async url => {
     if (String(url).includes("/v2/chat/completions")) {
@@ -120,13 +125,16 @@ function makeAdapter(BuddyAdapter, CODEBUDDY, { pool, resolve, chat }) {
     credentialRef: "BUDDY_ACCESS_TOKEN",
     product: CODEBUDDY,
     resolveCredential: resolve,
-    refresh: async accountId => { refreshArgs.push(accountId) },
+    refresh: async (accountId, observedAccessToken) => {
+      refreshArgs.push(accountId)
+      refreshObserved.push(observedAccessToken)
+    },
     fetchRemoteModels: async () => [],
     fetchImpl,
   }
   if (pool !== undefined) options.accountPool = pool
   const adapter = new BuddyAdapter(options)
-  return { adapter, refreshArgs, chatCalls: () => chatCalls }
+  return { adapter, refreshArgs, refreshObserved, chatCalls: () => chatCalls }
 }
 
 async function drainStream(adapter) {
@@ -163,6 +171,7 @@ test('401 ⇒ 刷新恰好一次，且点名刚 401 的那个账号', async t =>
 
   assert.equal(error, undefined, "401 后刷新点名账号并重发成功，整流不应抛错")
   assert.deepEqual(h.refreshArgs, ["acct-a"], "刷新必须恰好一次且点名刚 401 的账号")
+  assert.deepEqual(h.refreshObserved, ["A-access"], "必须带上调用方刚用的 access_token（锁内判断是否他处已续）")
   assert.equal(h.chatCalls(), 2, "刷新后重发一次")
 })
 
@@ -188,6 +197,7 @@ test('预发过期 ⇒ 刷新点名刚解析出凭据的那个账号', async t =
 
   assert.equal(error, undefined)
   assert.deepEqual(h.refreshArgs, ["acct-a"], "预发刷新必须点名凭据所属账号，绝不白刷池里其他账号")
+  assert.deepEqual(h.refreshObserved, ["A-access"], "预发刷新同样带上解析出的 access_token")
   assert.equal(h.chatCalls(), 1, "刷新后直接成功，无需换号")
 })
 
@@ -206,6 +216,7 @@ test('无账号池（单凭据回退）⇒ refresh 收到 undefined', async t =>
 
   assert.equal(error, undefined)
   assert.deepEqual(h.refreshArgs, [undefined], "无池可查时退回默认凭据路径")
+  assert.deepEqual(h.refreshObserved, ["solo"], "无池时仍带上 observed access_token")
   assert.equal(h.chatCalls(), 1)
 })
 
@@ -230,7 +241,7 @@ test('createPoolRefresh 点名 ⇒ 只刷该账号的 ref，池里其他账号�
   assert.deepEqual(refs, ["REF_acct-a"], "点名账号只刷它自己的凭据 ref")
 })
 
-test('createPoolRefresh 点名已删账号 ⇒ 退回任一可用账号；空池 ⇒ 默认刷新', async () => {
+test('createPoolRefresh 点名已删/不属于本产品 ⇒ 不刷任何账号；空池未点名 ⇒ 默认刷新一次', async () => {
   const { createPoolRefresh } = await loadHarness({ after: () => {} })
   const emptyPool = { findAccount: () => undefined, getAvailableAccount: async () => null }
   const refs = []
@@ -242,8 +253,78 @@ test('createPoolRefresh 点名已删账号 ⇒ 退回任一可用账号；空池
   const refresh = createPoolRefresh(emptyPool, "buddy", auth)
 
   await refresh("ghost-id")
-  await refresh()
+  assert.equal(defaultRefresh, 0, "点名已删账号：绝不回退去刷默认/其他凭据")
+  assert.deepEqual(refs, [])
 
-  assert.equal(defaultRefresh, 2, "两次调用都因池空退回默认凭据刷新（点名已删账号一次、未点名一次）")
-  assert.deepEqual(refs, [], "点名已删账号且池空：绝不误刷其他产品的 ref")
+  await refresh("acct-from-other-product")
+  assert.equal(defaultRefresh, 0, "点名不属于本产品的账号：不刷任何账号")
+
+  // 池里有本产品账号（findAccount 也查得到），但点名的是另一个产品的账号
+  const otherPool = {
+    findAccount: id => (id === "acct-wb" ? { id: "acct-wb", provider: "workbuddy", credentialRef: "REF_wb" } : undefined),
+    listAccountsByProvider: () => [{ id: "acct-b", provider: "buddy" }],
+    getAvailableAccount: async () => ({ entry: { id: "acct-b", credentialRef: "REF_b" } }),
+  }
+  const refresh2 = createPoolRefresh(otherPool, "buddy", auth)
+  await refresh2("acct-wb")
+  await refresh2()
+  assert.equal(defaultRefresh, 0, "池里已有本产品账号但未点名：不猜一个去白刷")
+  assert.deepEqual(refs, [], "点名其他产品 / 未点名有账号的池：都不白刷任何账号")
+
+  await refresh()
+  assert.equal(defaultRefresh, 1, "池里完全没有本产品账号且未点名：才走默认单凭据刷新")
+})
+
+test('createPoolRefresh 透传 observedAccessToken 与 accountId', async () => {
+  const { createPoolRefresh } = await loadHarness({ after: () => {} })
+  const pool = {
+    findAccount: id => (id === "acct-a" ? { id: "acct-a", provider: "buddy", credentialRef: "REF_acct-a" } : undefined),
+    listAccountsByProvider: () => [{ id: "acct-a", provider: "buddy" }],
+    getAvailableAccount: async () => null,
+  }
+  const calls = []
+  const auth = {
+    refreshAccountCredential: async (ref, _pool, accountId, observed) => { calls.push([ref, accountId, observed]) },
+    refresh: async () => { throw new Error('不应走默认刷新') },
+  }
+  const refresh = createPoolRefresh(pool, "buddy", auth)
+  await refresh("acct-a", "old-token")
+  await refresh("ghost", "tok")
+  await refresh()
+  assert.deepEqual(calls, [["REF_acct-a", "acct-a", "old-token"]], "只刷点名账号并透传 observed token")
+})
+
+test('accountIdForCredential 优先识别账号（池反查失败/停用也能点名正确账号）', async t => {
+  const { BuddyAdapter, CODEBUDDY } = await loadHarness(t)
+  const brokenPool = {
+    findAccountIdByCredential: async () => '',
+    findAccount: () => undefined,
+    getAvailableAccount: async () => null,
+  }
+  let resolveCalls = 0
+  const resolve = async () => {
+    resolveCalls += 1
+    return resolveCalls === 1
+      ? { access_token: 'A-access', refresh_token: 'r', expires_at: FUTURE }
+      : { access_token: 'A-access-2', refresh_token: 'r', expires_at: FUTURE }
+  }
+  const refreshArgs: unknown[][] = []
+  const adapter = new BuddyAdapter({
+    credentialRef: 'BUDDY_ACCESS_TOKEN',
+    product: CODEBUDDY,
+    resolveCredential: resolve,
+    refresh: async (accountId?: string, observed?: string) => { refreshArgs.push([accountId, observed]) },
+    accountIdForCredential: (credential: { access_token: string }) =>
+      (credential.access_token === 'A-access' ? 'acct-a' : undefined),
+    fetchRemoteModels: async () => [],
+    fetchImpl: async (url: string) => {
+      if (String(url).includes('/v2/chat/completions')) {
+        return new Response('unauthorized', { status: 401 })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    },
+    accountPool: brokenPool,
+  })
+  await drainStream(adapter)
+  assert.deepEqual(refreshArgs[0], ['acct-a', 'A-access'], '反查失败时仍靠 accountIdForCredential 点名正确账号')
 })

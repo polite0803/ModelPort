@@ -231,3 +231,52 @@ test('refreshAll 批扫与请求路径并发同 ref ⇒ 同样只发一次 POST'
   const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
   assert.equal(stored.access_token, 'new-access', '凭据照常落盘')
 })
+
+test('observedAccessToken 已过时且存储是新未过期 token ⇒ 跳过 POST 只对账', async (t) => {
+  const api = await loadAuth(t)
+  const h = makeHarness(() => json(OK_REFRESH_BODY))
+  // 他处已续：存储里躺着另一把未过期 token
+  h.store.set(REF, JSON.stringify({
+    access_token: 'other-access',
+    refresh_token: 'other-refresh',
+    expires_at: String(FUTURE),
+  }))
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+
+  await auth.refreshAccountCredential(REF, h.pool, 'account-test', 'old-observed')
+
+  assert.equal(h.calls(), 0, '调用方手里的 access_token 与存储不同且存储未过期 ⇒ 他处已续，绝不再 POST')
+  const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(stored.access_token, 'other-access')
+  assert.equal(stored.refresh_token, 'other-refresh')
+})
+
+test('旧 refresh_token 被拒但存储已被他处轮换 ⇒ 不抛终态错误、不标死、不进负缓存', async (t) => {
+  const api = await loadAuth(t)
+  let first = true
+  const h = makeHarness(() => {
+    if (!first) return json(OK_REFRESH_BODY)
+    first = false
+    // 模拟并发交错：POST 在途时他处已写入新会话凭据，而本次 POST 用的是旧
+    // refresh_token，被服务端当重放拒绝。
+    h.store.set(REF, JSON.stringify({
+      access_token: 'rotated-access',
+      refresh_token: 'rotated-refresh',
+      expires_at: String(FUTURE),
+    }))
+    return json({ code: 401, message: 'invalid_grant' }, 401)
+  })
+  const auth = new api.BuddyAuth(h.ctx, { fetcher: h.fetchImpl })
+
+  await auth.refreshAccountCredential(REF, h.pool, 'account-test')
+
+  assert.equal(h.calls(), 1)
+  const stored = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(stored.refresh_token, 'rotated-refresh', '他处轮换的新凭据不得被覆盖')
+
+  // 没有被标成 refreshable:false，也没有进 10 分钟负缓存：下一次刷新照常 POST 成功
+  await auth.refreshAccountCredential(REF, h.pool, 'account-test')
+  assert.equal(h.calls(), 2, '未进负缓存：下一次真实刷新照常 POST')
+  const after = JSON.parse(h.store.get(REF) as string) as Record<string, unknown>
+  assert.equal(after.access_token, 'new-access')
+})

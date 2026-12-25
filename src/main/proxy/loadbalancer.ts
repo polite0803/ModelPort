@@ -19,6 +19,8 @@ import {
 } from './quota/gate'
 import { resolveCaps } from './quota/limits'
 import type { QuotaLedger } from './quota/ledger'
+import { admitQuotaExhaustedProbe } from './quota/exhaustionProbe.ts'
+import type { AggregateQuotaExhaustionRecord } from '../../shared/aggregateQuotaExhaustion.ts'
 import { declaredUsageOf, type DeclaredQuotaWindow } from '../../shared/declaredQuota'
 import type { DeclaredQuotaFact } from '../../shared/quotaPacing'
 import { dailyUsageOf } from '../../shared/dailyUsage.ts'
@@ -348,6 +350,44 @@ export class LoadBalancer {
     if (chain.size > 0) {
       const rank = (providerId: string): number => chain.get(providerId)?.index ?? Number.MAX_SAFE_INTEGER
       candidates.sort((a, b) => rank(a.provider.id) - rank(b.provider.id))
+    }
+
+    // 充值后空池试探：第一趟被 liveExhaustion（上游亲口拒）标记滤空时，按
+    // quota/exhaustionProbe.ts 的节流判据把「仅被 quota-exhausted 挡下」的账号
+    // 放回候选，让充值的那把 Key 不必等 30 分钟 TTL 到期。只试探这一层：停用、
+    // 当日上限、no-credit 余额快照、账本帽、用户声明额度都仍然挡人。
+    if (candidates.length === 0) {
+      const now = Date.now()
+      const gateContext = createQuotaGateContext()
+      for (const provider of providers) {
+        if (preferredProviderId && provider.id !== preferredProviderId) continue
+        const chained = chain.get(provider.id)
+        if (!this.providerSupportsModel(provider, chained?.displayName ?? model)) continue
+        const actualModel = chained?.actualModelId ?? this.mapModel(model, provider)
+        const blocked = storeManager.getAccountsByProviderId(provider.id, true)
+          .filter(account => this.isAccountAvailable(account))
+          .filter(account => !excludeFailed || !this.isAccountInFailure(account.id))
+          .filter(account => quotaBlockReason(provider, account.id, actualModel, gateContext) === 'quota-exhausted')
+        if (blocked.length === 0) continue
+        let records: AggregateQuotaExhaustionRecord[] | undefined
+        try {
+          records = storeManager.getAggregateQuotaExhaustionsOf(provider.id)
+        } catch (error) {
+          console.error('[LoadBalancer] quota exhaustion records unavailable for probe:', error)
+          continue
+        }
+        if (!admitQuotaExhaustedProbe(provider.id, actualModel, records, blocked.map(account => account.id), now)) {
+          continue
+        }
+        debugLog(`[LoadBalancer] Provider ${provider.name} (${provider.id}) quota probe: ${blocked.length} marked accounts re-entered pool`)
+        for (const account of blocked) {
+          candidates.push({ account, provider, actualModel })
+        }
+      }
+      if (chain.size > 0) {
+        const rank = (providerId: string): number => chain.get(providerId)?.index ?? Number.MAX_SAFE_INTEGER
+        candidates.sort((a, b) => rank(a.provider.id) - rank(b.provider.id))
+      }
     }
 
     return candidates

@@ -59,14 +59,27 @@ export interface QuotaGateContext {
   accountsByProvider(entryId: string): Account[]
   /** `entryId → 上游拒绝记录`；同一上下文内同一家也只读一次。 */
   exhaustionsByProvider(entryId: string): AggregateQuotaExhaustionRecord[]
+  /**
+   * 充值后空池试探：这个 `(渠道, 模型)` 的 `liveExhaustion` 标记本轮允许跳过。
+   * 缺席或返回 `false` 时标记照常挡人。只跳过「上游亲口拒」这一层，其余层照旧。
+   */
+  allowLiveExhaustionProbe?(providerId: string, modelId: string): boolean
 }
 
-export function createQuotaGateContext(): QuotaGateContext {
+export interface QuotaGateContextOptions {
+  /** 见 {@link QuotaGateContext.allowLiveExhaustionProbe}。 */
+  allowLiveExhaustionProbe?: (providerId: string, modelId: string) => boolean
+}
+
+export function createQuotaGateContext(options: QuotaGateContextOptions = {}): QuotaGateContext {
   let snapshots: AggregateCreditSnapshots | undefined
   const accounts = new Map<string, Account[]>()
   const exhaustions = new Map<string, AggregateQuotaExhaustionRecord[]>()
 
   return {
+    ...(options.allowLiveExhaustionProbe === undefined
+      ? {}
+      : { allowLiveExhaustionProbe: options.allowLiveExhaustionProbe }),
     snapshots() {
       if (snapshots !== undefined) return snapshots
       try {
@@ -191,12 +204,16 @@ export function quotaBlockDetail(
     // 但只挡这一把 Key 与这一个模型 —— 同家别的 Key/模型不受牵连。
     const record = liveExhaustion(provider.id, accountId, actualModel, context, nowMs)
     if (record !== undefined) {
-      const until = exhaustionExpiresAt(record)
-      return {
-        reason: 'quota-exhausted',
-        ...(until > 0 ? { until } : {}),
-        // 上游给了 `until` 就是它说的；没给时这个时刻来自我们的 30 分钟存活期。
-        untilSource: record.until === undefined ? 'local' : 'upstream',
+      // 充值后空池试探：调用方确认「标记够老、且这一轮是该试探了」时跳过这一层，
+      // 让这把 Key 重新进候选。成功会在请求收尾清掉标记；失败会刷新 asOf 继续挡。
+      if (context?.allowLiveExhaustionProbe?.(provider.id, actualModel) !== true) {
+        const until = exhaustionExpiresAt(record)
+        return {
+          reason: 'quota-exhausted',
+          ...(until > 0 ? { until } : {}),
+          // 上游给了 `until` 就是它说的；没给时这个时刻来自我们的 30 分钟存活期。
+          untilSource: record.until === undefined ? 'local' : 'upstream',
+        }
       }
     }
 

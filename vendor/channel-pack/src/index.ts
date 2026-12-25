@@ -1712,6 +1712,20 @@ export function apply(ctx: Context, config: {
   ): ReturnType<typeof registerBuddyLlm> => {
     // 先声明、后赋值：`isFreeModel` 是适配器实例方法，而解析函数在构造参数里。
     let adapter: ReturnType<typeof registerBuddyLlm> | undefined
+    // access_token -> accountId 的短期记忆（最近 64 条）：resolveCredential 拿到的是
+    // 哪个账号的凭据，这里直接记下来，适配器识别账号时优先查它（不依赖账号池反查，
+    // 停用账号 / 刚轮换的新 token 也能准确定位刷新目标）。
+    const tokenToAccountId = new Map<string, string>()
+    const rememberCredentialAccount = (credential: BuddyCredential, accountId: string | undefined): void => {
+      if (accountId === undefined || accountId.length === 0 || credential.access_token.length === 0) return
+      tokenToAccountId.delete(credential.access_token)
+      tokenToAccountId.set(credential.access_token, accountId)
+      while (tokenToAccountId.size > 64) {
+        const oldest = tokenToAccountId.keys().next().value
+        if (oldest === undefined) break
+        tokenToAccountId.delete(oldest)
+      }
+    }
     adapter = registerBuddyLlm(ctx, {
       credentialRef: credentialRef(product.defaultCredentialRef),
       resolveCredential: async (modelId?: string) => {
@@ -1721,6 +1735,7 @@ export function apply(ctx: Context, config: {
         const picked = await pickBuddyCredential({ product, selector, modelId, isFreeModel: free })
         if (picked.credential !== undefined) {
           if (picked.accountId !== undefined) reportLedgerAccount(product.id, picked.accountId)
+          rememberCredentialAccount(picked.credential, picked.accountId)
           return picked.credential
         }
         // 兜底：选号器给不出可用账号（例如全部余额查询失败且未锁定）时，
@@ -1728,7 +1743,9 @@ export function apply(ctx: Context, config: {
         const available = await pool.getAvailableAccount(product.id, modelId ?? '', picked.tried)
         if (available) {
           reportLedgerAccount(product.id, available.entry.id)
-          return available.credential as BuddyCredential
+          const availableCredential = available.credential as BuddyCredential
+          rememberCredentialAccount(availableCredential, available.entry.id)
+          return availableCredential
         }
         // ⚠️ 账号池里有这个产品的账号、但该模型上全部在冷却（限流 / 11140）时，
         // **不能**回落到默认单凭据 ref：池化安装根本不存在 `WORKBUDDY_ACCESS_TOKEN`
@@ -1767,6 +1784,7 @@ export function apply(ctx: Context, config: {
         return resolveBuddyCredentialByRef(product.defaultCredentialRef)
       },
       refresh: createPoolRefresh(pool, product.id, auth),
+      accountIdForCredential: credential => tokenToAccountId.get(credential.access_token),
       fetchRemoteModels: () => auth.fetchModels(pool),
       product,
       // ⚠️ 必须注入宿主的 channelFetch（绑定渠道身份）：默认的全局 fetch 会绕过
