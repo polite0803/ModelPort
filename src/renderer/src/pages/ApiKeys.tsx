@@ -204,6 +204,17 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
               {MASK_EXAMPLE_KEY} → {maskKey(MASK_EXAMPLE_KEY)}
             </span>
           </p>
+          <div className="mb-2 flex justify-end">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={toggleAllKeys}
+              disabled={apiKeys.length === 0}
+              title={allKeysVisible ? t('apiKeys.hideAllKeys') : t('apiKeys.showAllKeys')}
+            >
+              {allKeysVisible ? t('apiKeys.hideAllKeys') : t('apiKeys.showAllKeys')}
+            </Button>
+          </div>
           {apiKeys.length === 0 ? (
             <div className="text-center py-12">
               <Key className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
@@ -214,16 +225,6 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
             </div>
           ) : (
             <>
-              <div className="flex justify-end mb-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={toggleAllKeys}
-                  title={allKeysVisible ? t('apiKeys.hideAllKeys') : t('apiKeys.showAllKeys')}
-                >
-                  {allKeysVisible ? t('apiKeys.hideAllKeys') : t('apiKeys.showAllKeys')}
-                </Button>
-              </div>
               <Table>
               <TableHeader>
                 <TableRow>
@@ -253,20 +254,31 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
                             : maskKey(apiKey.key)}
                         </code>
                         <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1.5 px-2"
                           onClick={() => handleToggleVisibility(apiKey.id)}
                           title={
                             visibleKeys.has(apiKey.id)
                               ? t('apiKeys.hideKey')
                               : t('apiKeys.showKey')
                           }
+                          aria-label={
+                            visibleKeys.has(apiKey.id)
+                              ? t('apiKeys.hideKey')
+                              : t('apiKeys.showKey')
+                          }
                         >
                           {visibleKeys.has(apiKey.id) ? (
-                            <EyeOff className="h-4 w-4" />
+                            <>
+                              <EyeOff className="h-4 w-4" />
+                              <span>{t('apiKeys.hideKey')}</span>
+                            </>
                           ) : (
-                            <Eye className="h-4 w-4" />
+                            <>
+                              <Eye className="h-4 w-4" />
+                              <span>{t('apiKeys.showKey')}</span>
+                            </>
                           )}
                         </Button>
                         <Button

@@ -69,6 +69,25 @@ test('the decorative authentication switch stays retired', () => {
   }
 })
 
+test('the show/hide controls are rendered before the key list branch', () => {
+  const page = apiKeysPage()
+  const showAll = page.indexOf("t('apiKeys.showAllKeys')")
+  const emptyState = page.indexOf("t('apiKeys.noApiKeys')")
+
+  assert.ok(showAll > -1, 'the show-all/hide-all control must exist')
+  assert.ok(emptyState > -1, 'the empty state must exist')
+  assert.ok(
+    showAll < emptyState,
+    'the show-all/hide-all control must not sit inside the "has keys" branch: it stays visible (disabled) when the list is empty',
+  )
+  assert.match(page, /disabled=\{apiKeys\.length === 0\}/, 'the control must be disabled, not missing, with no keys')
+  assert.match(
+    page,
+    /aria-label=\{[\s\S]*?visibleKeys\.has\(apiKey\.id\)[\s\S]*?t\('apiKeys\.hideKey'\)[\s\S]*?t\('apiKeys\.showKey'\)/,
+    'the per-row show/hide button needs an accessible name and visible state',
+  )
+})
+
 test('both locales carry the surviving keys and drop the orphaned ones', () => {
   for (const locale of ['zh-CN', 'en-US']) {
     const messages = JSON.parse(read(`src/renderer/src/i18n/locales/${locale}.json`))
