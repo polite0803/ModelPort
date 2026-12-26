@@ -40,7 +40,7 @@ import {
   requestedModelOf,
   type RequestLogKind,
 } from './rejectionLog'
-import { anthropicErrorBody } from '../../shared/anthropicWire'
+import { anthropicErrorBody, anthropicErrorTypeOf } from '../../shared/anthropicWire'
 import { CLIENT_HEADER, clientStatsKey, identifyClient } from '../../shared/clientProfile'
 
 const SLOW_REQUEST_THRESHOLD_MS = 1500
@@ -138,6 +138,9 @@ function recordRejectedRequest(
     // be attributed to the client that sent it.
     userAgent: ctx.get('user-agent'),
     kind,
+    // The early middleware assigned the response id; the row has to carry the
+    // same value so a client quoting its X-Request-Id can find this refusal.
+    requestId: ctx.response.get('X-Request-Id') || undefined,
   })
 
   storeManager.addRequestLog(entry)
@@ -157,6 +160,49 @@ function recordRejectedRequest(
     undefined,
     clientStatsKey(client),
   )
+}
+
+/**
+ * A request body the parser rejected (bad JSON, too large, unsupported
+ * encoding) used to fall through to Koa's default error handler: plain-text
+ * `Bad Request`, no `X-Request-Id`, no request-log row, and not an OpenAI
+ * error envelope. Map it here and record it like every other pre-route refusal.
+ * Returns false for anything that is not a parser rejection so real failures
+ * keep propagating to Koa.
+ */
+function rejectMalformedBody(ctx: Context, error: unknown): boolean {
+  const status = typeof (error as { status?: unknown } | null)?.status === 'number'
+    ? (error as { status: number }).status
+    : 500
+  if (status !== 400 && status !== 413 && status !== 415) {
+    return false
+  }
+
+  const code = status === 413
+    ? 'payload_too_large'
+    : status === 415
+      ? 'unsupported_media_type'
+      : 'invalid_request_body'
+  const message = status === 413
+    ? 'Request body exceeds the 50MB limit'
+    : status === 415
+      ? 'Unsupported request body encoding'
+      : 'Request body could not be parsed'
+  const isAnthropicInbound = ctx.path === '/v1/messages' || ctx.path.startsWith('/v1/messages/')
+
+  ctx.status = status
+  ctx.body = isAnthropicInbound
+    ? anthropicErrorBody(message, anthropicErrorTypeOf(status))
+    : {
+        error: {
+          message,
+          type: 'invalid_request_error',
+          param: null,
+          code,
+        },
+      }
+  recordRejectedRequest(ctx, status, code, message)
+  return true
 }
 
 /**
@@ -200,6 +246,17 @@ export class ProxyServer {
    * Setup middleware
    */
   private setupMiddleware(): void {
+    // Every `/v1/*` response carries `X-Request-Id` (Public API Contract). Assign
+    // it before CORS/auth/body parsing so refusals that never reach a route still
+    // carry the same id they are logged under; route handlers replace it with the
+    // id of the provider attempt they record.
+    this.app.use(async (ctx, next) => {
+      if (ctx.path === '/v1' || ctx.path.startsWith('/v1/')) {
+        ctx.set('X-Request-Id', randomUUID())
+      }
+      await next()
+    })
+
     this.app.use(async (ctx, next) => {
       ctx.state.startedAt = Date.now()
       // 跨域可读只按 Origin 判（`authPolicy.resolveCorsOrigin`：只回显回环来源）。
@@ -334,11 +391,22 @@ export class ProxyServer {
       }
     })
 
-    this.app.use(bodyParser({
+    const parseBody = bodyParser({
       jsonLimit: '50mb',
       formLimit: '50mb',
       textLimit: '50mb',
-    }))
+    })
+    this.app.use(async (ctx, next) => {
+      try {
+        // Parser only: calling it with a no-op next keeps the catch limited to
+        // body-parser failures instead of swallowing every route error.
+        await parseBody(ctx, async () => {})
+      } catch (error) {
+        if (!rejectMalformedBody(ctx, error)) throw error
+        return
+      }
+      await next()
+    })
 
     this.app.use(async (ctx, next) => {
       const startTime = Date.now()

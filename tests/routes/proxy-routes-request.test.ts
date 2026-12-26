@@ -19,9 +19,9 @@
 import { test, after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 
-const PORT = 18931
+const PORT = await freePort()
 
 /** 升级安装的第一次读取：legacy config（**无** `routes` 键）+ 两个在服的自定义供应商。 */
 const harness = await bootstrapStore({

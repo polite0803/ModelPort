@@ -91,9 +91,9 @@ test('server middleware evaluates auth before body parsing and drops query keys'
     'utf8'
   )
   assert.doesNotMatch(source, /ctx\.query\.api_key/)
-  assert.doesNotMatch(source, /enableApiKey &&/)
+  assert.doesNotMatch(source, /enableApiKey/, 'the retired authentication switch must not gate auth')
   const authIndex = source.indexOf('evaluateApiKeyAuth(')
-  const bodyParserIndex = source.indexOf('this.app.use(bodyParser(')
+  const bodyParserIndex = source.indexOf('bodyParser(')
   assert.ok(authIndex > -1, 'auth middleware must call evaluateApiKeyAuth')
   assert.ok(bodyParserIndex > authIndex, 'body parser must be registered after the auth middleware')
   // 命中的 key 名要挂到 ctx.state —— 路由据此给客户端定名。

@@ -16,10 +16,10 @@ import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 
-const PORT = 18981
-const UPSTREAM_PORT = 18982
+const PORT = await freePort()
+const UPSTREAM_PORT = await freePort()
 
 type Payload = Record<string, any>
 

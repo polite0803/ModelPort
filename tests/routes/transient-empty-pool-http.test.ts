@@ -11,11 +11,10 @@
 import { test, after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 import { localDayKey } from '../../src/shared/localDay.ts'
 
-// 18947 与 completions-empty-prompt 相同，node --test 并行时互撞
-const PORT = 18954
+const PORT = await freePort()
 
 const harness = await bootstrapStore({
   initialData: {

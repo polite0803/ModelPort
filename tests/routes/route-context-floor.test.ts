@@ -18,10 +18,10 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 import { localDayKey } from '../../src/shared/localDay.ts'
 
-const PORT = 18935
+const PORT = await freePort()
 
 /**
  * 四个窗口故意拉开：1_000_000 / 128_000 / 8192 / 未标注。

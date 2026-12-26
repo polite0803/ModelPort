@@ -14,11 +14,10 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 import { localDayKey } from '../../src/shared/localDay.ts'
 
-// 18949 与 completions-output-cap 的 stub 上游相同，node --test 并行时互撞
-const PORT = 18950
+const PORT = await freePort()
 
 const harness = await bootstrapStore({
   initialData: {

@@ -15,12 +15,11 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 import { localDayKey } from '../../src/shared/localDay.ts'
 import { accountRuntime } from '../../src/main/proxy/accountRuntime.ts'
 
-// 18950 被 named-transient-empty-pool-http 占用，node --test 并行时互撞
-const PORT = 18956
+const PORT = await freePort()
 
 const harness = await bootstrapStore({
   initialData: {

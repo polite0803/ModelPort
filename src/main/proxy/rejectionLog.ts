@@ -22,6 +22,8 @@ export function buildRejectionLogEntry(input: {
   userAgent?: string
   /** Rejection kind. Only keyless capability probes are marked as non-traffic. */
   kind?: 'client' | 'probe'
+  /** The id the response already carries (`X-Request-Id`); joins the row to the reply. */
+  requestId?: string
 }): Omit<RequestLogEntry, 'id'> {
   const latency = Math.max(0, input.now - input.startedAt)
 
@@ -38,6 +40,7 @@ export function buildRejectionLogEntry(input: {
     latency,
     isStream: false,
     errorMessage: `${input.code}: ${input.message}`,
+    ...(input.requestId ? { requestId: input.requestId } : {}),
   }
 }
 

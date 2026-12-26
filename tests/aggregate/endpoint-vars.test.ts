@@ -113,12 +113,18 @@ before(async () => {
     res.writeHead(req.method === 'GET' ? getStatus : 200, { 'Content-Type': 'application/json' })
     res.end(req.method === 'POST' ? '{"id":"cmpl-1","choices":[]}' : '{"result":[]}')
   })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve())
+    server.once('error', (err) => reject(err))
+    server.listen(0, '127.0.0.1')
+  })
   port = (server.address() as AddressInfo).port
 })
 
-after(() => {
-  server?.close()
+after(async () => {
+  if (server) {
+    await new Promise<void>((resolve) => server.close(resolve))
+  }
   harness.dispose()
 })
 

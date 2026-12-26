@@ -27,10 +27,9 @@ import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 
-// 18974/18975 未被同批其它路由用例占用（node --test 并行时端口互撞过一次）。
-const PORT = 18974
+const PORT = await freePort()
 
 const SAFEGUARDS = {
   rules: ['never delete files outside the workspace'],

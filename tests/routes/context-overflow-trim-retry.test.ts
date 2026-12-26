@@ -19,10 +19,10 @@ import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 
-const PORT = 18995
-const UPSTREAM_PORT = 18996
+const PORT = await freePort()
+const UPSTREAM_PORT = await freePort()
 const MEASURED_LIMIT = 258_048
 /** 上游「真实」判决的替身：按请求体字符数判。1M 字符 ≈ 33 万估算 token。 */
 const ACCEPT_BELOW_CHARS = 900_000

@@ -16,6 +16,7 @@
  * 被测模块一律 `await import()`。
  */
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -186,6 +187,30 @@ export async function startProxy(port) {
     },
     stop: () => proxyServer.stop(),
   }
+}
+
+/**
+ * Hand out a fresh ephemeral loopback port.
+ *
+ * Test files used to hard-code ports (18931-19014) that had to be kept unique by hand
+ * across concurrently running files; one overlapping pair failed the whole gate with
+ * an unrelated `startProxy refused to start` error. Reserving a port at import time
+ * removes the collision class instead of documenting it away.
+ */
+export async function freePort() {
+  const probe = createServer()
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = probe.address()
+  if (address === null || typeof address === 'string') {
+    await new Promise((resolve) => probe.close(() => resolve()))
+    throw new Error('[harness] could not reserve a loopback port')
+  }
+  const { port } = address
+  await new Promise((resolve) => probe.close(() => resolve()))
+  return port
 }
 
 /** 进程退出时回收所有 harness 临时目录（Windows 上 rmSync 偶发 EBUSY，忽略即可）。 */

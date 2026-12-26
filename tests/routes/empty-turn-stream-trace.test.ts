@@ -21,11 +21,10 @@ import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 
-const PORT = 18961
-// 18963 与 management-backup-export 的代理端口相同，node --test 并行时互撞
-const UPSTREAM_PORT = 18953
+const PORT = await freePort()
+const UPSTREAM_PORT = await freePort()
 
 type Payload = Record<string, any>
 

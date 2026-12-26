@@ -833,6 +833,10 @@ class StoreManager {
       // The session table (and the delete-after-chat switch that configured it) was
       // retired with it: nothing populated the table, so the switch never had an effect.
       'sessionConfig',
+      // The "enable API Key authentication" switch never reached an auth decision:
+      // authentication is on exactly when at least one enabled key exists. Keeping the
+      // field made the console show a state that contradicted the running policy.
+      'enableApiKey',
     ]) {
       delete (normalized as unknown as Record<string, unknown>)[retiredKey]
     }

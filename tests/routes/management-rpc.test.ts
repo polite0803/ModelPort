@@ -9,11 +9,11 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 import { registerMainHandler, setIpcTransport } from '../../src/main/ipc/registry.ts'
 import { IpcChannels } from '../../src/main/ipc/channels.ts'
 
-const PORT = 18973
+const PORT = await freePort()
 const SECRET = 'mgmt_rpc_test_secret'
 
 const harness = await bootstrapStore({

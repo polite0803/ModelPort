@@ -1,9 +1,9 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 
-const PORT = 18979
+const PORT = await freePort()
 const SECRET = 'compression_economics_secret'
 
 const harness = await bootstrapStore({

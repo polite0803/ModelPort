@@ -2571,7 +2571,7 @@ would flush the log list.
   `invalid_api_key` and remains in the error count. `GET /health` is the keyless liveness probe
   the console's TLS handshake check uses, so opening the certificate panel does not generate a
   keyless `/v1/models` rejection.
-- Config writes validate `apiKeys`, `proxyHost`, `enableApiKey`; `/v1/management/proxy/start` and
+- Config writes validate `apiKeys`, `proxyHost`; `/v1/management/proxy/start` and
   `/restart` reject non-loopback hosts with `invalid_host`.
 - Errors use OpenAI shapes: 401/403 → `authentication_error`, 429 → `rate_limit_error` plus
   `Retry-After` (and the account is penalised), other 4xx → `invalid_request_error`, 5xx →
@@ -2740,6 +2740,12 @@ would flush the log list.
   additive `x_modelport_tool_violation: "required"` field on the finish chunk (clients that ignore
   it see an unchanged stream).
 - Every `/v1/*` response carries `X-Request-Id`; it matches the request log row.
+  The id is assigned before CORS/auth/body parsing, so refusals that never reach a route
+  (401/405/429, malformed or oversized bodies) carry it too and their model-API request-log row
+  stores the same value. `/v1/models` and `/v1/models/:model` carry it on both the
+  OpenAI and Anthropic shapes. Body-parser refusals answer with the OpenAI error
+  envelope (Anthropic envelope on `/v1/messages*`) instead of Koa's plain-text
+  `Bad Request`.
 - Response headers that carry dynamic text (the `auto` winner in `X-ModelPort-Route` via
   `utils/headerValue.ts::routeHeaderValue`, `X-ModelPort-Aggregate-Chain`) go through
   `toHeaderValue`. Node validates header values as Latin-1 and throws `ERR_INVALID_CHAR`

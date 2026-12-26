@@ -9,10 +9,10 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 
-const PORT = 18983
-const UPSTREAM_PORT = 18984
+const PORT = await freePort()
+const UPSTREAM_PORT = await freePort()
 
 const DSML = [
   '',

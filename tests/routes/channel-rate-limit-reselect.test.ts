@@ -19,10 +19,9 @@
 import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 
-// 与 `account-channel-served-precheck-named` 的 18998 错开：全量测试是多文件并发跑的。
-const PORT = 19004
+const PORT = await freePort()
 
 const harness = await bootstrapStore({
   initialData: {

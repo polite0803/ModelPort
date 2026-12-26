@@ -10,9 +10,9 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:net'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 
-const PORT = 18977
+const PORT = await freePort()
 
 const harness = await bootstrapStore({
   initialData: {
@@ -51,7 +51,7 @@ test('a refused start leaves no residue: the same process can bind the port agai
     try {
       await assert.rejects(
         startProxy(PORT),
-        /refused to start on 127\.0\.0\.1:18977/,
+        new RegExp(`refused to start on 127\\.0\\.0\\.1:${PORT}`),
         `cycle ${cycle}: an occupied port must surface as a refusal, not a hang`,
       )
     } finally {

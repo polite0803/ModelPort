@@ -51,7 +51,7 @@ function generateId(): string {
 const MASK_EXAMPLE_KEY = 'sk-1234567890abcdef1234567890abcdef1234567890abcdef'
 
 export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { config, updateConfig, fetchConfig } = useSettingsStore()
   const [showAddDialog, setShowAddDialog] = useState(false)
   const [newKeyName, setNewKeyName] = useState('')
@@ -63,6 +63,10 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
   }, [fetchConfig])
 
   const apiKeys = config?.apiKeys || []
+  // Mirrors `requiresApiKey()`: authentication is on exactly when at least one
+  // enabled, non-empty key exists. There is no separate switch to misrepresent.
+  const authActive = apiKeys.some(k => k.enabled && typeof k.key === 'string' && k.key.length > 0)
+  const allKeysVisible = apiKeys.length > 0 && apiKeys.every(k => visibleKeys.has(k.id))
 
   const handleToggleEnabled = async (keyId: string, enabled: boolean) => {
     const updatedKeys = apiKeys.map(k => 
@@ -129,16 +133,12 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
     setVisibleKeys(newVisible)
   }
 
-  const handleToggleGlobalEnabled = async (enabled: boolean) => {
-    await updateConfig({ enableApiKey: enabled })
-    toast({
-      title: enabled ? t('apiKeys.authEnabled') : t('apiKeys.authDisabled'),
-      description: enabled ? t('apiKeys.authEnabled') : t('apiKeys.authDisabled'),
-    })
+  const toggleAllKeys = () => {
+    setVisibleKeys(allKeysVisible ? new Set() : new Set(apiKeys.map(k => k.id)))
   }
 
   const formatDate = (timestamp: number) => {
-    return new Date(timestamp).toLocaleString('zh-CN', {
+    return new Date(timestamp).toLocaleString(i18n.resolvedLanguage ?? i18n.language ?? undefined, {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -148,7 +148,8 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
   }
 
   const maskKey = (key: string) => {
-    if (key.length <= 10) return key
+    if (key.length === 0) return ''
+    if (key.length <= 10) return '****'
     return key.substring(0, 7) + '****' + key.substring(key.length - 4)
   }
 
@@ -174,19 +175,9 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center justify-between">
-            <div className="space-y-0.5">
-              <Label htmlFor="global-enable">{t('apiKeys.enableApiKeyAuth')}</Label>
-              <p className="text-sm text-muted-foreground">
-                {t('apiKeys.currentStatus')}: {config?.enableApiKey ? t('common.enabled') : t('common.disabled')}
-              </p>
-            </div>
-            <Switch
-              id="global-enable"
-              checked={config?.enableApiKey || false}
-              onCheckedChange={handleToggleGlobalEnabled}
-            />
-          </div>
+          <p className="text-sm text-muted-foreground">
+            {t('apiKeys.currentStatus')}: {authActive ? t('common.enabled') : t('common.disabled')}
+          </p>
         </CardContent>
       </Card>
 
@@ -222,7 +213,18 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
               </p>
             </div>
           ) : (
-            <Table>
+            <>
+              <div className="flex justify-end mb-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={toggleAllKeys}
+                  title={allKeysVisible ? t('apiKeys.hideAllKeys') : t('apiKeys.showAllKeys')}
+                >
+                  {allKeysVisible ? t('apiKeys.hideAllKeys') : t('apiKeys.showAllKeys')}
+                </Button>
+              </div>
+              <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('apiKeys.name')}</TableHead>
@@ -246,8 +248,8 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
                             visibleKeys.has(apiKey.id) ? 'select-all' : 'select-none'
                           }`}
                         >
-                          {visibleKeys.has(apiKey.id) 
-                            ? apiKey.key 
+                          {visibleKeys.has(apiKey.id)
+                            ? apiKey.key
                             : maskKey(apiKey.key)}
                         </code>
                         <Button
@@ -255,6 +257,11 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
                           size="icon"
                           className="h-8 w-8"
                           onClick={() => handleToggleVisibility(apiKey.id)}
+                          title={
+                            visibleKeys.has(apiKey.id)
+                              ? t('apiKeys.hideKey')
+                              : t('apiKeys.showKey')
+                          }
                         >
                           {visibleKeys.has(apiKey.id) ? (
                             <EyeOff className="h-4 w-4" />
@@ -305,7 +312,8 @@ export default function ApiKeysPage({ embedded = false }: { embedded?: boolean }
                   </TableRow>
                 ))}
               </TableBody>
-            </Table>
+              </Table>
+            </>
           )}
         </CardContent>
       </Card>

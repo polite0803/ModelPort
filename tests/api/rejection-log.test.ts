@@ -36,6 +36,21 @@ test('a refused request is logged as an error row that says why', () => {
   assert.match(entry.errorMessage ?? '', /^method_not_allowed: Method Not Allowed/)
   assert.equal(
     buildRejectionLogEntry({
+      method: 'POST',
+      path: '/v1/models',
+      statusCode: 405,
+      code: 'method_not_allowed',
+      message: 'Method Not Allowed: POST /v1/models.',
+      startedAt: today.start + 1000,
+      now: today.start + 1260,
+      model: 'Qwen3.8-Flash',
+      requestId: 'chatcmpl-test-id',
+    }).requestId,
+    'chatcmpl-test-id',
+    'a pre-route refusal row must carry the id its response header already sent',
+  )
+  assert.equal(
+    buildRejectionLogEntry({
       method: 'GET',
       path: '/v1/models',
       statusCode: 401,

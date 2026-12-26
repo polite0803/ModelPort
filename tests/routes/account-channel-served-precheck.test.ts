@@ -22,9 +22,9 @@
 import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 
-const PORT = 18997
+const PORT = await freePort()
 
 const harness = await bootstrapStore({
   initialData: {

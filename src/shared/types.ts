@@ -1335,7 +1335,6 @@ export interface AppConfig {
    */
   defaultMaxOutputTokens?: number
   apiKeys: ApiKey[]
-  enableApiKey: boolean
   oauthProxyMode: 'system' | 'none'
   managementApi: ManagementApiConfig
   contextManagement?: unknown
@@ -2436,7 +2435,6 @@ export interface ConfigUpdateRequest {
   requestLogConfig?: Partial<RequestLogConfig>
   requestTimeout?: number
   retryCount?: number
-  enableApiKey?: boolean
   oauthProxyMode?: 'system' | 'none'
   managementApi?: ManagementApiConfig
   autoRouting?: Partial<AutoRoutingConfig>

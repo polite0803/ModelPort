@@ -51,6 +51,24 @@ test('no renderer-only security switch can come back', () => {
   assert.match(dataManagement, /updateRequestLogConfig\(\{ redactSensitiveData: checked \}\)/)
 })
 
+test('the decorative authentication switch stays retired', () => {
+  const page = apiKeysPage()
+  assert.doesNotMatch(page, /enableApiKey/, 'the switch never reached an auth decision and must stay gone')
+  assert.doesNotMatch(page, /enableApiKeyAuth/)
+  assert.doesNotMatch(
+    read('src/shared/types.ts'),
+    /enableApiKey\??:/,
+    'the config contract must not keep advertising the retired field',
+  )
+
+  for (const locale of ['zh-CN', 'en-US']) {
+    const messages = JSON.parse(read(`src/renderer/src/i18n/locales/${locale}.json`))
+    for (const key of ['enableApiKeyAuth', 'authEnabled', 'authDisabled']) {
+      assert.equal(messages.apiKeys?.[key], undefined, `${locale} still carries apiKeys.${key}`)
+    }
+  }
+})
+
 test('both locales carry the surviving keys and drop the orphaned ones', () => {
   for (const locale of ['zh-CN', 'en-US']) {
     const messages = JSON.parse(read(`src/renderer/src/i18n/locales/${locale}.json`))

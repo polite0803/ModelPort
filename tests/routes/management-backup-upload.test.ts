@@ -9,10 +9,10 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync } from 'node:fs'
 
-import { bootstrapStore, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, startProxy } from './harness.mjs'
 import { BACKUP_FORMAT, BACKUP_VERSION, type BackupBundle } from '../../src/shared/backup.ts'
 
-const PORT = 18962
+const PORT = await freePort()
 const SECRET = 'mgmt_upload_test_secret'
 
 const harness = await bootstrapStore({

@@ -3,15 +3,13 @@ import assert from 'node:assert/strict'
 
 import { localDayKey } from '../../src/shared/localDay.ts'
 
-const { bootstrapStore, startProxy } = await import('../routes/harness.mjs')
+const { bootstrapStore, freePort, startProxy } = await import('../routes/harness.mjs')
 
 const TODAY = localDayKey(Date.now())
 
-// 固定端口：harness 的 startProxy 不接受 0（要一个真的监听端口）。
-// 端口号必须与其它 e2e 文件错开：全量测试是多文件并发跑的，撞端口会让**对方**
-// 的 startProxy 直接失败（2026-11-17：本文件占了 18971，`responses-inbound` 也用它，
-// 门禁因此红了一条与本次改动无关的用例）。现取已用区间（18931–19004）之外的号。
-const PORT = 19014
+// A fresh port per file: node --test runs files in parallel, so a hand-picked
+// fixed port collides with another file's proxy or stub upstream.
+const PORT = await freePort()
 
 /**
  * 端到端：真 HTTP 请求 → 鉴权中间件 → 路由 → 日志行与按天账本。

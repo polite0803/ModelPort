@@ -376,8 +376,6 @@ export interface AppConfig {
   defaultMaxOutputTokens?: number
   /** API Key list */
   apiKeys: ApiKey[]
-  /** Whether to enable API Key authentication */
-  enableApiKey: boolean
   /** OAuth proxy mode: 'system' uses system proxy, 'none' disables proxy */
   oauthProxyMode: 'system' | 'none'
   /** Management API configuration */
@@ -1030,7 +1028,6 @@ export const DEFAULT_CONFIG: AppConfig = {
   requestTimeout: 60000,
   retryCount: 3,
   apiKeys: [],
-  enableApiKey: false,
   oauthProxyMode: 'system',
   managementApi: DEFAULT_MANAGEMENT_API_CONFIG,
   contextManagement: DEFAULT_CONTEXT_MANAGEMENT_CONFIG,

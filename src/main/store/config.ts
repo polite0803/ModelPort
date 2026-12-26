@@ -307,10 +307,6 @@ export class ConfigManager {
 
     errors.push(...validateHttpsConfig(config))
 
-    if (config.enableApiKey !== undefined && typeof config.enableApiKey !== 'boolean') {
-      errors.push('enableApiKey must be a boolean')
-    }
-
     if (config.apiKeys !== undefined) {
       if (!Array.isArray(config.apiKeys)) {
         errors.push('apiKeys must be an array')

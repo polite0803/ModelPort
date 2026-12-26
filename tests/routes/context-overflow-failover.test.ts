@@ -19,10 +19,10 @@ import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 
-import { bootstrapStore, loadModule, startProxy } from './harness.mjs'
+import { freePort, bootstrapStore, loadModule, startProxy } from './harness.mjs'
 
-const PORT = 18991
-const UPSTREAM_PORT = 18992
+const PORT = await freePort()
+const UPSTREAM_PORT = await freePort()
 
 type UpstreamMode = 'ok' | 'overflow' | 'generic400' | 'reasoning400'
 let mode: UpstreamMode = 'ok'
