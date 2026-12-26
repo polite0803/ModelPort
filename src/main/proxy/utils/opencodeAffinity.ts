@@ -73,6 +73,39 @@ export function isOpencodeUpstream(baseUrl: string | undefined): boolean {
   }
 }
 
+/**
+ * 通用 SDK / HTTP 库的 User-Agent 名字。OpenCode Go 文档要求客户端用自己的产品
+ * UA（例如 `my-coding-agent/1.0`），不要用这类库名；其中 `Python-urllib` 还会被
+ * opencode.ai 前面的 Cloudflare 机器人规则直接 403。
+ */
+const GENERIC_USER_AGENT = /^(?:axios|node|node-fetch|undici|got|superagent|python-requests|python-urllib|urllib3|httpx|aiohttp|httpcore|openai|anthropic|go-http-client|okhttp|java|apache-httpclient|curl|wget|postmanruntime|insomnia|bun|deno|reqwest|libwww-perl|winhttp|microsoft-cryptoapi|powershell|guzzlehttp|faraday|restsharp|dotnet-http|restclient)(?:[\s/;-]|$)/i
+
+/**
+ * 给发往 OpenCode 的请求补一个合规的 User-Agent。
+ *
+ * 真实 coding agent 自己发来的 UA 由 `clientShapeHeaders` 原样转入，这里保留；调用方
+ * 没发 UA（出站会是 axios 的默认 UA）或只发了通用 SDK / HTTP 库名字时，换成网关自己
+ * 的 `ModelPort/<version>` —— 这仍是真实身份，不是冒充 OpenCode 客户端。只作用于
+ * `opencode.ai` 及其子域；其它上游不碰。
+ */
+export function ensureOpencodeUserAgent(
+  headers: Record<string, string>,
+  baseUrl: string | undefined,
+  version: string = '',
+): void {
+  if (!isOpencodeUpstream(baseUrl)) return
+
+  const names = Object.keys(headers).filter(name => name.toLowerCase() === 'user-agent')
+  const values = names
+    .map(name => headers[name]?.trim() ?? '')
+    .filter(value => value !== '')
+  // 只要还有一个像样的客户端 UA，就让它继续代表用户；只替换纯库名/缺失的情况。
+  if (values.some(value => !GENERIC_USER_AGENT.test(value))) return
+
+  for (const name of names) delete headers[name]
+  headers['user-agent'] = version === '' ? 'ModelPort' : `ModelPort/${version}`
+}
+
 /** 直连 `/v1/chat/completions` 时，从 body 里找客户端声明的会话标识。 */
 function clientConversationValue(request: unknown): string {
   if (request === null || typeof request !== 'object') return ''

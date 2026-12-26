@@ -22,6 +22,7 @@ import { bootstrapStore, loadModule } from '../routes/harness.mjs'
 
 const { getAggregateEntry } = await loadModule('main/providers/aggregate/registry.ts')
 const { aggregateProviderManager } = await loadModule('main/providers/aggregate/manager.ts')
+const { requestForwarder } = await loadModule('main/proxy/forwarder.ts')
 
 const AFFINITY_HEADERS = [
   'x-opencode-session',
@@ -134,6 +135,11 @@ test('testModel against an opencode upstream sends the four same-value affinity 
     assert.equal(post.headers[forbidden], undefined, `${forbidden} must not be sent`)
   }
   assert.equal(post.headers.authorization, 'Bearer sk-oc-test')
+  assert.match(
+    String(post.headers['user-agent'] ?? ''),
+    /^ModelPort(\/|$)/,
+    'OpenCode test requests must identify with a non-generic UA, not axios/…',
+  )
 })
 
 test('the affinity value is stable for the same account across calls', async () => {
@@ -164,4 +170,77 @@ test('testModel against a non-opencode upstream sends no affinity headers', asyn
   for (const name of AFFINITY_HEADERS) {
     assert.equal(seenPosts[0].headers[name], undefined, `${name} must not be sent to a non-opencode upstream`)
   }
+})
+
+test('the forwarder sends the affinity headers and a compliant UA on OpenCode hosts', async () => {
+  const provider = {
+    id: 'oc-forward-test',
+    name: 'OpenCode Go Forward Test',
+    type: 'aggregate',
+    aggregateId: 'opencode_go',
+    authType: 'token',
+    apiEndpoint: ocBaseAt('/zen/go/v1'),
+    chatPath: '/chat/completions',
+    headers: {},
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 2,
+    supportedModels: [chatModel],
+    modelMappings: {},
+  } as never
+  const account = {
+    id: 'oc-forward-acct',
+    providerId: 'oc-forward-test',
+    name: 'oc forward key',
+    credentials: { apiKey: 'sk-oc-test' },
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 2,
+  } as never
+  const request = {
+    model: chatModel,
+    messages: [{ role: 'user', content: 'ping' }],
+    stream: false,
+    requestId: 'oc-forward-test',
+  } as never
+  const contextWith = (clientUserAgent?: string) => ({
+    requestId: 'oc-forward-test',
+    providerId: 'oc-forward-test',
+    accountId: 'oc-forward-acct',
+    model: chatModel,
+    actualModel: chatModel,
+    startTime: Date.now(),
+    isStream: false,
+    ...(clientUserAgent === undefined ? {} : { clientUserAgent }),
+  })
+
+  seenPosts = []
+  await requestForwarder.forwardChatCompletion(
+    request, account, provider, chatModel, contextWith(), { maxRetries: 0 },
+  )
+  assert.equal(seenPosts.length, 1)
+  affinityValueOf(seenPosts[0].headers)
+  assert.match(String(seenPosts[0].headers['user-agent'] ?? ''), /^ModelPort(\/|$)/)
+
+  seenPosts = []
+  await requestForwarder.forwardChatCompletion(
+    request, account, provider, chatModel, contextWith('Python-urllib/3.13'), { maxRetries: 0 },
+  )
+  assert.equal(seenPosts.length, 1)
+  assert.match(
+    String(seenPosts[0].headers['user-agent'] ?? ''),
+    /^ModelPort(\/|$)/,
+    'a generic library UA must not be forwarded to OpenCode',
+  )
+
+  seenPosts = []
+  await requestForwarder.forwardChatCompletion(
+    request, account, provider, chatModel, contextWith('claude-cli/2.1.4 (external, cli)'), { maxRetries: 0 },
+  )
+  assert.equal(seenPosts.length, 1)
+  assert.equal(
+    seenPosts[0].headers['user-agent'],
+    'claude-cli/2.1.4 (external, cli)',
+    'a real coding-agent UA must be preserved',
+  )
 })

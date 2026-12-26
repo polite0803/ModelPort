@@ -124,7 +124,8 @@ import { dispatchLedger } from './dispatchLedger.ts'
 import { FIRST_ATTEMPT_CAP_MS, MIN_REMAINING_FOR_NEXT_ATTEMPT_MS, planAttemptDeadline, planFirstEventWait, planForwardRetries, planInboundGrace, planRecoveryWaitMs, SINGLE_CANDIDATE_FIRST_EVENT_CAP_MS, sleep } from './retryPolicy'
 import { stripUnsupportedForBuiltin } from './parameterPolicy'
 import { ensureAnthropicOutputCap, outputCapFallbackOf } from './utils/outputCap.ts'
-import { opencodeAffinityHeaders } from './utils/opencodeAffinity.ts'
+import { ensureOpencodeUserAgent, opencodeAffinityHeaders } from './utils/opencodeAffinity.ts'
+import { getHost, isHostBound } from '../runtime/host'
 import {
   createContextManagementService,
   estimateToolDefinitionsTokens,
@@ -2020,6 +2021,7 @@ export class RequestForwarder {
       clientSession,
     })
     if (affinity !== undefined) Object.assign(headers, affinity)
+    ensureOpencodeUserAgent(headers, provider.apiEndpoint, isHostBound() ? getHost().getVersion() : '')
 
     return headers
   }

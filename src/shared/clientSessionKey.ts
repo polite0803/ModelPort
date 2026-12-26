@@ -20,7 +20,8 @@
  * 那条腿没有回环头也认得出会话；Anthropic 侧的 `metadata.user_id` **不进** chat body
  * （它被透传成 `user` 时把 OVH 打成过 400），所以对那条腿回环头是唯一载体。
  * 直接打 `/v1/chat/completions` 的客户端走回环之后的优先级：
- * `prompt_cache_key` → `user` → `metadata.user_id` → 请求头 `session_id` 取第一个非空。
+ * `prompt_cache_key` → `user` → `metadata.user_id` → OpenCode 的 `x-opencode-session`
+ * → 请求头 `session_id` 取第一个非空。
  * 刻意不收 `installation_id` / `window-id` 这类**比会话更粗**的标识：那会把同一
  * 窗口里的两段不同对话钉到同一个候选上，比原来的问题更糟。
  *
@@ -83,6 +84,11 @@ export function clientSessionKey(input: { body?: unknown; headers?: Headers }): 
     ? textOf((metadata as Record<string, unknown>).user_id)
     : ''
   if (metadataUser !== '') return { value: metadataUser, source: 'metadata_user_id' }
+
+  // OpenCode / OpenClaw / Hermes / MiMo Code 等客户端按 OpenCode Go 文档发这个头；
+  // 它本身就是会话粒度的稳定标识，且入向协议经回环头带给 chat 时也认（见上）。
+  const opencodeSession = headerOf(input.headers, 'x-opencode-session')
+  if (opencodeSession !== '') return { value: opencodeSession, source: 'session_id_header' }
 
   const header = headerOf(input.headers, 'session_id')
   if (header !== '') return { value: header, source: 'session_id_header' }

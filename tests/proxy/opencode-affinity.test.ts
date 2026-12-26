@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 
 import { clientSessionKey } from '../../src/shared/clientSessionKey.ts'
 import {
+  ensureOpencodeUserAgent,
   isOpencodeUpstream,
   opencodeAffinityHeaders,
   opencodeAffinityValue,
@@ -57,6 +58,30 @@ test('非 OpenCode 上游返回 undefined（调用方原样发）', () => {
     opencodeAffinityHeaders({ baseUrl: 'https://api.deepseek.com/v1', accountId: 'a', request: {} }),
     undefined,
   )
+})
+
+test('OpenCode 上游的 UA：保留真实客户端，缺失或通用库名换成网关自己的 UA', () => {
+  const coding = { 'user-agent': 'claude-cli/2.1.4 (external, cli)' }
+  ensureOpencodeUserAgent(coding, GO)
+  assert.equal(coding['user-agent'], 'claude-cli/2.1.4 (external, cli)')
+
+  const codex = { 'User-Agent': 'codex_cli_rs/0.9.0' }
+  ensureOpencodeUserAgent(codex, GO)
+  assert.equal(codex['User-Agent'], 'codex_cli_rs/0.9.0')
+
+  for (const generic of ['axios/1.12.2', 'node', 'undici', 'Python-urllib/3.13', 'OpenAI/Python 1.50.0']) {
+    const headers = { 'user-agent': generic }
+    ensureOpencodeUserAgent(headers, GO)
+    assert.match(headers['user-agent'] ?? '', /^ModelPort(\/|$)/, `generic UA ${generic} must be replaced`)
+  }
+
+  const missing: Record<string, string> = {}
+  ensureOpencodeUserAgent(missing, GO)
+  assert.match(missing['user-agent'] ?? '', /^ModelPort(\/|$)/, 'a missing UA must still identify the gateway')
+
+  const other = { 'user-agent': 'axios/1.12.2' }
+  ensureOpencodeUserAgent(other, 'https://api.deepseek.com/v1')
+  assert.equal(other['user-agent'], 'axios/1.12.2', 'other upstreams keep the forwarded client UA')
 })
 
 test('会话标识优先，且同一会话可重复派生（无跨请求状态）', () => {
@@ -173,4 +198,5 @@ test('接线门：buildHeaders 的两个调用点都把 request 传进去', () =
     assert.match(call, /context\.clientSession/, `${call} must pass the resolved client session for affinity`)
   }
   assert.match(source, /opencodeAffinityHeaders\(\{[\s\S]*?clientSession,/)
+  assert.match(source, /ensureOpencodeUserAgent\(headers, provider\.apiEndpoint,/)
 })

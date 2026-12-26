@@ -57,6 +57,28 @@ test('头名下划线与连字符两种拼法都认（带下划线的头会被�
   )
 })
 
+test('OpenCode 的 x-opencode-session 头可作会话标识，并优先于通用 session_id', () => {
+  assert.deepEqual(
+    clientSessionKey({ body: {}, headers: { 'x-opencode-session': 'oc-sess-1' } }),
+    { value: 'oc-sess-1', source: 'session_id_header' },
+  )
+  assert.deepEqual(
+    clientSessionKey({
+      body: {},
+      headers: { 'x-opencode-session': 'oc-sess-1', session_id: 'generic-1' },
+    }),
+    { value: 'oc-sess-1', source: 'session_id_header' },
+  )
+  // Body fields still take precedence over the provider-specific header.
+  assert.deepEqual(
+    clientSessionKey({
+      body: { prompt_cache_key: 'cache-1' },
+      headers: { 'x-opencode-session': 'oc-sess-2' },
+    }),
+    { value: 'cache-1', source: 'prompt_cache_key' },
+  )
+})
+
 // 入向协议那条链上 chat 侧拿到的是回环头，不是原始 body：`/v1/responses` 已经解析过
 // 一次。这里钉「头优先」，两处判断才会漂向同一份而不是各说各话。
 test('回环头压过 body：入向协议解析过一次的结果不再重算', () => {

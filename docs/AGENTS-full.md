@@ -1460,8 +1460,9 @@ round-trip per turn, because the aggregate lane never sent the header at all
 (`forwarder.ts::buildHeaders` had no request in scope). `src/main/proxy/utils/opencodeAffinity.ts`
 sends the four same-value headers the endpoint names (`x-opencode-session`, `x-opencode-session-id`,
 `x-session-affinity`, `x-session-id`), keyed on the **client's own** conversation identity where it
-declared one (`prompt_cache_key` -> `user` -> `metadata.user_id`, the same precedence as
-`clientSessionKey`) and falling back to a per-account value, because "cannot be routed efficiently" is
+declared one (`prompt_cache_key` -> `user` -> `metadata.user_id` -> `x-opencode-session` -> generic
+`session_id`, the same precedence as `clientSessionKey`) and falling back to a per-account value,
+because "cannot be routed efficiently" is
 an affinity request - a fresh random id per call would split one conversation into N sessions and
 defeat the thing the header is for. Both branches are pure hashes, so there is **no cross-request cache**
 to bound or leak. Two limits, both measured rather than assumed (a five-variant probe against
@@ -1475,6 +1476,14 @@ gate is cleared and what remains is an account entitlement we cannot and do not 
 `tests/proxy/opencode-affinity.test.ts` (host matching incl. `notopencode.ai` / `opencode.ai.example.com`
 false positives, the four headers carrying one value, the identity headers asserted **absent**, value
 stability and precedence, and a source pin that both `buildHeaders` call sites pass `request`).
+The outbound UA is still the caller's own when it sent one (`clientShape`); when the caller sent no UA
+or only a generic SDK / HTTP-library name (`axios`, `node`, `undici`, `Python-urllib`, ...), requests
+to `*.opencode.ai` carry `ModelPort/<host version>` instead. Real coding-agent UAs (Claude Code,
+Codex, OpenCode, ...) are preserved. This satisfies the OpenCode Go docs' "identify with your own user
+agent" instruction and avoids the edge rule that rejects `Python-urllib`; `x-opencode-session` sent by
+an inbound client is also accepted by `clientSessionKey` (ahead of a generic `session_id`), so
+OpenCode-native clients keep per-conversation affinity instead of collapsing to the account fallback.
+Pinned by `tests/proxy/opencode-affinity.test.ts` and `tests/shared/client-session-key.test.ts`.
 
 **The aggregate model-test lane sends the same headers.** The console's per-model "test" button goes
 through `aggregateProviderManager.testModel` → `buildChatHeaders`, not the forwarder - and until
@@ -1483,7 +1492,9 @@ with the same 400 `MissingSessionID` before the key was even examined (35/35 on 
 `buildChatHeaders` now appends `opencodeAffinityHeaders({ baseUrl: <the expanded request URL>,
 accountId })` - the account-level branch of the same derivation, since a test has no client
 conversation in scope, and the expanded URL (not the catalogue's `baseUrl`) decides host matching,
-so a user-overridden base stays honest. Pinned by `tests/aggregate/opencode-test-affinity.test.ts`
+so a user-overridden base stays honest. `buildProbeHeaders` / `buildChatHeaders` also apply the same
+host-gated `ensureOpencodeUserAgent`, so a model test with no caller UA sends `ModelPort/<version>`
+instead of axios's generic default. Pinned by `tests/aggregate/opencode-test-affinity.test.ts`
 (headers present and same-value on an `opencode.ai`-hosted local stand-in via a `dns.lookup` patch,
 identity headers absent, value stable across calls, and **no** affinity headers on a non-opencode
 upstream). The catalogue side moved the same day: the `opencode_go` baseline was refreshed to the

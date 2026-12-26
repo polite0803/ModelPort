@@ -21,7 +21,8 @@ import { MODELS_DEV_URL, listModelsDevModels, planSyncModelIds } from '../../../
 import { fetchArkAgentPlanModels, volcengineAccessKeyFromEnv } from './volcenginePlanCatalog'
 import { aggregateCostOf } from '../../../shared/aggregateCost.ts'
 import { getAggregateQuota } from '../../../shared/aggregateQuota.ts'
-import { opencodeAffinityHeaders } from '../../proxy/utils/opencodeAffinity'
+import { ensureOpencodeUserAgent, opencodeAffinityHeaders } from '../../proxy/utils/opencodeAffinity'
+import { getHost, isHostBound } from '../../runtime/host'
 import AccountManager from '../../store/accounts'
 import { storeManager } from '../../store/store'
 import type { Account, Provider } from '../../store/types'
@@ -1526,6 +1527,7 @@ class AggregateProviderManager {
     if (entry.wire === 'anthropic-messages') {
       headers['anthropic-version'] = provider.headers?.['anthropic-version'] || '2023-06-01'
     }
+    ensureOpencodeUserAgent(headers, provider.apiEndpoint, isHostBound() ? getHost().getVersion() : '')
     return headers
   }
 
@@ -1542,7 +1544,7 @@ class AggregateProviderManager {
     account?: Account,
     requestUrl?: string,
   ): Record<string, string> {
-    return {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...this.buildProbeHeaders(entry, provider, account?.credentials.apiKey),
       ...opencodeAffinityHeaders({
@@ -1550,6 +1552,13 @@ class AggregateProviderManager {
         accountId: account?.id,
       }),
     }
+    // 模型测试没有入站客户端；非 OpenCode 上游不碰 UA。
+    ensureOpencodeUserAgent(
+      headers,
+      requestUrl ?? provider.apiEndpoint,
+      isHostBound() ? getHost().getVersion() : '',
+    )
+    return headers
   }
 
   /** 已存 Key 的展示列表：密钥只以掩码出现，状态与最近使用时间照实给出。 */
