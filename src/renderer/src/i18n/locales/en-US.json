@@ -1901,7 +1901,11 @@
         "statusError": "Check failed",
         "missingVar": "{{label}} missing (re-add the same key to fill it)",
         "lastUsed": "Last used {{time}}",
-        "quota": "Declared quota (layer 5: the plan windows you wrote down)"
+        "quota": "Declared quota (layer 5: the plan windows you wrote down)",
+        "show": "Show key",
+        "hide": "Hide key",
+        "showAll": "Show all",
+        "hideAll": "Hide all"
       },
       "endpoint": {
         "title": "Endpoint",

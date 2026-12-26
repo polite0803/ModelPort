@@ -146,6 +146,8 @@ export const IpcChannels = {
   // 写一把 Key 的声明额度（第五层证据）：聚合详情页就地编辑，不跳供应商页。
   AGGREGATE_SET_KEY_QUOTA: 'aggregate:setKeyQuota',
   AGGREGATE_VALIDATE_KEY: 'aggregate:validateKey',
+  // 用户点「显示密钥」时才取这一把的明文，不随 aggregate:detail 下发、不落日志。
+  AGGREGATE_REVEAL_KEY: 'aggregate:revealKey',
   AGGREGATE_ADD_MODEL: 'aggregate:addModel',
   AGGREGATE_REMOVE_MODEL: 'aggregate:removeModel',
   AGGREGATE_SET_MODEL_ENABLED: 'aggregate:setModelEnabled',

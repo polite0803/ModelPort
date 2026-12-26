@@ -8,6 +8,8 @@ import {
   CircleAlert,
   Coins,
   Gauge,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   Plus,
@@ -607,7 +609,13 @@ function KeysCard(props: {
   /** 正在就地编辑声明额度的那把 Key（一次只编辑一把：同一时间只有一份草稿）。 */
   const [editingQuotaId, setEditingQuotaId] = useState<string | null>(null)
   const [quotaDraft, setQuotaDraft] = useState<DeclaredQuotaLimit[]>([])
+  /** 仅内存中按需持有的明文 Key：点「显示」才向主进程逐把取，切换渠道立刻清空。 */
+  const [revealedKeys, setRevealedKeys] = useState<Record<string, string>>({})
   const templateApi = useDeclaredQuotaTemplates()
+
+  useEffect(() => {
+    setRevealedKeys({})
+  }, [entry.id])
 
   if (entry.authKind !== 'apiKey') {
     return (
@@ -678,8 +686,55 @@ function KeysCard(props: {
     setBusyId(key.id)
     const result = await window.electronAPI.aggregate.removeKey(key.id)
     setBusyId(null)
+    setRevealedKeys(previous => {
+      const next = { ...previous }
+      delete next[key.id]
+      return next
+    })
     await settle(result, t('aggregate.manage.toast.removed'))
     await onRefresh()
+  }
+
+  const revealKey = async (key: AggregateKeyInfo): Promise<string | null> => {
+    const result = await window.electronAPI.aggregate.revealKey(key.id)
+    if (!result.success || !result.key) {
+      toast({
+        title: t('common.error'),
+        description: reasonText(result.reason),
+        variant: 'destructive',
+      })
+      return null
+    }
+    return result.key
+  }
+
+  const toggleReveal = async (key: AggregateKeyInfo) => {
+    if (revealedKeys[key.id] !== undefined) {
+      setRevealedKeys(previous => {
+        const next = { ...previous }
+        delete next[key.id]
+        return next
+      })
+      return
+    }
+    const plain = await revealKey(key)
+    if (plain !== null) setRevealedKeys(previous => ({ ...previous, [key.id]: plain }))
+  }
+
+  const allRevealed = keys.length > 0 && keys.every(key => revealedKeys[key.id] !== undefined)
+  const toggleRevealAll = async () => {
+    if (allRevealed) {
+      setRevealedKeys({})
+      return
+    }
+    const entries = await Promise.all(
+      keys.filter(key => revealedKeys[key.id] === undefined).map(async key => [key.id, await revealKey(key)] as const),
+    )
+    const next = { ...revealedKeys }
+    for (const [id, plain] of entries) {
+      if (plain !== null) next[id] = plain
+    }
+    setRevealedKeys(next)
   }
 
   const handleSaveQuota = async (key: AggregateKeyInfo) => {
@@ -706,6 +761,19 @@ function KeysCard(props: {
         </span>
       </CardHeader>
       <CardContent className="space-y-3">
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void toggleRevealAll()}
+            disabled={keys.length === 0 || busyId !== null}
+            title={allRevealed ? t('aggregate.manage.keys.hideAll') : t('aggregate.manage.keys.showAll')}
+          >
+            {allRevealed
+              ? <><EyeOff className="h-3.5 w-3.5" />{t('aggregate.manage.keys.hideAll')}</>
+              : <><Eye className="h-3.5 w-3.5" />{t('aggregate.manage.keys.showAll')}</>}
+          </Button>
+        </div>
         {keys.length === 0 && (
           <p className="text-sm text-muted-foreground">{t('aggregate.manage.keys.empty')}</p>
         )}
@@ -715,7 +783,22 @@ function KeysCard(props: {
             <div key={key.id} className="rounded-md border px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <KeyRound className="h-4 w-4 shrink-0 text-muted-foreground" />
-                <span className="font-mono text-xs">{key.maskedKey}</span>
+                <span className={`font-mono text-xs ${revealedKeys[key.id] === undefined ? 'select-none' : 'select-all'}`}>
+                  {revealedKeys[key.id] ?? key.maskedKey}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2"
+                  title={revealedKeys[key.id] === undefined ? t('aggregate.manage.keys.show') : t('aggregate.manage.keys.hide')}
+                  aria-label={revealedKeys[key.id] === undefined ? t('aggregate.manage.keys.show') : t('aggregate.manage.keys.hide')}
+                  disabled={busyId === key.id}
+                  onClick={() => void toggleReveal(key)}
+                >
+                  {revealedKeys[key.id] === undefined
+                    ? <><Eye className="h-3.5 w-3.5" />{t('aggregate.manage.keys.show')}</>
+                    : <><EyeOff className="h-3.5 w-3.5" />{t('aggregate.manage.keys.hide')}</>}
+                </Button>
                 {pathVars.map(variable => {
                   const value = key.pathVars?.[variable.name]
                   return value ? (

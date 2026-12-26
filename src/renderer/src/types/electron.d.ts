@@ -391,6 +391,7 @@ interface AggregateAPI {
   setKeyEnabled: (accountId: string, enabled: boolean) => Promise<AggregateMutationResult>
   setKeyQuota: (accountId: string, declaredQuota: DeclaredQuotaLimit[]) => Promise<AggregateMutationResult>
   validateKey: (id: string, accountId: string) => Promise<AggregateMutationResult>
+  revealKey: (accountId: string) => Promise<{ success: boolean; key?: string; reason?: string }>
   addModel: (id: string, modelId: string) => Promise<AggregateMutationResult>
   removeModel: (id: string, modelId: string) => Promise<AggregateMutationResult>
   setModelEnabled: (id: string, modelId: string, enabled: boolean) => Promise<AggregateMutationResult>

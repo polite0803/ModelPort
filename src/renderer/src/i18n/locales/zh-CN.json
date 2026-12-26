@@ -1901,7 +1901,11 @@
         "statusError": "校验失败",
         "missingVar": "缺少 {{label}}（重新添加同一把 Key 可补上）",
         "lastUsed": "最近使用 {{time}}",
-        "quota": "声明额度（第 5 层：你写下的套餐窗口）"
+        "quota": "声明额度（第 5 层：你写下的套餐窗口）",
+        "show": "显示密钥",
+        "hide": "隐藏密钥",
+        "showAll": "显示全部",
+        "hideAll": "隐藏全部"
       },
       "endpoint": {
         "title": "接口地址",

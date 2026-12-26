@@ -1123,6 +1123,10 @@ const aggregateAPI = {
   validateKey: (id: string, accountId: string): Promise<AggregateMutationResult> =>
     wire.invoke(IpcChannels.AGGREGATE_VALIDATE_KEY, id, accountId),
 
+  // 用户点「显示」时才取单把 Key 的明文；列表与详情只带掩码。
+  revealKey: (accountId: string): Promise<{ success: boolean; key?: string; reason?: string }> =>
+    wire.invoke(IpcChannels.AGGREGATE_REVEAL_KEY, accountId),
+
   addModel: (id: string, modelId: string): Promise<AggregateMutationResult> =>
     wire.invoke(IpcChannels.AGGREGATE_ADD_MODEL, id, modelId),
 

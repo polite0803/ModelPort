@@ -1758,6 +1758,10 @@ export async function registerIpcHandlers(mainWindow: RendererSink | null): Prom
     }
   })
 
+  registerMainHandler(IpcChannels.AGGREGATE_REVEAL_KEY, (_, accountId: string) => {
+    return aggregateProviderManager.getKey(accountId)
+  })
+
   registerMainHandler(IpcChannels.AGGREGATE_SET_KEY_QUOTA, async (_, accountId: string, declaredQuota: unknown) => {
     try {
       // 归一在 `AccountManager.update` 里做（与账号弹窗同一写入口）；这里只挡非数组，

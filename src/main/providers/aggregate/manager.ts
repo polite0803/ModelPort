@@ -1590,6 +1590,22 @@ class AggregateProviderManager {
   }
 
   /**
+   * 按用户显式点击取一把聚合 Key 的明文。明细接口只给掩码，避免把所有凭据
+   * 常驻在渲染层；这里逐把取，且只认聚合供应商名下的账号，不记日志。
+   */
+  getKey(accountId: string): { success: boolean; key?: string; reason?: string } {
+    const account = AccountManager.getById(accountId, true)
+    if (!account || typeof account.credentials.apiKey !== 'string' || account.credentials.apiKey === '') {
+      return { success: false, reason: 'api_key_not_found' }
+    }
+    const provider = storeManager.getProviderById(account.providerId)
+    if (!provider || provider.type !== 'aggregate') {
+      return { success: false, reason: 'api_key_not_found' }
+    }
+    return { success: true, key: account.credentials.apiKey }
+  }
+
+  /**
    * 用一把指定 Key 探测模型清单。只有 401/403 才说明 Key 被拒；404/网络失败
    * 只能说明这家没提供可用的清单端点，不能据此判 Key 无效，所以分开报告。
    * 公开模型目录（如 TokenRouter 的 `/api/pricing`）匿名可读，Key 校验必须走
